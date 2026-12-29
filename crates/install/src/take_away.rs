@@ -35,7 +35,9 @@ pub fn by_whom(id: &str, entry: Option<&InstalledApp>) -> Option<By> {
     match app.source {
         SourceKind::Steam => return Some(By::Steam(format!("steam://uninstall/{}", app.key))), // (not shown)
         SourceKind::Flathub => return Some(flatpak(&app.key, None, false)),
-        SourceKind::FlatpakStore => return app.key.split_once('/').map(|(store, key)| flatpak(key, Some(store), false)),
+        SourceKind::FlatpakStore => {
+            return app.key.split_once('/').map(|(store, key)| flatpak(key, Some(store), false))
+        }
         _ => {}
     }
     let entry = entry?;

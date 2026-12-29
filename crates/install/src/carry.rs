@@ -178,8 +178,10 @@ pub struct Carried {
 pub fn carry_out(wanted: &Wanted, with: &dyn Carrier, tell: Rc<dyn Fn(News)>) -> Carried {
     let mut restart = false;
     let line = tell.clone();
-    let (result, lines) =
-        journal::keep_telling(move |said| line(News::Line(said.to_string())), || steps(wanted, with, &tell, &mut restart));
+    let (result, lines) = journal::keep_telling(
+        move |said| line(News::Line(said.to_string())),
+        || steps(wanted, with, &tell, &mut restart),
+    );
     Carried { result, lines, restart }
 }
 
@@ -262,9 +264,8 @@ fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Resu
 /// question for the password.
 fn install_package(package: &AppId, with: &dyn Carrier) -> Result<()> {
     let details = with.details(package)?;
-    let nothing = || {
-        Error::Unsupported(format!("{} could not be installed: nothing to install was found.", package.key))
-    };
+    let nothing =
+        || Error::Unsupported(format!("{} could not be installed: nothing to install was found.", package.key));
     let release = details.release.as_ref().filter(|release| !release.options.is_empty()).ok_or_else(nothing)?;
     let wanted = Wanted::of(&details, &release.options[0], &release.version, &details.summary.name);
     execute(&wanted, with, &mut |_, _| with.going()).map(|_| ())

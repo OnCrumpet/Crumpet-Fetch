@@ -19,6 +19,7 @@ pub mod qbittorrent;
 pub mod running;
 pub mod said;
 mod side_program;
+pub mod sign_in;
 pub mod storage;
 pub mod take_away;
 pub mod teacake;

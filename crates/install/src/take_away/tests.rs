@@ -119,7 +119,10 @@ fn a_flatpak_stays_in_the_library_until_flatpak_has_taken_it_off() {
     let take = || flatpak(id, ("org.example.Kestrel", None, false), &dirs, &[], &|change| shelf.save(change));
     let log = root.join("asked");
     let program = |goes: &str| {
-        let says = format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in uninstall*Kestrel*) {goes};; esac\n", log.display());
+        let says = format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in uninstall*Kestrel*) {goes};; esac\n",
+            log.display()
+        );
         crate::test_program::a_program(&dirs.flatpak, &says);
     };
     // The password was not given.

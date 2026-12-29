@@ -176,7 +176,9 @@ fn a_sign_in_is_lent_for_the_install_alone() {
 #[test]
 fn how_far_it_is_is_told_once_for_each_percent_and_cancel_is_heard() {
     let person = Person::new("percent", |progress| {
-        for (done, total) in [(0, None), (0, Some(0)), (1, Some(1000)), (9, Some(1000)), (500, Some(1000)), (2000, Some(1000))] {
+        for (done, total) in
+            [(0, None), (0, Some(0)), (1, Some(1000)), (9, Some(1000)), (500, Some(1000)), (2000, Some(1000))]
+        {
             assert!(progress(done, total));
         }
         journal::note("Checked");
