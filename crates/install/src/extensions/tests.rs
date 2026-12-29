@@ -50,7 +50,7 @@ fn device(tag: &str) -> Device {
 }
 
 impl Device {
-    fn copy(&self, extension: &Extension) -> Copy {
+    fn copy(&self, extension: &Extension) -> AppCopy {
         copies(&self.dirs, Os::Linux, &extension.id).remove(0)
     }
 
@@ -351,7 +351,7 @@ fn a_real_app_takes_an_add_on_and_gives_it_back() {
         journal::keep(|| install(&Web(file, AtomicU32::default()), &device.dirs, &wanted, &copy, &mut |_, _| true));
     println!("{}\n{done:#?}", notes.join("\n"));
     let done = done.unwrap();
-    let there = |copy: &Copy| version_there(wanted.site, &wanted.word, copy, &mut || true).unwrap();
+    let there = |copy: &AppCopy| version_there(wanted.site, &wanted.word, copy, &mut || true).unwrap();
     assert_eq!(there(&copy).as_deref(), Some(done.version.as_str()));
     let gone = remove(&device.dirs, Os::Linux, &done, &mut || true);
     println!("{gone:?}, then {:?}", there(&copy));

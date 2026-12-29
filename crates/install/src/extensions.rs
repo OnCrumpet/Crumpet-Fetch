@@ -47,7 +47,7 @@ use std::path::{Path, PathBuf};
 
 /// A copy of an app on this device that add-ons can go into.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Copy {
+pub struct AppCopy {
     pub app: &'static App,
     pub here: Here,
 }
@@ -63,7 +63,7 @@ pub struct Installed {
     pub word: String,
     /// As the app said it once it was there.
     pub version: String,
-    /// The copy of the app it is in: see [`Copy`].
+    /// The copy of the app it is in: see [`AppCopy`].
     pub program: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub flatpak: Option<String>,
@@ -83,7 +83,7 @@ impl Installed {
         }
     }
 
-    fn is_in(&self, copy: &Copy) -> bool {
+    fn is_in(&self, copy: &AppCopy) -> bool {
         self.program == copy.here.program && self.flatpak.as_deref() == copy.here.flatpak
     }
 }
@@ -99,9 +99,9 @@ pub fn asks_itself(site: Site) -> bool {
 /// The copies of its app on this device that this add-on can go into, the likeliest first.
 /// Empty where the app is not here. (Of Kodi and GNOME it is the one that is running that
 /// is asked, whichever is given.)
-pub fn copies(dirs: &Dirs, os: Os, id: &AppId) -> Vec<Copy> {
+pub fn copies(dirs: &Dirs, os: Os, id: &AppId) -> Vec<AppCopy> {
     let Some(key) = Key::read(&id.key) else { return Vec::new() };
-    apps::of(key.site).flat_map(|app| app.here(dirs, os).into_iter().map(move |here| Copy { app, here })).collect()
+    apps::of(key.site).flat_map(|app| app.here(dirs, os).into_iter().map(move |here| AppCopy { app, here })).collect()
 }
 
 /// Install the add-on into this copy of its app, or bring it up to date there. `progress`
@@ -110,7 +110,7 @@ pub fn install(
     http: &dyn Http,
     dirs: &Dirs,
     extension: &Extension,
-    copy: &Copy,
+    copy: &AppCopy,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
     safe(&extension.word)?;
@@ -159,7 +159,12 @@ pub fn installed(dirs: &Dirs) -> Result<Vec<Installed>> {
 
 /// Which version of an add-on is in this copy of its app, by what the app itself says. `None`
 /// where it is not there. This starts the app's command line, which takes a second or more.
-pub fn version_there(site: Site, word: &str, copy: &Copy, going: &mut dyn FnMut() -> bool) -> Result<Option<String>> {
+pub fn version_there(
+    site: Site,
+    word: &str,
+    copy: &AppCopy,
+    going: &mut dyn FnMut() -> bool,
+) -> Result<Option<String>> {
     safe(word)?;
     match site {
         Site::OpenVsx => in_the_editor(copy, word, going),
@@ -257,7 +262,7 @@ fn from_file(
     dirs: &Dirs,
     extension: &Extension,
     file: &File,
-    copy: &Copy,
+    copy: &AppCopy,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<String> {
     if !its_host(extension.site).is_some_and(|host| file.url.starts_with(host)) {
@@ -351,13 +356,13 @@ impl Said {
     }
 }
 
-fn ask(copy: &Copy, args: &[&OsStr], going: &mut dyn FnMut() -> bool) -> Result<Said> {
+fn ask(copy: &AppCopy, args: &[&OsStr], going: &mut dyn FnMut() -> bool) -> Result<Said> {
     ask_with(copy, None, args, going)
 }
 
 /// Run the app's command line. A Flatpak is shown the one `folder` that the file is in, for
 /// this one time, whatever it may read otherwise.
-fn ask_with(copy: &Copy, folder: Option<&Path>, args: &[&OsStr], going: &mut dyn FnMut() -> bool) -> Result<Said> {
+fn ask_with(copy: &AppCopy, folder: Option<&Path>, args: &[&OsStr], going: &mut dyn FnMut() -> bool) -> Result<Said> {
     let mut command = std::process::Command::new(&copy.here.program);
     if let Some(id) = copy.here.flatpak {
         command.arg("run");
@@ -385,7 +390,7 @@ fn ask_with(copy: &Copy, folder: Option<&Path>, args: &[&OsStr], going: &mut dyn
     Ok(Said { out: answer.out, log, ended_well: answer.ended_well })
 }
 
-fn not_removed(copy: &Copy, said: &Said) -> Error {
+fn not_removed(copy: &AppCopy, said: &Said) -> Error {
     Told::new(format!("{} did not remove the add-on.", copy.app.name))
         .detail(format!("{} said: {}", copy.app.name, said.why()))
         .action(Action::TryAgain)
@@ -393,7 +398,7 @@ fn not_removed(copy: &Copy, said: &Said) -> Error {
 }
 
 /// `redhat.java@1.2.3`, one to a line. (The editor writes the names in small letters.)
-fn in_the_editor(copy: &Copy, word: &str, going: &mut dyn FnMut() -> bool) -> Result<Option<String>> {
+fn in_the_editor(copy: &AppCopy, word: &str, going: &mut dyn FnMut() -> bool) -> Result<Option<String>> {
     let said = ask(copy, &["--list-extensions", "--show-versions"].map(OsStr::new), going)?; // (not shown)
     if !said.ended_well {
         return Err(Told::new(format!("{} did not say which add-ons it has.", copy.app.name))
@@ -409,7 +414,7 @@ fn in_the_editor(copy: &Copy, word: &str, going: &mut dyn FnMut() -> bool) -> Re
 }
 
 /// Is this copy of Blender one that the add-on works in? The site has them for 4.2 and later.
-fn right_blender(extension: &Extension, copy: &Copy, going: &mut dyn FnMut() -> bool) -> Result<()> {
+fn right_blender(extension: &Extension, copy: &AppCopy, going: &mut dyn FnMut() -> bool) -> Result<()> {
     let said = ask(copy, &[OsStr::new("--version")], going)?; // (not shown)
     let number = said.out.lines().find_map(|line| line.trim().strip_prefix("Blender ")).unwrap_or_default(); // (not shown)
     let number = number.split_whitespace().next().unwrap_or_default();
@@ -446,7 +451,7 @@ struct Repository {
     url: String,
 }
 
-fn repositories(copy: &Copy, going: &mut dyn FnMut() -> bool) -> Result<Vec<Repository>> {
+fn repositories(copy: &AppCopy, going: &mut dyn FnMut() -> bool) -> Result<Vec<Repository>> {
     Ok(read_repositories(&ask(copy, &["--command", "extension", "repo-list"].map(OsStr::new), going)?.out))
     // (not shown)
 }
