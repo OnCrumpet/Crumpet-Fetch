@@ -17,6 +17,7 @@ chose. It has no interface of its own. Crumpet Market is one; anyone can write a
 | `crates/install` (`crumpet-fetch-install`) | **installing**: carrying a plan out, updating and removing, Windows programs on Linux, the system's own updates, the torrent client |
 | `crates/cli` (`crumpet-fetch-cli`) | the `crumpet-fetch` command: all of it from a terminal |
 | `crates/signin` (`crumpet-fetch-signin`) | the small browser window for signing in to a store on Linux |
+| `crates/listen` (`crumpet-fetch-listen`) | the player for radio, podcasts and other sound: decoding, pausing, going to a place, the speakers |
 
 Each builds on the ones above it and on nothing below, so a client takes what it needs:
 one that only looks things up needs finding alone.

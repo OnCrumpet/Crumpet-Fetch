@@ -316,7 +316,7 @@ fn pieces(http: &Arc<dyn Http>, list: &str, text: &str, plain: bool) -> Result<S
     }
     let now = pieces_in(&text, &list);
     if let Some(why) = now.not_read {
-        return Err(Error::Unsupported(format!("Crumpet Market cannot play this station: {why}.")));
+        return Err(Error::Unsupported(format!("This station cannot be played here: {why}.")));
     }
     // A station is begun near its end, which is what is on now: three pieces back, as the
     // standard asks, so that there is something in hand.

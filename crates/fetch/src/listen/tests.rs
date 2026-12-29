@@ -1,5 +1,6 @@
 //! Radio and podcasts, without the internet: what a directory, a feed and a server might say.
 
+use super::feed::Episode;
 use super::podcasts::{self, List, Show};
 use super::radio::{self, Station};
 use super::stream::{self, Codec, Heard};
@@ -585,4 +586,82 @@ fn a_station_is_read_as_it_comes_and_plain_http_on_the_way_is_asked_about() {
     let asked = server.join().unwrap();
     assert!(asked[0].contains("icy-metadata: 1") && !asked[0].contains("range:"));
     assert!(asked[1].contains("range: bytes=5-\r\n"));
+}
+
+#[test]
+fn what_is_kept_is_turned_on_and_off_and_comes_back_the_same() {
+    use kept::Kept;
+    let station = |id: &str| Station { id: id.into(), name: id.to_uppercase(), ..Station::default() };
+    let mut kept = Kept::default();
+    assert!(kept.turn_station(&station("a")) && kept.turn_station(&station("b")));
+    assert!(kept.has_station("a") && !kept.has_station("c"));
+    assert_eq!(kept.stations[0].id, "b");
+    assert!(!kept.turn_station(&station("a")) && !kept.has_station("a"));
+    let show = Show { feed: "https://a.example/feed".into(), ..Show::default() };
+    assert!(kept.turn_show(&show) && kept.follows(&show.feed) && !kept.turn_show(&show) && !kept.follows(&show.feed));
+    kept.agree_to_plain("http://a.example/");
+    kept.agree_to_plain("http://a.example/");
+    assert!(kept.may_be_plain("http://a.example/") && !kept.may_be_plain("http://b.example/"));
+    assert_eq!(kept.plain.len(), 1);
+    let text = serde_json::to_string(&kept).unwrap();
+    assert_eq!(serde_json::from_str::<Kept>(&text).unwrap(), kept);
+    // (An older one, that knew less.)
+    assert_eq!(serde_json::from_str::<Kept>("{}").unwrap(), Kept::default());
+}
+
+#[test]
+fn an_episode_goes_on_where_it_was_left_until_it_was_heard() {
+    use kept::Kept;
+    let show = |name: &str| Show { feed: format!("https://{name}.example/feed"), ..Show::default() };
+    let episode = |id: &str, seconds: u32| Episode {
+        id: id.into(),
+        about: "Long".into(),
+        seconds: Some(seconds),
+        ..Episode::default()
+    };
+    let (one, other) = (show("one"), show("other"));
+    let mut kept = Kept::default();
+    kept.listened(&one, &episode("1", 3000), 700.0, None);
+    // Another show may call its own the same.
+    assert_eq!((kept.place(&one.feed, "1"), kept.place(&other.feed, "1")), (700.0, 0.0));
+    kept.listened(&one, &episode("2", 3000), 5.0, None);
+    kept.listened(&other, &episode("1", 3000), 20.0, Some(2000.0));
+    kept.listened(&one, &episode("1", 3000), 710.0, None);
+    let next = |kept: &Kept| -> Vec<(String, f64)> {
+        let ask = Ask::default();
+        kept.to_go_on_with(&ask).map(|begun| (begun.show.feed.clone(), begun.at)).collect()
+    };
+    // (One that was only tried is not in it.)
+    assert_eq!(next(&kept), [(one.feed.clone(), 710.0), (other.feed.clone(), 20.0)]);
+    assert!(kept.episodes.iter().all(|begun| begun.episode.about.is_empty()) && kept.episodes.len() == 3);
+    // A minute before its end it was heard, and begins anew the next time.
+    kept.listened(&one, &episode("1", 3000), 2945.0, None);
+    assert!(kept.begun(&one.feed, "1").unwrap().heard && kept.place(&one.feed, "1") == 0.0);
+    // Of a short one, a tenth is left.
+    kept.listened(&one, &episode("3", 100), 80.0, None);
+    assert!(!kept.begun(&one.feed, "3").unwrap().heard);
+    kept.listened(&one, &episode("3", 100), 91.0, None);
+    assert!(kept.begun(&one.feed, "3").unwrap().heard);
+    kept.mark(&other, &episode("1", 3000), true);
+    assert!(next(&kept).is_empty());
+    for n in 0..600 {
+        kept.listened(&one, &episode(&n.to_string(), 3000), 30.0, None);
+    }
+    assert_eq!((kept.episodes.len(), kept.place(&one.feed, "0"), kept.place(&one.feed, "599")), (500, 0.0, 30.0));
+}
+
+#[test]
+fn family_mode_does_not_offer_to_go_on_with_what_is_for_adults() {
+    let ask = |family_mode| Ask { policy: Policy { family_mode, ..Policy::default() }, ..Ask::default() };
+    let station = Station { name: "Porn Radio".into(), ..Station::default() };
+    assert!(radio::hidden(&ask(true), &station) && !radio::hidden(&ask(false), &station));
+    let mut kept = kept::Kept::default();
+    let show = Show { feed: "https://one.example/feed".into(), title: "One".into(), ..Show::default() };
+    let episode = |id: &str, explicit| Episode { id: id.into(), explicit, ..Episode::default() };
+    kept.listened(&show, &episode("1", true), 30.0, None);
+    kept.listened(&show, &episode("2", false), 30.0, None);
+    kept.listened(&Show { explicit: true, feed: "x".into(), ..show.clone() }, &episode("3", false), 30.0, None);
+    let ids =
+        |family_mode| kept.to_go_on_with(&ask(family_mode)).map(|begun| begun.episode.id.clone()).collect::<Vec<_>>();
+    assert_eq!((ids(false), ids(true)), (vec!["3".to_string(), "2".into(), "1".into()], vec!["2".to_string()]));
 }

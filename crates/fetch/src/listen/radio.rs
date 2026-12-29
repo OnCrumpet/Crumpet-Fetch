@@ -215,8 +215,7 @@ pub fn stations(http: &dyn Http, ask: &Ask, wanted: &Wanted) -> Result<Page> {
     let entries = entries.into_iter().take(PAGE as usize).filter_map(|entry| serde_json::from_value(entry).ok());
     let mut stations: Vec<Station> = Vec::new();
     for station in entries.filter_map(Entry::station) {
-        let texts = [station.name.as_str(), station.site.as_deref().unwrap_or_default()];
-        if left_out(ask, texts.into_iter().chain(station.tags.iter().map(String::as_str))) {
+        if hidden(ask, &station) {
             continue;
         }
         // The same station is often there several times, once for each quality: the one most
@@ -229,6 +228,12 @@ pub fn stations(http: &dyn Http, ask: &Ask, wanted: &Wanted) -> Result<Page> {
         }
     }
     Ok(Page { stations, more })
+}
+
+/// Is it left out in Family mode? Asked again for what the person kept before it was on.
+pub fn hidden(ask: &Ask, station: &Station) -> bool {
+    let texts = [station.name.as_str(), station.site.as_deref().unwrap_or_default()];
+    left_out(ask, texts.into_iter().chain(station.tags.iter().map(String::as_str)))
 }
 
 /// Tell the directory that a station was played. Said once it is heard; an answer is not

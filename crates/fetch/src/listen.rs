@@ -5,8 +5,10 @@
 //! * [`feed`]     – a show's own feed, read from whoever makes it
 //! * [`stream`]   – what is behind an address that is to be played: the sound itself, or a
 //!   playlist that leads to it
+//! * [`kept`]     – the stations and shows somebody keeps, and how far they are in an episode
 //!
-//! Nothing here decodes or plays: a client does, or hands the address to another player.
+//! Nothing here decodes or plays: `crumpet-fetch-listen` does, or a client hands the address
+//! to another player.
 //!
 //! # Whose data this is, and what it may be used for
 //!
@@ -32,6 +34,7 @@
 //! 4. The words in [`credits`] wherever any of it is shown.
 
 pub mod feed;
+pub mod kept;
 pub mod podcasts;
 pub mod radio;
 pub mod stream;
@@ -101,6 +104,10 @@ impl Http for Lent<'_> {
     }
 }
 
+/// The longest address that is asked. (Where an episode's leads to is often signed and has
+/// everything in it its advertisements are chosen by: more than 2,000 letters.)
+const LONGEST: usize = 8 << 10;
+
 /// May this address be asked, which a stranger wrote into a directory or a feed? One on the
 /// internet, never on the person's own network, where being asked is enough to change
 /// something, and not where their GitHub sign-in would go along. A port is fine: many
@@ -110,7 +117,7 @@ pub(crate) fn may_ask(url: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     // (A name and password in front of the host are how an address is made to look like
     // another. None is needed to listen.)
-    if authority.contains('@') || !url.chars().all(|c| c.is_ascii_graphic()) || url.len() > 2000 {
+    if authority.contains('@') || !url.chars().all(|c| c.is_ascii_graphic()) || url.len() > LONGEST {
         return false;
     }
     let host = match authority.rsplit_once(':') {
