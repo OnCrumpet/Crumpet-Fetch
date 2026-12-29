@@ -105,9 +105,15 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
 /// files are the other's. An app that was a Windows program before a version of it was
 /// made for this system leaves that Windows behind too, which goes with it.
 pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
+    take_off(dirs, library, entry).unwrap_or(false)
+}
+
+/// The same, with why some of it is on the disk still. `false` where there was nothing the
+/// store placed for it.
+pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet_fetch::Result<bool> {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
-    let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    let gone = own.filter(|path| !anothers(path)).map_or(Ok(false), |path| remove_or_why(dirs, path));
     let windows = match AppId::parse(&entry.id) {
         Some(app) if app.source == SourceKind::Gog => {
             crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
@@ -115,21 +121,14 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
     };
     let left = entry.left_behind.iter().map(PathBuf::from).filter(|left| crate::winrun::is_launcher(left));
+    let mut all = Ok(());
     for left in left.chain([windows.join("run")]) {
-        if left.is_file() && !anothers(&left) {
-            remove_placed(dirs, &left);
+        // (By its folder: a try that got half way may have taken what starts it.)
+        if left.parent().is_some_and(Path::is_dir) && !anothers(&left) {
+            all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
-    gone
-}
-
-/// Is what the store placed for `entry`, and [`remove_app`] was to remove, on the disk still,
-/// all of it or some?
-pub fn is_still_placed(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
-    let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
-    own.filter(|path| !started_by_another(library, &entry.id, path))
-        .and_then(|path| whole_of(dirs, path))
-        .is_some_and(|whole| std::fs::symlink_metadata(whole).is_ok())
+    all.and(gone)
 }
 
 /// All that goes with a program the store placed: its folder, where it has one of its own,
@@ -164,7 +163,13 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
 /// that was unpacked. Only ever inside the store's own Applications folder.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
-    let Some(whole) = whole_of(dirs, program) else { return false };
+    remove_or_why(dirs, program).unwrap_or(false)
+}
+
+/// Whether it went, `false` where there was nothing of the store's; and where it, or some of
+/// it, is there still, why.
+fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
+    let Some(whole) = whole_of(dirs, program) else { return Ok(false) };
     // An Android app: Teacake has it, and is asked to remove it. (Where it could not, the
     // app is still there: see `teacake::remove`.)
     if crate::teacake::folder_of(dirs, program).is_some() {
@@ -172,11 +177,15 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
         if let Err(e) = &removed {
             super::journal::note(format!("Not removed: {e}")); // (not shown)
         }
-        return removed.is_ok();
+        return removed.map(|()| true);
     }
     // (A Windows program's folder holds its whole Windows; a game's, the game.)
-    match whole == program {
+    let went = match whole == program {
         true => std::fs::remove_file(program).is_ok(),
-        false => std::fs::remove_dir_all(whole).is_ok(),
+        false => std::fs::remove_dir_all(&whole).is_ok(),
+    };
+    match std::fs::symlink_metadata(&whole) {
+        Ok(_) => Err(crate::said::files_stay()),
+        Err(_) => Ok(went),
     }
 }

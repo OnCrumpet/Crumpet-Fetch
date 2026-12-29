@@ -154,6 +154,63 @@ fn what_could_not_be_taken_off_is_there_to_be_tried_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// It was a Windows program before there was a version for this system: that Windows goes with
+/// it, and where some of it stays, the app is not said to be gone.
+#[cfg(unix)]
+#[test]
+fn the_windows_it_was_set_up_in_before_is_not_left_behind_unsaid() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, dirs) = dirs_in("windows");
+    let id = "github:kestrel-sh/kestrel";
+    let file = root.join("apps/Kestrel.AppImage");
+    std::fs::write(&file, "").unwrap();
+    let windows = crate::winrun::folder_for_app(&dirs, id, None);
+    std::fs::create_dir_all(windows.join("prefix/world")).unwrap();
+    std::fs::write(windows.join("run"), "").unwrap();
+    std::fs::write(windows.join("prefix/world/save"), "").unwrap();
+    let mut app = entry(id);
+    app.store_managed = true;
+    app.path = Some(file.display().to_string());
+    let shelf = Shelf::of(vec![app]);
+    let take = || files(id, &dirs, &|change| shelf.save(change));
+    let locks = |mode| {
+        std::fs::set_permissions(windows.join("prefix/world"), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    locks(0o555);
+    // (Whoever may do everything is not stopped by it.)
+    if std::fs::write(windows.join("prefix/world/probe"), "").is_err() {
+        assert_eq!(take().unwrap_err().told("Kestrel").summary, "Kestrel could not be uninstalled.");
+        assert_eq!(shelf.ids(), [id]);
+        assert!(!file.exists() && windows.exists());
+    }
+    locks(0o755);
+    assert_eq!(take().unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty() && !windows.exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Only Teacake can take an Android app off: where it is gone, that is what the person reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_android_app_that_cannot_go_says_why() {
+    let (root, mut dirs) = dirs_in("android");
+    dirs.programs = vec![];
+    // Its engine is here still, and the app in it.
+    let engine = root.join("own/app/io.github.Jimbambuli.ApkStarter/x86_64/teacake/active");
+    std::fs::create_dir_all(engine).unwrap();
+    let program = crate::teacake::root(&dirs).join("org.example.kestrel/run");
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "").unwrap();
+    let mut app = entry("fdroid:org.example.kestrel");
+    app.store_managed = true;
+    app.path = Some(program.display().to_string());
+    let shelf = Shelf::of(vec![app]);
+    let why = files("fdroid:org.example.kestrel", &dirs, &|change| shelf.save(change)).unwrap_err().to_string();
+    assert!(why.contains("Teacake"), "{why}");
+    assert_eq!(shelf.ids(), ["fdroid:org.example.kestrel"]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_flatpak_stays_in_the_library_until_flatpak_has_taken_it_off() {

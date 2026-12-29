@@ -143,11 +143,7 @@ pub fn files(id: &str, dirs: &Dirs, save: crate::carry::Save) -> Result<Gone> {
     if !entry.inside.is_empty() {
         return Ok(Gone::StaysInTheGame);
     }
-    let gone = install::remove_app(dirs, &left, &entry);
-    if !gone && install::is_still_placed(dirs, &left, &entry) {
-        put_back();
-        return Err(crate::said::files_stay());
-    }
+    let gone = install::take_off(dirs, &left, &entry).inspect_err(|_| put_back())?;
     install::remove_menu_entry(dirs, id);
     // (Nothing there any more is as gone as was asked.)
     let nothing_there = entry.store_managed && entry.path.as_deref().is_some_and(|path| !Path::new(path).exists());

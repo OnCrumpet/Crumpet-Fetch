@@ -306,6 +306,23 @@ fn without_fuse_an_appimage_is_unpacked_where_its_package_does_not_come() {
     }
 }
 
+/// While it is under way, and until it is put away, no other Crumpet app begins with it.
+#[test]
+fn nobody_else_installs_it_meanwhile() {
+    let place: Rc<RefCell<PathBuf>> = Rc::default();
+    let sees = place.clone();
+    let person = Person::new("held", move |_| {
+        assert!(Turn::now(&sees.borrow()).is_none(), "another app would begin with it too");
+        Some(Ok(Outcome::default()))
+    });
+    let wanted = wanted("github:kestrel-sh/kestrel", Action::PlaceAppImage);
+    *place.borrow_mut() = place_in_line(&person.dirs(), &wanted.id());
+    let carried = person.installs(&wanted).0;
+    assert!(carried.result.is_ok() && Turn::now(&place.borrow()).is_none(), "it is in no library yet");
+    drop(carried);
+    assert!(Turn::now(&place.borrow()).is_some());
+}
+
 /// The install itself, not a stand-in for it: fetched, put in place, and told of.
 #[test]
 fn an_app_is_fetched_and_put_in_place() {
@@ -318,6 +335,7 @@ fn an_app_is_fetched_and_put_in_place() {
     assert!(file.starts_with(person.root.join("apps")) && !carried.restart);
     let percents: Vec<&News> = told.iter().filter(|news| matches!(news, News::Percent(_))).collect();
     assert_eq!(percents, [&News::Percent(50), &News::Percent(100)]);
+    drop(carried.turn);
     // Another Crumpet app is at the same one: it is left to that.
     let theirs = Turn::now(&place_in_line(&person.dirs(), "GitHub:kestrel-sh/kestrel")).unwrap();
     let why = person.installs(&wanted).0.result.unwrap_err().told("Kestrel");
@@ -368,9 +386,9 @@ fn a_windows_program_goes_in_with_the_licences_that_were_accepted() {
     }
     let puts_in = "#!/bin/sh\n[ \"$1\" = winetricks ] && exit 0\nmkdir -p \"$WINEPREFIX/drive_c/Program Files/Kestrel\"\nprintf app > \"$WINEPREFIX/drive_c/Program Files/Kestrel/Kestrel.exe\"\n";
     crate::test_program::a_program(&person.root.join("bin/umu-run"), puts_in);
-    let recipe =
-        r#"{"format":1,"id":"kestrel","name":"Kestrel","installers":["KestrelSetup.exe"],"winetricks":["corefonts"]}"#;
-    std::fs::write(person.root.join("config/run-recipes/kestrel.json"), recipe).unwrap();
+    let recipe = r#"{"format":1,"id":"kestrel","name":"Kestrel","installers":["KestrelSetup.exe"],"winetricks":["corefonts"],"files":[{"path":"drive_c/kestrel.ini","content":"wide"}]}"#;
+    let own = person.root.join("config/run-recipes/kestrel.json");
+    std::fs::write(&own, recipe).unwrap();
     let mut wanted = wanted("github:kestrel-sh/kestrel", Action::WindowsApp);
     wanted.option.asset.name = "KestrelSetup.exe".into();
     wanted.option.asset.url = "https://example.invalid/KestrelSetup.exe".into();
@@ -388,9 +406,56 @@ fn a_windows_program_goes_in_with_the_licences_that_were_accepted() {
     person.accepted = vec![crumpet_fetch::agreements::of_winetricks("corefonts").key];
     let (carried, told) = person.installs(&wanted);
     assert!(carried.result.unwrap().file.unwrap().is_file());
+    drop(carried.turn);
     let begun = told.iter().position(|news| *news == News::Stage(Stage::GettingReady)).expect("said what it is on");
     assert!(told[..begun].contains(&News::Percent(100)));
     assert!(!told[begun..].iter().any(|news| matches!(news, News::Percent(_))), "{told:?}");
+    // The recipe is the person's own: mended, it counts at the next install.
+    let folder = crate::winrun::folder_for_app(&person.dirs(), &wanted.id(), None);
+    let written = || std::fs::read_to_string(folder.join("prefix/drive_c/kestrel.ini")).unwrap();
+    assert_eq!(written(), "wide");
+    std::fs::write(&own, recipe.replace("wide", "narrow")).unwrap();
+    person.installs(&wanted).0.result.unwrap();
+    assert_eq!(written(), "narrow");
+    // What runs Windows programs is fetched on the way: how much of that is in is not said to
+    // be the program's. (Here it is not what it should be, and nothing goes in.)
+    std::fs::rename(person.root.join("bin/umu-run"), person.root.join("bin/python3")).unwrap();
+    let (carried, told) = person.installs(&wanted);
+    assert!(carried.result.is_err());
+    let begun = told.iter().position(|news| *news == News::Stage(Stage::GettingReady)).expect("said what it is on");
+    assert!(!told[begun..].iter().any(|news| matches!(news, News::Percent(_))), "{told:?}");
+}
+
+/// The installer of a GOG game is known by its name only once it is here, too late to ask
+/// about the licences of what its run recipe puts in: it goes in without.
+#[cfg(unix)]
+#[test]
+fn a_recipe_nobody_was_asked_about_does_not_stop_a_gog_game() {
+    let person = Person::new("gog-recipe", |_| None);
+    let bin = person.root.join("bin");
+    for folder in [&bin, &person.root.join("config/run-recipes")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    let puts_in = r#"#!/bin/sh
+echo "$*" >> "$0.asked"
+mkdir -p "$WINEPREFIX/drive_c/Program Files/Kestrel"
+printf app > "$WINEPREFIX/drive_c/Program Files/Kestrel/Kestrel.exe"
+"#;
+    crate::test_program::a_program(&bin.join("umu-run"), puts_in);
+    let recipe =
+        r#"{"format":1,"id":"kestrel","name":"Kestrel","installers":["setup_kestrel.exe"],"winetricks":["corefonts"]}"#;
+    std::fs::write(person.root.join("config/run-recipes/kestrel.json"), recipe).unwrap();
+    let installer = person.root.join("setup_kestrel.exe");
+    std::fs::write(&installer, "MZ..some installer of no known kind..").unwrap();
+    let set_up = |url: &str, accepted: &[String]| {
+        crate::winrun::install(&Nothing, &person.dirs(), url, &installer, accepted, &mut |_, _| true)
+    };
+    let asked = || std::fs::read_to_string(bin.join("umu-run.asked")).unwrap_or_default();
+    assert!(set_up("https://example.invalid/setup_kestrel.exe", &[]).is_err(), "that one has a page that asks");
+    set_up("gog-game://7/windows", &[]).unwrap();
+    assert!(!asked().contains("winetricks"), "{}", asked());
+    set_up("gog-game://7/windows", &[crumpet_fetch::agreements::of_winetricks("corefonts").key]).unwrap();
+    assert!(asked().contains("winetricks"), "accepted elsewhere, it is followed");
 }
 
 #[test]

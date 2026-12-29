@@ -1209,9 +1209,12 @@ pub fn install_in(
     let picked = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system);
     // A launcher's own, which nobody chose nor enough people spoke for: where its licences
     // were not asked about (the command line asks nothing), it is done without, as before.
+    // And one for a game from GOG, whose installer has its name only now that it is here.
     let only_ours = chosen.is_none()
         && picked.is_some_and(|offer| {
-            offer.is_the_launchers(&system) && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
+            url.starts_with("gog-game://")
+                || offer.is_the_launchers(&system)
+                    && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
         });
     let recipe = picked.map(|offer| offer.recipe.clone()).filter(|recipe| {
         let without = only_ours && !owed_by(recipe, accepted).is_empty();
@@ -1244,7 +1247,9 @@ pub fn install_in(
         Some(recipe) => {
             crate::install::journal::note(format!("Following the run recipe for {}.", recipe.name));
             write_recipe(folder, recipe)?;
-            crumpet_fetch::runrecipe::write_files(recipe, &prefix, chosen.is_none())?;
+            // (The person's own is written as it is now: they may have mended it since.)
+            let keep = chosen.is_none() && !picked.is_some_and(|offer| offer.own);
+            crumpet_fetch::runrecipe::write_files(recipe, &prefix, keep)?;
             if !recipe.winetricks.is_empty() {
                 crate::install::journal::note(format!(
                     "Putting in what it needs first: {}.",

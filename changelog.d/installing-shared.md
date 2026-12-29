@@ -4,3 +4,5 @@
 - An app whose files could not be taken off, because it was open say, stays in the library to be
   tried again, and it is said why; it was gone from the library with its files still there.
 - Two Crumpet apps no longer install the same app at the same moment.
+- A run recipe of the person's own is followed as it is now: a file it writes was not written
+  again after they had mended it.

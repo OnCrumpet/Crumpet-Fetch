@@ -156,8 +156,9 @@ pub trait Carrier {
     fn epic_account(&self) -> Result<Arc<dyn epic_account::Kept>>;
     /// The sign-in at a store the person added themselves, for a file bought there.
     fn store_key(&self, address: &str) -> Result<store_account::Loan>;
-    /// The keys of the licences the person has accepted ([`Library::accepted`]). What goes
-    /// in with one that is not among them is refused.
+    /// The keys of the licences the person has accepted ([`Library::accepted`]). The pieces of
+    /// a run recipe whose licence is not among them do not go in. Asking about the others
+    /// before the install begins is the client's to do ([`first::licences`], [`line_up`]).
     fn accepted(&self) -> Vec<String>;
     /// False once the person has pressed Cancel or Pause.
     fn going(&self) -> bool;
@@ -186,23 +187,29 @@ pub struct Carried {
     pub lines: Vec<String>,
     /// FUSE was added to the system's image: the app starts after the next restart.
     pub restart: bool,
+    /// Until this is dropped no other Crumpet app installs this one: held until it is
+    /// [`put_away`], or the other would put a second copy beside it that is in no library.
+    pub turn: Option<Turn>,
 }
 
 /// Install `wanted`. Takes as long as the download does, so not on the window's thread;
 /// `tell` is called on this one.
 pub fn carry_out(wanted: &Wanted, with: &dyn Carrier, tell: Rc<dyn Fn(News)>) -> Carried {
     let mut restart = false;
+    // (Another Crumpet app may be at the same one, and both would unpack into one folder.)
+    let turn = Turn::now(&place_in_line(&with.dirs(), &wanted.id()));
+    if turn.is_none() {
+        return Carried { result: Err(crate::said::already_installing()), lines: Vec::new(), restart, turn };
+    }
     let line = tell.clone();
     let (result, lines) = journal::keep_telling(
         move |said| line(News::Line(said.to_string())),
         || steps(wanted, with, &tell, &mut restart),
     );
-    Carried { result, lines, restart }
+    Carried { result, lines, restart, turn }
 }
 
 fn steps(wanted: &Wanted, with: &dyn Carrier, tell: &Rc<dyn Fn(News)>, restart: &mut bool) -> Result<Outcome> {
-    // (Another Crumpet app may be at the same one, and both would unpack into one folder.)
-    let _alone = Turn::now(&place_in_line(&with.dirs(), &wanted.id())).ok_or_else(crate::said::already_installing)?;
     // (Where the package does not come, whatever the reason, the app is unpacked: the
     // person is not sent to do anything.)
     let mut unpack = match &wanted.without_fuse {
