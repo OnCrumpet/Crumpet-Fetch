@@ -583,6 +583,22 @@ impl Record {
     fn failed(&mut self, section: Section, now: u64) {
         self.failed.insert(section.key().to_string(), now);
     }
+
+    /// Take away what a section held of another file or version than `inputs` names. The
+    /// rest of what is kept says which version it is of, or is of none; these say "this
+    /// file", so an older one's are not shown while the new one is asked about.
+    fn only_of(&mut self, section: Section, inputs: Option<&str>) {
+        if self.asked_for.get(section.key()).map(String::as_str) != inputs {
+            clear(&mut self.meta, section);
+        }
+    }
+
+    /// The same for what goes by the file on offer.
+    fn only_of_file(&mut self, known: &Known) {
+        for section in [Section::Rebuilt, Section::Trackers] {
+            self.only_of(section, file_inputs(section, known).as_deref());
+        }
+    }
 }
 
 /// Keep `what` in `file`: written beside it, then put into place, so that what is there is
@@ -619,14 +635,25 @@ pub fn kept(dir: &Path, known: &Known) -> Option<Meta> {
     (any || file.exists()).then(|| Meta {
         looked: own.looked,
         recommended: own.recommended,
-        ..Record::read(&file).meta
+        ..{
+            let mut record = Record::read(&file);
+            record.only_of_file(known);
+            record.meta
+        }
     })
 }
 
 /// What is known without asking anyone: what was seen in the app's own file, and the list
 /// that comes with Crumpet Fetch.
 fn own(dir: &Path, known: &Known) -> Meta {
-    Meta { looked: crate::looked::kept(dir, &known.app), recommended: recommended::of(known), ..Meta::default() }
+    let mut looked = crate::looked::kept(dir, &known.app);
+    // The trackers in the file that was fetched are not those in another on offer now.
+    if let (Some(looked), Some(apk)) = (&mut looked, &known.apk) {
+        if looked.url != apk.url && Some(&looked.sha256) != apk.sha256.as_ref() {
+            looked.trackers = None;
+        }
+    }
+    Meta { looked, recommended: recommended::of(known), ..Meta::default() }
 }
 
 /// Everything there is about an app: what is kept, with each part that is due asked
@@ -653,8 +680,9 @@ fn gather_at(
     let mut record = Record::read(&file);
     // Kept on the device by the price watch, not asked of anyone.
     record.meta.seen = prices::seen(&ask.price_record, &known.app);
-    record.meta.looked = crate::looked::kept(dir, &known.app);
-    record.meta.recommended = recommended::of(known);
+    let own = own(dir, known);
+    (record.meta.looked, record.meta.recommended) = (own.looked, own.recommended);
+    record.only_of_file(known);
     let choice = chosen(&ask.choices, &known.app);
     let inputs = wikidata::inputs(known, &ask.language, choice.as_ref());
     if record.due(Section::Identity, &inputs, now) {
@@ -690,7 +718,12 @@ fn gather_at(
                 let mut record = shared.lock().unwrap_or_else(|e| e.into_inner());
                 match found {
                     Ok(found) => {
+                        let before = attacked::cves(record.meta.security.as_ref());
                         found.put(&mut record.meta);
+                        // (Which flaws attackers use was asked of the ones known before.)
+                        if section == Section::Security && attacked::cves(record.meta.security.as_ref()) != before {
+                            record.meta.attacked = None;
+                        }
                         record.done(section, &inputs, now);
                     }
                     Err(_) => record.failed(section, now),
@@ -703,6 +736,7 @@ fn gather_at(
     // Last, because it goes by the vulnerabilities just found.
     let cves = attacked::cves(record.meta.security.as_ref());
     let inputs = format!("{}|{}|{}", known.name, known.developer, cves.join(","));
+    record.only_of(Section::Attacked, Some(&inputs));
     if record.due(Section::Attacked, &inputs, now) {
         match attacked::fetch(http, dir, now, known, &cves) {
             Ok(found) => {
@@ -804,10 +838,17 @@ fn inputs_of(
         Section::Breaches | Section::Terms | Section::TwoStep | Section::Leaving => site.map(|(host, _)| host.clone()),
         // Asked by itself, after the rest.
         Section::Attacked => None,
-        Section::Rebuilt => known.apk.as_ref().and_then(|apk| apk.sha256.clone()),
-        Section::Trackers => {
-            known.apk.as_ref().filter(|apk| apk.size > 0).map(|apk| format!("{}|{}", apk.url, apk.size))
-        }
+        Section::Rebuilt | Section::Trackers => file_inputs(section, known),
+    }
+}
+
+/// The same for what goes by the file on offer alone.
+fn file_inputs(section: Section, known: &Known) -> Option<String> {
+    let apk = known.apk.as_ref()?;
+    match section {
+        Section::Rebuilt => apk.sha256.clone(),
+        Section::Trackers => Some(apk).filter(|apk| apk.size > 0).map(|apk| format!("{}|{}", apk.url, apk.size)),
+        _ => None,
     }
 }
 

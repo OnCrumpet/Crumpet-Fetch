@@ -239,7 +239,8 @@ fn a_recommended_app_is_known_by_its_id_or_by_name_and_website() {
     assert!(page(&Known { app: "github:beemdevelopment/aegis".into(), ..posing }).is_some());
 }
 
-/// A server that was out of reach is asked again, and what it said before stays till then.
+/// A server that was out of reach is asked again. Till then nothing is said of the file:
+/// not that it has no trackers, nor that it has those of the file before it.
 #[test]
 fn trackers_are_not_taken_for_gone_when_the_server_does_not_answer() {
     let dir = temp("trackers-later");
@@ -256,11 +257,40 @@ fn trackers_are_not_taken_for_gone_when_the_server_does_not_answer() {
     let names = |meta: &Meta| meta.trackers.as_ref().map(|all| all.found[0].name.clone());
     assert_eq!(names(&gather_at(&web, &dir, &first, &ask, NOW, &|_| {})).as_deref(), Some("Adjust"));
     web.down = vec!["two.example".into()];
-    assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 60, &|_| {})).is_some(), "what was found stays");
+    assert!(kept(&dir, &first).unwrap().trackers.is_some());
+    assert!(kept(&dir, &next).unwrap().trackers.is_none(), "another file's");
+    assert_eq!(names(&gather_at(&web, &dir, &next, &ask, NOW + 60, &|_| {})), None);
     web.down.clear();
     let asked = web.asked("two.example");
     assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 2 * 3600, &|_| {})).is_some());
     assert!(web.asked("two.example") > asked, "asked again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// That attackers use a flaw is said of the version it was found in, not of the next one
+/// while CISA cannot be reached.
+#[test]
+fn a_flaw_in_the_last_version_is_not_said_of_the_next() {
+    let (mut web, dir) = (Web::with(&LISTS), temp("attacked-next"));
+    web.pages.push((
+        "api.osv.dev/v1/query".into(),
+        r#"{"vulns": [{"id": "GHSA-x", "aliases": ["CVE-2025-8088"], "summary": "Bad"}]}"#.into(),
+    ));
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let app = |version: &str| Known {
+        version: version.into(),
+        ecosystems: vec![("crates.io".into(), "rar".into(), version.into())],
+        ..known("github:a/rar", "Rar", "")
+    };
+    let first = gather_at(&web, &dir, &app("1.0"), &ask, NOW, &|_| {});
+    assert_eq!(first.attacked.map(|attacked| attacked.here.len()), Some(1), "{:?}", first.security);
+    web.pages.pop();
+    web.pages.push(("api.osv.dev/v1/query".into(), "{}".into()));
+    web.down = vec!["cisa.gov".into()];
+    let _ = std::fs::remove_dir_all(dir.join("lists"));
+    let next = gather_at(&web, &dir, &app("2.0"), &ask, NOW + 60, &|_| {});
+    assert!(next.security.is_some_and(|security| security.advisories.is_empty()));
+    assert_eq!(next.attacked, None);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -285,9 +315,21 @@ fn everything_is_gathered_kept_and_taken_away_again() {
     assert!(after.terms.is_none() && after.two_step.is_none() && after.leaving.is_none());
 
     // What was seen in the app's own file is there with nothing ever gathered.
-    let looked = crate::looked::Looked { file: "a.exe".into(), ..Default::default() };
+    let trackers = crate::trackers::Trackers {
+        found: Vec::new(),
+        whole: true,
+        looked_for: 428,
+        credit: Credit::new("Exodus Privacy", "", ODBL, Matched::File),
+    };
+    let url = "https://example.org/1.apk".to_string();
+    let looked = crate::looked::Looked { file: "1.apk".into(), url, trackers: Some(trackers), ..Default::default() };
     crate::looked::keep(&dir, "github:c/d", &looked);
     let own = known("github:c/d", "D", "");
-    assert_eq!(kept(&folder(&dir), &own).unwrap().looked, Some(looked));
+    assert_eq!(kept(&folder(&dir), &own).unwrap().looked.as_ref(), Some(&looked));
+    // That the last file had no trackers is not said of the next one.
+    let offered = |url: &str| Known { apk: Some(Apk { url: url.into(), ..Apk::default() }), ..own.clone() };
+    let of = |url: &str| kept(&folder(&dir), &offered(url)).unwrap().looked.unwrap();
+    assert!(of(&looked.url).trackers.is_some());
+    assert!(of("https://example.org/2.apk").trackers.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
