@@ -91,7 +91,11 @@ impl FDroid {
     pub(crate) fn listed(&self, mut apps: Vec<AppSummary>) -> Vec<AppSummary> {
         let Some(here) = self.only_games.as_ref().filter(|_| !apps.is_empty()) else { return apps };
         self.file_games(&mut apps);
-        apps.retain(|app| app.game_kind.is_some_and(|kind| kind != "launchers") && self.has_one_for(here, &app.id.key));
+        apps.retain(|app| {
+            app.game_kind.is_some()
+                && !crate::categories::is_no_game(app.game_kind)
+                && self.has_one_for(here, &app.id.key)
+        });
         apps
     }
 
@@ -423,17 +427,27 @@ impl FDroid {
 }
 
 /// This store's own kinds of app, as lists for the end of the home page.
-const KINDS_ON_FDROID: [(&str, &str); 12] = [
+const KINDS_ON_FDROID: [(&str, &str); 22] = [
     ("video", "Listed on F-Droid: Video"),
     ("music", "Listed on F-Droid: Music"),
     ("games", "Listed on F-Droid: Games"),
     ("chat", "Listed on F-Droid: Chat and social"),
-    ("reading", "Listed on F-Droid: News and reading"),
+    ("ai", "Listed on F-Droid: AI tools"),
+    ("news", "Listed on F-Droid: News and weather"),
+    ("reading", "Listed on F-Droid: Books and comics"),
+    ("travel", "Listed on F-Droid: Maps and travel"),
+    ("food", "Listed on F-Droid: Food and drink"),
+    ("finance", "Listed on F-Droid: Money"),
     ("browsers", "Listed on F-Droid: Web browsers"),
     ("office", "Listed on F-Droid: Office"),
-    ("graphics", "Listed on F-Droid: Photos and graphics"),
-    ("learning", "Listed on F-Droid: Education and science"),
+    ("planning", "Listed on F-Droid: Notes and planning"),
+    ("photos", "Listed on F-Droid: Photo and video editing"),
+    ("graphics", "Listed on F-Droid: Art and design"),
+    ("learning", "Listed on F-Droid: Education and reference"),
     ("health", "Listed on F-Droid: Health and fitness"),
+    ("files", "Listed on F-Droid: Files and sharing"),
+    ("privacy", "Listed on F-Droid: Privacy and security"),
+    ("themes", "Listed on F-Droid: Themes and wallpapers"),
     ("develop", "Listed on F-Droid: Developer tools"),
     ("utilities", "Listed on F-Droid: Utilities"),
 ];
