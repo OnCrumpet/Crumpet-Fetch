@@ -32,6 +32,12 @@ EDITIONS = {
     "en": "eng", "de": "ger", "fr": "fre", "es": "spa", "it": "ita", "pt": "por", "pl": "pol", "ru": "rus",
     "ja": "jpn", "ko": "kor", "zh": "chi", "hi": "hin", "ar": "ara", "nl": "dut",
 }
+# The letters of those not written in Latin ones, as Unicode names them. Libraries spell such a
+# title in Latin letters as often as not ("Bednyĭ papa"), which nobody who reads it would.
+LETTERS = {
+    "ru": ("CYRILLIC",), "ja": ("HIRAGANA", "KATAKANA", "CJK"), "ko": ("HANGUL",), "zh": ("CJK",),
+    "hi": ("DEVANAGARI",), "ar": ("ARABIC",),
+}
 LANGUAGES = {
     "English": "en", "German": "de", "Spanish": "es", "French": "fr", "Dutch": "nl", "Portuguese": "pt",
     "Italian": "it", "Russian": "ru", "Japanese": "ja", "Polish": "pl", "Chinese": "zh", "Greek": "el",
@@ -132,6 +138,13 @@ def names(keys, language, written):
     return known
 
 
+def in_its_letters(name, language):
+    """Is it written as the language is? (Mostly: a name in Latin letters may stand in it.)"""
+    own = LETTERS.get(language)
+    letters = [unicodedata.name(c, "") for c in name if c.isalpha()]
+    return not own or 2 * sum(letter.startswith(own) for letter in letters) > len(letters)
+
+
 def gutenberg():
     text = gzip.decompress(fetched("https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv.gz").communicate()[0])
     rows = csv.DictReader(io.StringIO(text.decode("utf-8")))
@@ -195,7 +208,8 @@ def main():
     called = collections.defaultdict(dict)
     for language, written in EDITIONS.items():
         for key, name in step(folder, f"names-{language}", lambda: names(keys, language, written)).items():
-            called[key][language] = name
+            if in_its_letters(name, language):
+                called[key][language] = name
 
     readers = {}
     for book in shelved:
