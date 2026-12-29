@@ -347,6 +347,18 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let priced = gather_at(&web, &dir, &hades(), &keyed, now + 2 * DAY + 180, &|_| {});
     let prices = priced.prices.unwrap();
     assert_eq!((prices.deals[0].store.as_str(), prices.credit.matched), ("Steam", Matched::SteamId));
+
+    // How often its article was read, and where its makers take donations: with the rest,
+    // and kept with it.
+    pages.push(("wikimedia.org/api/rest_v1/metrics/pageviews", fixture!("pageviews_hades.json")));
+    pages.push(("raw.githubusercontent.com/ventoy/Ventoy/HEAD/.github/FUNDING.yml", fixture!("funding_ventoy.yml")));
+    let web = Web::with(&pages);
+    let theirs = Known { repository: Some("https://github.com/ventoy/Ventoy".into()), ..hades() };
+    let new = temp("gather-new");
+    let found = gather_at(&web, &new, &theirs, &ask, now, &|_| {});
+    assert!(found.views.is_some() && !found.funding.as_ref().unwrap().ways.is_empty());
+    assert_eq!(kept(&new, &theirs), Some(found));
+    let _ = std::fs::remove_dir_all(&new);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -650,4 +662,20 @@ fn an_articles_views_are_those_of_the_last_whole_month() {
     assert_eq!(pageviews::fetch(&Web::default(), &identity, "en", NOW).unwrap(), None);
     let bare = wikidata::Identity { wikipedia: Default::default(), ..identity };
     assert_eq!(pageviews::fetch(&web, &bare, "en", NOW).unwrap(), None);
+}
+
+#[test]
+fn a_funding_file_made_to_be_misread_or_to_take_forever_names_nothing() {
+    let ways = |text: &str| funding::read(text).into_iter().map(|way| way.place).collect::<Vec<_>>();
+    // In Cyrillic letters, and the same as a browser would write it.
+    assert!(ways("custom: https://\u{440}\u{430}\u{443}\u{440}al.com/x\n").is_empty());
+    assert!(ways("custom: https://xn--l-7sba6dbr.com/x\n").is_empty());
+    assert_eq!(ways("custom: https://paypal.com/x\n"), ["PayPal"]);
+    // A text in quotes that never ends, over a hundred thousand lines.
+    let endless = format!("custom: \"x\n{}", "  a b\n".repeat(100_000));
+    let begun = std::time::Instant::now();
+    assert!(ways(&endless).is_empty());
+    crate::appstream::yaml::read(&endless);
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+    assert_eq!(ways(&format!("github: [{}]\n", "ab, cd, ef, gh, ij, kl, mn, op")).len(), 6);
 }

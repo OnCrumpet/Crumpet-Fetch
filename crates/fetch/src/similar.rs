@@ -220,13 +220,17 @@ impl Catalog {
                 add(&mut found.apps, other);
             }
         }
-        // And the lists of free apps that can stand in for it.
+        // And the lists of apps that can stand in for it. (Where the group fills the row by
+        // itself, a third of it is theirs: Chrome's was all browsers built on Chromium.)
         let instead = crate::alternatives::to(app, &ids);
         let mut lent: Vec<AppId> = Vec::new();
         if let Some(instead) = &instead {
             let listed = instead.apps.iter().filter_map(|member| member.here(&active, &self.platform));
             let new = |other: &AppSummary| !found.apps.iter().any(|kept| kept.name == other.name);
-            for other in told(listed.filter(new).take(limit.saturating_sub(found.apps.len())).collect()) {
+            let mut listed: Vec<AppSummary> = listed.filter(new).collect();
+            found.apps.truncate(limit.saturating_sub(listed.len().min(limit / 3)));
+            listed.truncate(limit.saturating_sub(found.apps.len()));
+            for other in told(listed) {
                 lent.push(other.id.clone());
                 add(&mut found.apps, other);
             }
@@ -404,6 +408,16 @@ mod tests {
         assert!(all.iter().position(|name| name == "Brave") < all.iter().position(|name| name == "Firefox"), "{all:?}");
         assert_eq!(all.iter().filter(|name| *name == "Brave").count(), 1);
         assert_eq!((chrome.group.as_str(), chrome.credits.is_empty()), ("", false));
+        // In the row as the app asks for it, which the group alone would fill.
+        let row = instead("flathub:com.google.Chrome", "Google Chrome", 6);
+        let all = names(&row);
+        assert!(all.len() == 6 && all[0] == "Chromium" && all.contains(&"Firefox".to_string()), "{all:?}");
+        assert!(!row.credits.is_empty());
+        // Known by an id of another of its sources, where its name here says nothing.
+        let package = AppSummary::new(AppId::parse("pacman:some-name").unwrap(), "some-name");
+        let also = [AppId::parse("play:com.whatsapp").unwrap()];
+        let found = catalog.similar(&package, &also, 6);
+        assert!(!found.credits.is_empty() && names(&found).contains(&"Jami".to_string()), "{:?}", names(&found));
         // No room for any of theirs: nobody is credited for what is not there.
         let few = instead("flathub:com.google.Chrome", "Google Chrome", 2);
         assert_eq!((few.group.as_str(), few.credits.is_empty()), ("Browsers built on Chromium", true));

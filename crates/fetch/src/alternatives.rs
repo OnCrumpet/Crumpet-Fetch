@@ -1,4 +1,4 @@
-//! Free apps that can stand in for a well-known one, by the word of two lists kept by
+//! Apps that can stand in for a well-known one, by the word of two lists kept by
 //! people who tried them: switching.software (CC BY-SA 4.0) and Awesome Privacy (CC0).
 //!
 //! `data/alternatives.json` is made from both by `scripts/alternatives.py`, with the ids
@@ -26,6 +26,8 @@ pub struct List {
 struct Instead {
     /// What it is called: "Adobe Photoshop", "Photoshop".
     names: Vec<String>,
+    /// Who makes it, as stores begin their names.
+    makers: Vec<String>,
     /// The ids it is known by to go by.
     ids: Vec<String>,
     /// The lists that say so, each with its page.
@@ -46,8 +48,8 @@ fn list() -> &'static List {
     LIST.get_or_init(|| List::parse(include_str!("../data/alternatives.json")))
 }
 
-/// What can stand in for this app, by any of its ids or by its name. `None` where the
-/// lists say nothing of it.
+/// What can stand in for this app, by any of its ids or by its name and who makes it.
+/// `None` where the lists say nothing of it.
 pub fn to(app: &AppSummary, ids: &[&AppId]) -> Option<Found<'static>> {
     list().to(app, ids)
 }
@@ -58,6 +60,25 @@ fn names_are_the_makers(kind: SourceKind) -> bool {
     use SourceKind::*;
     !(kind.is_forge()
         || matches!(kind, Pacman | Apt | Dnf | Zypper | Apk | Aur | Snap | OpenStore | Torrent | Own | FlatpakStore))
+}
+
+impl Instead {
+    /// Is the app made by whoever makes this one? A name alone can be anybody's: a game
+    /// called Line, somebody's messenger called Messenger.
+    fn made_by(&self, app: &AppSummary) -> bool {
+        // (winget's ids begin with who publishes it: `Valve.Steam`.)
+        let publisher = match app.id.source {
+            SourceKind::Winget => app.id.key.split('.').next().unwrap_or(""),
+            _ => "",
+        };
+        let said = [app.author.as_str(), publisher].map(crate::merge::squashed);
+        let theirs = |maker: &String| {
+            let maker = crate::merge::squashed(maker);
+            said.iter().any(|who| who.starts_with(&maker))
+        };
+        // (Homebrew names no maker, and lets in one program of a name.)
+        self.makers.iter().any(theirs) || (app.id.source == SourceKind::Homebrew && app.author.is_empty())
+    }
 }
 
 impl List {
@@ -78,7 +99,8 @@ impl List {
             });
             by_id
                 || (names_are_the_makers(app.id.source)
-                    && instead.names.iter().any(|name| name.eq_ignore_ascii_case(app.name.trim())))
+                    && instead.names.iter().any(|name| name.eq_ignore_ascii_case(app.name.trim()))
+                    && instead.made_by(app))
         };
         let instead = self.instead.iter().find(named)?;
         let apps: Vec<&Member> =
@@ -109,6 +131,7 @@ mod tests {
         let list = list();
         assert!(list.instead.len() > 100 && list.apps.len() > 70);
         for instead in &list.instead {
+            assert!(!instead.makers.is_empty(), "{instead:?}");
             assert!(!instead.names.is_empty() && !instead.apps.is_empty() && !instead.from.is_empty(), "{instead:?}");
             for page in instead.from.values() {
                 assert!(page.starts_with("https://"), "{page}");
@@ -123,8 +146,18 @@ mod tests {
 
     #[test]
     fn an_app_is_known_by_its_id_or_by_the_name_its_makers_gave_it() {
-        assert_eq!(names("play:com.whatsapp", "WhatsApp Messenger")[0], "Signal");
-        assert!(names("msstore:XPFD4T9N395QN6", "Adobe Photoshop").contains(&"Krita".to_string()));
+        assert_eq!(names("play:com.whatsapp", "Whatever it is called here")[0], "Signal");
+        let made_by = |id: &str, name: &str, author: &str| {
+            let mut app = app(id, name);
+            app.author = author.to_string();
+            to(&app, &[&app.id]).is_some()
+        };
+        assert!(made_by("msstore:XPFD4T9N395QN6", "Adobe Photoshop", "Adobe Inc."));
+        assert!(made_by("winget:Autodesk.Maya", "Maya", "") && made_by("brew:sketchup", "SketchUp", ""));
+        // A name alone can be anybody's.
+        assert!(!made_by("steam:1234567", "Line", "Some Studio") && !made_by("steam:1234567", "Line", ""));
+        assert!(!made_by("play:com.example.messenger", "Messenger", "Example Apps"));
+        assert!(!made_by("winget:Example.Pocket", "Pocket", ""));
         // Under a packager's name only by its id: at Arch "notion" is a window manager.
         assert!(names("pacman:notion", "notion").is_empty());
         assert!(names("github:somebody/discord", "discord").is_empty());
@@ -133,7 +166,8 @@ mod tests {
 
     #[test]
     fn whoever_recommends_them_is_credited() {
-        let photoshop = app("msstore:XPFD4T9N395QN6", "Photoshop");
+        let mut photoshop = app("msstore:XPFD4T9N395QN6", "Photoshop");
+        photoshop.author = "Adobe Inc.".to_string();
         let credits = to(&photoshop, &[&photoshop.id]).unwrap().credits;
         let said: Vec<_> = credits.iter().map(|c| (c.source.as_str(), c.licence.as_str(), c.link.as_str())).collect();
         assert_eq!(

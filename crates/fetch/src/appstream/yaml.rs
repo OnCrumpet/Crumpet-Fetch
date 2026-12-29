@@ -284,7 +284,9 @@ impl<'a> Reader<'a> {
         let mut text = start.to_string();
         let mut empty = 0;
         if start.starts_with(['\'', '"']) {
-            while closed(&text).is_none() {
+            let quote = &start[..1];
+            let mut open = closed(&text).is_none();
+            while open {
                 let Some(&(_, line)) = self.lines.get(self.at) else { break };
                 self.at += 1;
                 let line = line.trim_end_matches(' ');
@@ -297,6 +299,9 @@ impl<'a> Reader<'a> {
                 } else {
                     folded(&mut text, line, &mut empty);
                 }
+                // (Looked at again only where it could have ended: a long text is not
+                // read anew for each of its lines.)
+                open = !line.contains(quote) || closed(&text).is_none();
             }
             let end = closed(&text).unwrap_or(text.len());
             return Node::Text(quoted(&text[..end]));

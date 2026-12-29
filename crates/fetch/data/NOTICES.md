@@ -85,7 +85,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 
-- **Free apps that can stand in for a well-known one** (`alternatives.json`): from
+- **Apps that can stand in for a well-known one** (`alternatives.json`): from
   [switching.software](https://switching.software), by its contributors, under Creative
   Commons Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), and
   from [Awesome Privacy](https://github.com/Lissy93/awesome-privacy), by Alicia Sykes and

@@ -31,6 +31,30 @@ pub struct Components {
     relations: HashMap<String, relations::Relations>,
     /// And what each package's app's page shows beside its name.
     facts: HashMap<String, Facts>,
+    /// How well the entry each package's app was read from suits it (see `suits`).
+    suited: HashMap<String, Suits>,
+}
+
+/// How well an entry suits the package it names, the better the higher. Several apps may
+/// come in one package (LibreOffice's Base with its Writer, a game with its map editor),
+/// and the package is about the one that is called as it is.
+type Suits = (u8, bool, usize);
+
+/// `rated`: does it say what age it is for? `length`: how much there is of it. A program
+/// that comes beside another says little of itself.
+fn suits(package: &str, id: &str, name: &str, rated: bool, length: usize) -> Suits {
+    let id = id.trim().trim_end_matches(".desktop"); // (not shown)
+    let (package, name) = (crate::merge::squashed(package), crate::merge::squashed(name));
+    let last = crate::merge::squashed(id.rsplit('.').next().unwrap_or(id));
+    let begins = |long: &str, short: &str| short.chars().count() >= 3 && long.starts_with(short);
+    let called = match () {
+        _ if package == last || package == name => 3,
+        // `libreoffice-fresh` is LibreOffice, `openmw` the OpenMW Launcher.
+        _ if begins(&package, &last) || begins(&package, &name) => 2,
+        _ if begins(&last, &package) || begins(&name, &package) => 1,
+        _ => 0,
+    };
+    (called, rated, length)
 }
 
 /// What a catalog says of an app that its page shows beside its name.
@@ -41,7 +65,8 @@ pub struct Facts {
     /// Its other pages: where to report a problem, to donate, its code, its help (see
     /// [`component::page`]).
     pub links: Vec<(&'static str, String)>,
-    /// The youngest age it is for, by its own content rating.
+    /// The youngest age it is for, by its own content rating: the highest, where several
+    /// apps come in one package.
     pub min_age: Option<u8>,
 }
 
@@ -49,6 +74,9 @@ pub struct Facts {
 #[derive(Default)]
 struct Entry {
     id: String,
+    name: String,
+    /// How long all it says is.
+    length: usize,
     packages: Vec<String>,
     /// Its homepage and where its code is.
     urls: Vec<String>,
@@ -150,16 +178,23 @@ impl Components {
             return;
         }
         for package in entry.packages.iter().map(|package| package.trim()) {
-            if !entry.relations.is_empty() {
-                self.relations.entry(package.to_string()).or_insert_with(|| entry.relations.clone());
+            let suits = suits(package, id, &entry.name, entry.facts.min_age.is_some(), entry.length);
+            let better = self.suited.get(package).is_none_or(|before| suits > *before);
+            let of = || package.to_string();
+            // (One that says nothing of a thing leaves what another said of it.)
+            if !entry.relations.is_empty() && (better || !self.relations.contains_key(package)) {
+                self.relations.insert(of(), entry.relations.clone());
             }
-            if !entry.categories.is_empty() {
-                self.categories.entry(package.to_string()).or_insert_with(|| entry.categories.clone());
+            if !entry.categories.is_empty() && (better || !self.categories.contains_key(package)) {
+                self.categories.insert(of(), entry.categories.clone());
             }
-            if entry.facts != Facts::default() {
-                self.facts.entry(package.to_string()).or_insert_with(|| entry.facts.clone());
+            let age = self.facts.get(package).and_then(|facts| facts.min_age).max(entry.facts.min_age);
+            if better {
+                self.suited.insert(of(), suits);
+                self.by_package.insert(of(), id.to_string());
+                self.facts.insert(of(), entry.facts.clone());
             }
-            self.by_package.entry(package.to_string()).or_insert_with(|| id.to_string());
+            self.facts.entry(of()).or_default().min_age = age;
         }
         for key in entry.urls.iter().filter_map(|u| repo_key(u)) {
             self.by_repo.entry(key).or_insert_with(|| id.to_string());
@@ -201,6 +236,8 @@ impl Components {
             let Some(id) = texts("id").into_iter().next() else { continue };
             self.add(Entry {
                 id,
+                name: texts("name").into_iter().next().unwrap_or_default(),
+                length: component.len(),
                 packages: texts("pkgname"),
                 categories: texts("category"),
                 relations: relations::Relations::from_xml(component),
@@ -237,6 +274,8 @@ impl Components {
             let categories = categories.iter().flat_map(yaml::Node::list).filter_map(yaml::Node::text);
             self.add(Entry {
                 id: value("ID:").to_string(),
+                name: part("Name").and_then(|name| Some(name.get("C")?.text()?.to_string())).unwrap_or_default(),
+                length: document.len(),
                 packages: vec![value("Package:").to_string()].into_iter().filter(|name| !name.is_empty()).collect(),
                 categories: categories.map(str::to_string).collect(),
                 relations: relations::Relations::from_yaml(document),
@@ -263,30 +302,66 @@ fn names_the_project(kind: &str) -> bool {
 
 /// Everything the catalog in these folders says of a package's app, in `language` (a
 /// client's code). Its files are read for it: a tenth of a second or two, for one page.
+/// Of several apps in the package it is the one the package is about, with the highest age
+/// any of them is for; of two lists that have it (Ubuntu's and that of its updates), the
+/// one that knows the newer version.
 pub fn entry_of_package(dirs: &[PathBuf], package: &str, language: &str) -> Option<component::Component> {
-    catalogs(dirs).find_map(|(name, text)| match name.contains(".xml") {
-        true => {
+    let mut best: Option<((u8, bool, String, usize), component::Component)> = None;
+    let mut age = None;
+    let mut found = |entry: &str, read: &dyn Fn(&str) -> Option<component::Component>| {
+        // (A package is called after the name in English, not after a translation.)
+        let (Some(app), Some(english)) = (read(language), read("")) else { return };
+        age = age.max(app.min_age);
+        let (called, rated, length) = suits(package, &app.id, &english.name, app.min_age.is_some(), entry.len());
+        let date = app.versions.iter().map(|version| version.date.as_str()).max().unwrap_or("").to_string();
+        let suited = (called, rated, date, length);
+        if best.as_ref().is_none_or(|(before, _)| suited > *before) {
+            best = Some((suited, app));
+        }
+    };
+    for (name, text) in catalogs(dirs) {
+        if name.contains(".xml") {
             let media = text.split_once("<component ").map_or("", |(start, _)| start);
             let media = media.split("media_baseurl=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or("");
             let named = format!("<pkgname>{package}</pkgname>");
-            let entry = component::apps(&text).find(|entry| entry.contains(&named))?;
-            component::Component::read_with(entry, language, media)
-        }
-        false => {
+            for entry in component::apps(&text).filter(|entry| entry.contains(&named)) {
+                found(entry, &|language| {
+                    component::Component::read_with(entry, language, media).map(|app| near(app, media))
+                });
+            }
+        } else {
             let start = text.split("\n---\n").next().unwrap_or("");
             let media = start.lines().find_map(|line| line.strip_prefix("MediaBaseUrl:")).map(plain).unwrap_or("");
             let named = |entry: &&str| {
                 let value = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key)).map(plain);
                 value("Package:") == Some(package) && value("Type:").is_some_and(|kind| kind.contains("application"))
             };
-            component::Component::read_yaml(text.split("\n---\n").find(named)?, language, media)
+            for entry in text.split("\n---\n").filter(named) {
+                found(entry, &|language| {
+                    component::Component::read_yaml(entry, language, media).map(|app| near(app, media))
+                });
+            }
         }
-    })
+    }
+    let (_, mut app) = best?;
+    app.min_age = age;
+    Some(app)
+}
+
+/// The app with only those of its pictures that the distribution keeps itself (`media`), or
+/// that are at GitHub: the rest are wherever its makers put them, and each of those places
+/// would learn who looks at the app.
+fn near(mut app: component::Component, media: &str) -> component::Component {
+    let own = format!("{}/", media.trim_end_matches('/'));
+    let theirs = |url: &String| media.starts_with("https://") && url.starts_with(&own);
+    let kept = |url: String| if theirs(&url) { Some(url) } else { crate::screenshots::at_github(&url) };
+    app.screenshots = app.screenshots.into_iter().filter_map(kept).collect();
+    app
 }
 
 /// Everything the file an installed app brings of itself says (`/usr/share/metainfo`).
 pub fn entry_of_metainfo(text: &str, language: &str) -> Option<component::Component> {
-    component::Component::read(component::apps(text).next()?, language)
+    component::Component::read(component::apps(text).next()?, language).map(|app| near(app, ""))
 }
 
 /// The catalog's files in these folders, one after the other: the name of each, in small
@@ -530,6 +605,96 @@ mod tests {
         assert!(read("kettle-addon", "en").is_none(), "no app of its own");
         assert!(read("ket", "en").is_none(), "part of another's name");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn of_several_apps_in_a_package_the_one_it_is_named_after_is_read() {
+        let dir = std::env::temp_dir().join(format!("crumpet-several-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // As Arch has LibreOffice and Freeciv: what comes with it is listed first.
+        let one = |id: &str, package: &str, name: &str, words: &str, more: &str| {
+            format!(
+                "<component type=\"desktop-application\"><id>{id}</id><pkgname>{package}</pkgname><name>{name}</name>\
+                     <description><p>{words}</p></description>{more}</component>"
+            )
+        };
+        let rated = "<content_rating type=\"oars-1.1\"><content_attribute id=\"violence-fantasy\">intense</content_attribute></content_rating>";
+        let calm = "<content_rating type=\"oars-1.1\"/><developer id=\"x\"><name>Beside Ltd</name></developer>";
+        let xml = [
+            one(
+                "org.office.Base",
+                "office-fresh",
+                "Office Base",
+                "Databases, and much more of it than of the other",
+                "",
+            ),
+            one("org.office.Office", "office-fresh", "Office", "All of it", ""),
+            one("org.civ.mods", "civ", "Pack installer", "Installs packs", calm),
+            one("org.civ.Game", "civ", "Civ", "Build a world", rated),
+            one("org.viewer.View", "shelf", "Shelf Viewer", "Shows", ""),
+            one("shelf-gui", "shelf", "shelf", "Keeps books", ""),
+        ];
+        std::fs::write(dir.join("extra.xml"), format!("<components>{}</components>", xml.concat())).unwrap();
+        let read = |package: &str| entry_of_package(std::slice::from_ref(&dir), package, "en").unwrap();
+        let all = Components::load(std::slice::from_ref(&dir));
+        for (package, id, words) in [
+            ("office-fresh", "org.office.Office", "All of it"),
+            ("civ", "org.civ.Game", "Build a world"),
+            ("shelf", "shelf-gui", "Keeps books"),
+        ] {
+            assert_eq!((read(package).id.as_str(), read(package).description.as_str()), (id, words), "{package}");
+            assert_eq!(all.id_of_package(package), Some(id), "{package}: the list and the page agree");
+        }
+        // Whichever of them it is, the page and the lists go by the highest age in it.
+        let age = read("civ").min_age;
+        assert!(age.is_some_and(|age| age > 0), "{age:?}");
+        assert_eq!(all.facts_of_package("civ").min_age, age);
+        assert_eq!(all.facts_of_package("civ").developer, "", "not the maker of what comes beside it");
+        let turned = [xml[3].clone(), xml[2].clone()].concat();
+        let mut other_way = Components::default();
+        other_way.add_xml(&turned);
+        assert_eq!(other_way.facts_of_package("civ").min_age, age);
+
+        // Ubuntu's list, and that of its updates: the newer, whichever is read first.
+        let newer = DEBIAN.replace("version: '2.0'", "version: '2.1'").replace("1748736000", "1758736000");
+        for (first, second) in [(DEBIAN, newer.as_str()), (newer.as_str(), DEBIAN)] {
+            std::fs::write(dir.join("a.yml"), first).unwrap();
+            std::fs::write(dir.join("b.yml"), second).unwrap();
+            assert_eq!(read("kettle").versions[0].version, "2.1");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pictures_come_from_the_distribution_or_github_and_nowhere_else() {
+        let shot = |url: &str| format!("<screenshot><image type=\"source\">{url}</image></screenshot>");
+        let all = [
+            "https://media.example.org/arch/a.png",
+            "https://media.example.org.evil.example/a.png",
+            "https://i.imgur.com/b.png",
+            "https://raw.githubusercontent.com/o/r/HEAD/c.png",
+        ]
+        .map(shot)
+        .concat();
+        let entry = format!("type=\"desktop\"><id>a.b.C</id><name>C</name><screenshots>{all}</screenshots>");
+        let app = component::Component::read(&entry, "en").unwrap();
+        assert_eq!(app.screenshots.len(), 4);
+        let kept = near(app.clone(), "https://media.example.org/arch").screenshots;
+        assert_eq!(kept, ["https://media.example.org/arch/a.png", "https://raw.githubusercontent.com/o/r/HEAD/c.png"]);
+        assert_eq!(near(app, "").screenshots, ["https://raw.githubusercontent.com/o/r/HEAD/c.png"], "none of its own");
+    }
+
+    #[test]
+    fn a_brazilian_reads_brazils_portuguese() {
+        let own = "<component type=\"desktop\"><id>a.b.C</id><name>C</name><description>\
+            <p>File</p><p xml:lang=\"pt\">Ficheiro</p><p xml:lang=\"pt_BR\">Arquivo</p></description></component>";
+        let words = |language: &str| entry_of_metainfo(own, language).unwrap().description;
+        assert_eq!(
+            (words("pt").as_str(), words("pt-BR").as_str(), words("pt-PT").as_str()),
+            ("Arquivo", "Arquivo", "Ficheiro")
+        );
+        assert_eq!(entry_of_metainfo(&own.replace("pt_BR", "xx"), "pt").unwrap().description, "Ficheiro");
     }
 
     #[test]

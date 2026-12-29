@@ -115,6 +115,9 @@ fn attribute<'a>(attributes: &'a str, name: &str) -> Option<&'a str> {
 fn suits(has: &str, wanted: &str) -> u8 {
     let plain = |code: &str| code.replace('_', "-").to_ascii_lowercase();
     let (has, wanted) = (plain(has), plain(wanted));
+    // (A client that says `pt` and no country means Brazil's, as CLDR does; what AppStream
+    // calls `pt` is Portugal's.)
+    let wanted = if wanted == "pt" { "pt-br".to_string() } else { wanted };
     if has == wanted {
         return 3;
     }

@@ -196,8 +196,56 @@ LEFT = {
 }
 
 
-# In one section and not in another: a list of tasks is no chat.
-NOT_THERE = {("Team Collaboration", "asana")}
+# In one section and not in another: a list of tasks is no chat, and what keeps photos does
+# not develop them.
+NOT_THERE = {("Team Collaboration", "asana"), ("Photo Management", "adobe lightroom")}
+
+# Recommended for it, and yet it does another job: what develops raw photos does not paint,
+# and a call is no meeting with pictures and a shared screen.
+NOT_FOR = {
+    ("Paint.NET", "RawTherapee"), ("Paint.NET", "darktable"), ("PaintShop Pro", "RawTherapee"),
+    ("PaintShop Pro", "darktable"), ("GoToMeeting", "Mumble"),
+}
+
+# Who makes each, as stores begin their names: a name by itself can be anybody's (a game
+# called Line, a messenger called Messenger).
+MAKERS = {
+    "1Password": ["AgileBits", "1Password"], "3ds Max": ["Autodesk"], "Adobe Acrobat": ["Adobe"],
+    "Adobe After Effects": ["Adobe"], "Adobe Audition": ["Adobe"], "Adobe Illustrator": ["Adobe"],
+    "Adobe InDesign": ["Adobe"], "Adobe Lightroom": ["Adobe"], "Adobe Photoshop": ["Adobe"],
+    "Adobe Premiere Pro": ["Adobe"], "Affinity Photo": ["Serif", "Canva", "Affinity"], "Any.do": ["Any.do"],
+    "AOL Mail": ["AOL", "Yahoo"], "Apple Podcasts": ["Apple"], "Asana": ["Asana"], "Authy": ["Twilio", "Authy"],
+    "Autodesk Maya": ["Autodesk"], "AxCrypt": ["AxCrypt"], "Cinema 4D": ["Maxon"], "CyberGhost VPN": ["CyberGhost"],
+    "Dashlane": ["Dashlane"], "DaVinci Resolve": ["Blackmagic"], "Discord": ["Discord"], "Dropbox": ["Dropbox"],
+    "Duo Mobile": ["Duo Security", "Cisco"], "eM Client": ["eM Client"], "Emby": ["Emby"], "EndNote": ["Clarivate"],
+    "Epic Games": ["Epic Games"], "Evernote": ["Evernote", "Bending Spoons"], "ExpressVPN": ["ExpressVPN", "Express VPN"],
+    "Facebook": ["Meta", "Facebook"], "Filemail": ["Filemail"], "Final Cut Pro": ["Apple"], "Gmail": ["Google"],
+    "Goodbudget": ["Dayspring", "Goodbudget"], "Google": ["Google"], "Google Authenticator": ["Google"],
+    "Google Calendar": ["Google"], "Google Chrome": ["Google"], "Google Drive": ["Google"], "Google Keep": ["Google"],
+    "Google Maps": ["Google"], "Google Meet": ["Google"], "Google News": ["Google"], "Google Photos": ["Google"],
+    "Gyazo": ["Helpfeel", "Nota", "Gyazo"], "Hotspot Shield": ["Aura", "Pango", "AnchorFree", "Hotspot Shield"],
+    "iCloud": ["Apple"], "iMovie": ["Apple"], "IPVanish": ["IPVanish", "Mudhook"], "KMPlayer": ["Pandora", "PandoraTV", "KMP"],
+    "LastPass": ["LastPass", "LogMeIn"], "LastPass Authenticator": ["LastPass", "LogMeIn"], "Lightshot": ["Skillbrains"],
+    "LINE": ["LINE Corporation", "LINE (LY", "LY Corporation"], "Mailbird": ["Mailbird"],
+    "Messenger": ["Meta", "Facebook"], "Microsoft Authenticator": ["Microsoft"], "Microsoft Edge": ["Microsoft"],
+    "Microsoft Office": ["Microsoft"], "Microsoft OneNote": ["Microsoft"], "Microsoft Teams": ["Microsoft"],
+    "Microsoft To Do": ["Microsoft"], "Minecraft": ["Mojang", "Microsoft"], "NordPass": ["NordPass", "Nord Security"],
+    "NordVPN": ["Nord Security", "NordVPN", "Tefincom"], "Notion": ["Notion Labs", "Notion"], "OneDrive": ["Microsoft"],
+    "Opera": ["Opera"], "Outlook": ["Microsoft"], "Overcast": ["Overcast", "Marco Arment"], "Paint.NET": ["dotPDN"],
+    "PaintShop Pro": ["Corel", "Alludo"], "Plex": ["Plex"], "Pocket": ["Mozilla", "Read It Later"],
+    "Pocket Casts": ["Automattic", "Pocket Casts", "Podcast Media", "Shifty Jelly"], "PocketGuard": ["PocketGuard"],
+    "Postbox": ["Postbox"], "Quicken": ["Quicken"], "QuickTime Player": ["Apple"], "Reddit": ["reddit"],
+    "RoboForm": ["Siber"], "Safari": ["Apple"], "Send Anywhere": ["Estmob", "Rakuten Symphony"],
+    "Simplenote": ["Automattic", "Simplenote"], "SketchUp": ["Trimble", "SketchUp"], "Skype": ["Skype", "Microsoft"],
+    "Slack": ["Slack"], "Snagit": ["TechSmith"], "Snapchat": ["Snap Inc", "Snap, Inc", "Snapchat"], "Steam": ["Valve"],
+    "Streamlabs": ["Streamlabs", "Logitech", "General Workings"], "Surfshark": ["Surfshark"], "Telegram": ["Telegram"],
+    "TickTick": ["TickTick", "Appest"], "Todoist": ["Doist"], "Twitter": ["Twitter", "X Corp"],
+    "VEGAS Pro": ["MAGIX", "VEGAS", "Boris"], "Viber": ["Viber", "Rakuten Viber"], "Waze": ["Waze"], "Webex": ["Cisco", "Webex"],
+    "WeChat": ["WeChat", "Tencent"], "WeTransfer": ["WeTransfer"], "WhatsApp": ["WhatsApp", "Meta"],
+    "Windows Media Player": ["Microsoft"], "Wirecast": ["Telestream"], "XSplit Broadcaster": ["SplitmediaLabs", "XSplit"],
+    "Yahoo Mail": ["Yahoo"], "YNAB": ["YNAB", "You Need A Budget"], "YouTube": ["Google", "YouTube"],
+    "Zoho Mail": ["Zoho"], "Zoom": ["Zoom"],
+}
 
 
 def small(name):
@@ -255,13 +303,13 @@ def main():
         if not names:
             return
         ids = next((known[title] for title in names if title in known), [])
-        entry = left.setdefault(names[0], {"names": names, "ids": ids, "from": {}, "apps": []})
+        entry = left.setdefault(names[0], {"names": names, "makers": MAKERS.get(names[0], []), "ids": ids, "from": {}, "apps": []})
         for other in others:
             if other not in APPS:
                 continue
             title, ids = APPS[other]
             title = title or other
-            if small(title) in map(small, names):
+            if small(title) in map(small, names) or (names[0], title) in NOT_FOR:
                 continue
             if not ids:
                 ids = known[title]
@@ -275,7 +323,7 @@ def main():
     for name, others in privacy(sys.argv[2]):
         add(name, others, "Awesome Privacy", "https://github.com/Lissy93/awesome-privacy")
     out = {
-        "about": "Free apps that can stand in for a well-known one, as switching.software (https://switching.software, "
+        "about": "Apps that can stand in for a well-known one, as switching.software (https://switching.software, "
         "by its contributors, CC BY-SA 4.0) and Awesome Privacy (https://github.com/Lissy93/awesome-privacy, CC0 1.0) "
         "recommend them, cut down to apps Crumpet Fetch has ids for. This file is under CC BY-SA 4.0 "
         "(https://creativecommons.org/licenses/by-sa/4.0/). Made by scripts/alternatives.py.",
@@ -283,6 +331,9 @@ def main():
         "apps": [kept[name] for name in sorted(kept, key=str.lower)],
         "instead": [left[name] for name in sorted(left, key=str.lower) if left[name]["apps"]],
     }
+    nobody = [entry["names"][0] for entry in out["instead"] if not entry["makers"]]
+    if nobody:
+        sys.exit(f"Whose are these? Say so in MAKERS: {nobody}")
     lines = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
     lines = lines.replace('},{"name', '},\n{"name').replace('"apps":[{', '"apps":[\n{').replace('"instead":[{', '"instead":[\n{')
     with open(OUT, "w", encoding="utf-8") as f:

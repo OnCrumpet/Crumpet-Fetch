@@ -23,6 +23,10 @@ const RAW: &str = "https://raw.githubusercontent.com";
 /// More than this many buttons would be a page of its own.
 const AT_MOST: usize = 6;
 
+/// GitHub's own example is 700 letters long. A file far beyond that is no list of links,
+/// and is not worth the time it takes to read.
+const LONGEST: usize = 16 * 1024;
+
 /// It is the project's own file: nothing is lent by anybody else.
 const THEIR_OWN: Licence = Licence { name: "", link: "" };
 
@@ -88,6 +92,9 @@ pub fn fetch(http: &dyn Http, ids: &Ids) -> Result<Option<Funding>> {
 
 /// The pages a `FUNDING.yml` names.
 pub fn read(text: &str) -> Vec<Way> {
+    if text.len() > LONGEST {
+        return Vec::new();
+    }
     let text: String = text.lines().map(|line| format!("{}\n", without_comment(line))).collect();
     let mut ways: Vec<Way> = Vec::new();
     for (name, value) in yaml::read(&text).entries() {
@@ -100,9 +107,11 @@ pub fn read(text: &str) -> Vec<Way> {
                 }
             };
             ways.extend(way.filter(|way| !ways.iter().any(|known| known.link == way.link)));
+            if ways.len() == AT_MOST {
+                return ways;
+            }
         }
     }
-    ways.truncate(AT_MOST);
     ways
 }
 
@@ -151,7 +160,12 @@ fn is_account(name: &str) -> bool {
 fn own_page(url: &str) -> Option<Way> {
     // (GitHub takes `www.paypal.me/name` as well.)
     let link = if url.contains(':') { url.to_string() } else { format!("https://{url}") };
-    let sound = link.starts_with("https://") && link.len() < 300 && !link.contains(char::is_whitespace);
+    // (Plain letters only in the host: `раураl.com` in Cyrillic ones is not PayPal.)
+    let host_is_plain = link.split('/').nth(2).is_some_and(|host| host.is_ascii() && !host.contains("xn--"));
+    let sound = link.starts_with("https://")
+        && link.len() < 300
+        && !link.contains(|c: char| c.is_whitespace() || c.is_control())
+        && host_is_plain;
     let host = super::domain(&link).filter(|_| sound)?;
     // An address with a name before its host (`https://paypal.com@elsewhere.example`) is
     // made to be misread.

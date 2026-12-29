@@ -10,7 +10,7 @@
 //! [Not tried on a Windows computer with an Arm processor: none was at hand. How such a
 //! computer is recognised (`platform::windows_on_arm`) is from Microsoft's documentation.]
 
-use crate::merge::squash;
+use crate::merge::squashed;
 use crate::meta::{plain_name, Credit, Licence, Matched};
 use crate::model::{AppSummary, SourceKind};
 use std::collections::HashMap;
@@ -49,7 +49,8 @@ struct Entry {
 #[derive(Default)]
 struct List {
     entries: Vec<Entry>,
-    by_store: HashMap<String, usize>,
+    /// `None` for an id its entries say different things of.
+    by_store: HashMap<String, Option<usize>>,
     by_name: HashMap<String, Vec<usize>>,
 }
 
@@ -70,7 +71,9 @@ fn parse(text: &str) -> List {
         let at = list.entries.len();
         list.entries.push(Entry { runs, page, maker: squash_maker(maker), site: site.to_string() });
         if !store.is_empty() {
-            list.by_store.entry(store.to_string()).or_insert(at);
+            let entries = &list.entries;
+            let before = list.by_store.entry(store.to_string()).or_insert(Some(at));
+            *before = before.filter(|first| entries[*first].runs == runs);
         }
         list.by_name.entry(plain_name(name)).or_default().push(at);
     }
@@ -94,7 +97,7 @@ fn squash_maker(name: &str) -> String {
         ["inc", "llc", "ltd", "limited", "corporation", "corp", "co", "gmbh", "ag", "bv", "sa", "srl", "foundation"]
             .contains(&word.as_str()) // (not shown)
     };
-    squash(&name.split_whitespace().filter(|word| !company(word)).collect::<Vec<_>>().join(" "))
+    squashed(&name.split_whitespace().filter(|word| !company(word)).collect::<Vec<_>>().join(" "))
 }
 
 /// What the list says of this program or game, wherever this is asked: whether the answer
@@ -107,7 +110,7 @@ impl List {
     fn said_of(&self, app: &AppSummary) -> Option<Said> {
         let store = (app.id.source == SourceKind::MicrosoftStore).then(|| app.id.key.to_uppercase());
         let (entry, matched) = match store.and_then(|id| self.by_store.get(&id)) {
-            Some(at) => (&self.entries[*at], Matched::Itself),
+            Some(at) => (&self.entries[(*at)?], Matched::Itself),
             None => {
                 let maker = squash_maker(&app.author);
                 let site = crate::meta::domain(&app.homepage);
@@ -173,6 +176,9 @@ mod tests {
         let list =
             parse("n\tapps/a\t\tLamp\tBright Inc.\t\nt\tapps/b\t\tLamp\tBright\t\nz\tapps/c\t\tOther\tBright\t\n");
         assert!(list.said_of(&app("winget:Bright.Lamp", "Lamp", "Bright", "")).is_none());
+        let twice = parse("n\tapps/a\t9ABC\tLamp\t\t\nt\tapps/b\t9ABC\tGenerator\t\t\nn\tapps/c\t9DEF\tTorch\t\t\nn\tapps/d\t9DEF\tTorch Two\t\t\n");
+        assert!(twice.said_of(&app("msstore:9ABC", "Lamp", "", "")).is_none(), "one id, said to be two things");
+        assert!(twice.said_of(&app("msstore:9DEF", "Torch", "", "")).is_some(), "and twice the same");
         assert_eq!(list.entries.len(), 2, "a line that says something unknown is left out");
     }
 }
