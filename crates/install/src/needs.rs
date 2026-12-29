@@ -242,7 +242,7 @@ pub fn jan(os: Os) -> First {
         Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "jan")],     // (not shown)
         _ => Vec::new(),
     };
-    First { name: "Jan".to_string(), any }
+    First { name: "Jan".to_string(), any, ..First::default() }
 }
 
 /// PocketPal AI, which runs them on an Android phone or tablet: its makers' own file, which
@@ -252,7 +252,7 @@ pub fn pocketpal() -> First {
         AppId::new(SourceKind::GitHub, "a-ghorbani/pocketpal-ai"),
         AppId::new(SourceKind::GooglePlay, "com.pocketpalai"), // (not shown)
     ];
-    First { name: "PocketPal AI".to_string(), any }
+    First { name: "PocketPal AI".to_string(), any, ..First::default() }
 }
 
 /// Is this Ubuntu, or one of its official flavours, by the name the system gives?
