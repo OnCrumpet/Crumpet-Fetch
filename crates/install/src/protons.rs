@@ -19,6 +19,8 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 /// What people call it.
 pub const CACHYOS: &str = "Proton-CachyOS";
@@ -109,12 +111,25 @@ pub fn newest(http: &dyn Http, arch: &str) -> Result<Build> {
     found.ok_or_else(|| Error::NotFound(format!("{CACHYOS} has no build for this device.")))
 }
 
+/// A second would unpack into the same folder, or take away what the first puts there.
+static ONE: Mutex<()> = Mutex::new(());
+
+/// Wait for whoever is at it. `progress` is asked meanwhile whether to go on waiting.
+fn one_at_a_time(progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<MutexGuard<'static, ()>> {
+    loop {
+        match ONE.try_lock() {
+            Ok(one) => return Ok(one),
+            Err(TryLockError::Poisoned(broken)) => return Ok(broken.into_inner()),
+            Err(TryLockError::WouldBlock) if !progress(0, None) => return Err(Error::Cancelled),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
 /// Have it here: the newest, fetched where it is not. Where the newest cannot be had and
 /// there is one, that one does. `progress` is told how much of the download has come.
 pub fn put_in(http: &dyn Http, dirs: &Dirs, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<PathBuf> {
-    // One at a time: a second would unpack into the same folder.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(|broken| broken.into_inner());
+    let _one = one_at_a_time(progress)?;
     let had = in_use(&crate::winrun::root(dirs));
     let put = newest(http, std::env::consts::ARCH).and_then(|build| fetch(http, dirs, &build, progress));
     match (put, had) {
@@ -209,7 +224,7 @@ fn tidy(home: &Path, keep: &[Option<PathBuf>]) {
     for entry in std::fs::read_dir(home).into_iter().flatten().flatten() {
         let named = entry.file_name().to_string_lossy().starts_with("proton-cachyos-");
         let kept = keep.iter().flatten().any(|one| one.file_name() == Some(&entry.file_name()));
-        if named && !kept && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if named && !kept && !is_running(&entry.path()) && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }
@@ -223,14 +238,34 @@ pub fn is_chosen(dirs: &Dirs) -> bool {
     said(&general_choices(dirs)) || folders.map(|entry| app_choices(&entry.path())).any(|file| said(&file))
 }
 
-/// Nothing uses it any more: what it takes on the disk (about 1.5 GB a version) goes.
+/// Nothing is to run on it any more: what it takes on the disk (about 1.5 GB a version)
+/// goes. Not while a program still runs on it, nor where it was chosen again meanwhile: the
+/// next time does it then.
 pub fn remove(dirs: &Dirs) {
-    let _ = std::fs::remove_dir_all(home(dirs));
+    let Ok(_one) = ONE.try_lock() else { return };
+    let home = home(dirs);
+    if !is_chosen(dirs) && !is_running(&home) {
+        let _ = std::fs::remove_dir_all(home);
+    }
+}
+
+/// Was a program that is still running started from this folder? Proton is named where it was
+/// started (`…/proton waitforexitandrun`), and Wine's own programs by the file they run.
+fn is_running(folder: &Path) -> bool {
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    let inside = format!("{}/", folder.display());
+    let names_it = |process: PathBuf| {
+        let told = std::fs::read(process.join("cmdline")).unwrap_or_default(); // (not shown)
+        String::from_utf8_lossy(&told).contains(&inside)
+            || std::fs::read_link(process.join("exe")).is_ok_and(|file| file.starts_with(&folder))
+    };
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|entry| names_it(entry.path()))
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::winrun::{general_choices, Choices, Proton};
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::PermissionsExt;
 
@@ -325,6 +360,26 @@ mod tests {
         assert_eq!(here(&dirs).as_deref(), Some("11.0-2"));
         let both = ["cachyos", "proton-cachyos-11.0-1-slr-x86_64", "proton-cachyos-11.0-2-slr-x86_64"];
         assert_eq!(kept(), both, "a program may still run on the one before");
+        // Not while a program runs on it, nor while it is chosen.
+        let program = folder.join("files/bin/game");
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        let mut game = std::process::Command::new(&program).arg("60").spawn().unwrap();
+        remove(&dirs);
+        assert!(here(&dirs).is_some(), "a game still runs on it");
+        game.kill().unwrap();
+        game.wait().unwrap();
+        let chosen = Choices { proton: Proton::Cachyos, ..Choices::default() };
+        chosen.write(&general_choices(&dirs)).unwrap();
+        remove(&dirs);
+        assert!(here(&dirs).is_some(), "it was chosen again");
+        Choices::default().write(&general_choices(&dirs)).unwrap();
+
+        // While another is at it, waiting can be given up.
+        {
+            let _other = one_at_a_time(&mut on).unwrap();
+            let given_up = put_in(&Offline, &dirs, &mut |_, _| false);
+            assert!(matches!(given_up, Err(Error::Cancelled)), "{given_up:?}");
+        }
         remove(&dirs);
         assert!(here(&dirs).is_none() && !home.exists());
         let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
