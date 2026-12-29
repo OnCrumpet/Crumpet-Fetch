@@ -320,6 +320,19 @@ fn a_small_file_that_unpacks_to_a_huge_one_is_refused_before_it_does() {
     assert!(told.summary.contains("larger than an add-on should be"), "{told:?}");
     // A picture that is all one colour packs as well, and is no bomb.
     device.put(&retail("bags", "1"), &game, packed(&[20 * mib])).unwrap();
+    // The same, saying that it unpacks to three bytes: found out while it is unpacked, and
+    // not once it has filled the disk.
+    let mut lying = packed(&[20 * mib]);
+    let size = (20 * mib as u32).to_le_bytes();
+    while let Some(at) = lying.windows(4).position(|four| four == size) {
+        lying[at..at + 4].copy_from_slice(&3u32.to_le_bytes());
+    }
+    let mut pieces = 0;
+    let result = install(&Site(lying), &device.dirs, &retail("bags", "2"), &game, false, &mut |_, _| {
+        pieces += 1;
+        true
+    });
+    assert!(said(result).summary.contains("nothing was installed") && pieces < 5, "{pieces}");
     // Too many files.
     let many: Vec<Raw> = (0..30_001).map(|n| raw(&format!("Bags/{n}.lua"), b"")).collect();
     assert_eq!(said(device.put(&retail("many", "1"), &game, zip_of(&many))).summary, told.summary);
