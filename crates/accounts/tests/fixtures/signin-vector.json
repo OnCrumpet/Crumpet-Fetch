@@ -1,7 +1,17 @@
 {
- "about": "One sealing, done with a fixed key and nonce, that the page's script and Crumpet Market's own code must both agree on. Read by site/signin/check.mjs and by the test in crates/core/src/sealed.rs. The key is for this test alone: it seals nothing real.",
+ "about": "Two sealings, done with fixed keys and nonces, that the page's script and Crumpet Fetch must both agree on: one with a key that is in the code, and (\"lasting\") one between a pair of keys of the TV's and a pair of the page's. Read by site/signin/check.mjs and, as a copy (tests/fixtures/signin-vector.json), by the test in Crumpet Fetch's crates/accounts/src/sealed.rs. The keys are for this test alone: they seal nothing real.",
  "key": "q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s",
  "nonce": "BwcHBwcHBwcHBwcH",
  "words": "one-time-code_123",
- "sealed": "BwcHBwcHBwcHBwcHwsq4WXgujJBnhbiPkGMUCLPSIgfmg8aP7tru5wIKiUKe"
+ "sealed": "BwcHBwcHBwcHBwcHwsq4WXgujJBnhbiPkGMUCLPSIgfmg8aP7tru5wIKiUKe",
+ "lasting": {
+  "what": "server",
+  "tv_secret": "ERERERERERERERERERERERERERERERERERERERERERE",
+  "tv_point": "BAIX5hfwtkQ5KCePlpmeaaI6TywVK99tbN9m5bgCgtTtGUp968uXcS0t2jyoWqh2Wlb0X8dYWZZS8ol8ZTBuV5Q",
+  "page_secret": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+  "page_point": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU",
+  "nonce": "CQkJCQkJCQkJCQkJ",
+  "words": "{\"address\":\"nas:8096\",\"name\":\"ana\",\"password\":\"made up\"}",
+  "sealed": "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoUJCQkJCQkJCQkJCQkqAwL-kDoySxpZHI8cKqKB3ctDEVoAiNDGZE_VK7xjh_b_oXdBqWMoGpAP2_TSbrBcwYPF0yBUPMNZ8WKYHdAL0TPFcSZebyo"
+ }
 }
