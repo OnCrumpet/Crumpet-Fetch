@@ -210,6 +210,86 @@ fn games_for_adults_and_of_gambling_are_marked() {
     assert_eq!(genre("Card Game"), (false, false));
 }
 
+#[test]
+fn a_game_whose_name_or_description_speaks_of_adult_things_is_marked() {
+    let restricted = |title: &str, about: &str| {
+        let mut one = game(1, "Glasswing", "Card Game", "Web Browser", "");
+        (one["title"], one["short_description"]) = (title.into(), about.into());
+        Entry::read(serde_json::from_value(one).unwrap()).unwrap().shown().restricted
+    };
+    assert!(restricted("Glasswing", "A hentai card game."));
+    assert!(restricted("Hentai Glasswing", "A card game."));
+    assert!(!restricted("Glasswing", "A card game."));
+}
+
+/// That each step of the way is held against what is said here is tested with the
+/// connection itself (`http`).
+#[test]
+fn the_list_is_followed_to_no_other_address() {
+    struct Asked(Mutex<Vec<bool>>);
+    impl Http for Asked {
+        fn get(&self, _: &str) -> Result<String> {
+            panic!("asked without saying where it may lead")
+        }
+        fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, most: u64) -> Result<Vec<u8>> {
+            assert_eq!((url, most), (LIST, MOST_BYTES));
+            let ways = [
+                LIST,
+                "https://www.freetogame.com/api/v2/games",
+                "http://www.freetogame.com/api/games",
+                "https://www.freetogame.com.example.org/api/games",
+                "https://www.freetogame.com@192.168.1.1/api/games",
+                "https://192.168.1.1/",
+                "http://127.0.0.1:8080/",
+            ];
+            *self.0.lock().unwrap() = ways.map(fits).to_vec();
+            Err(Error::Cancelled)
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            Err(Error::Cancelled)
+        }
+    }
+    let web = Arc::new(Asked(Mutex::default()));
+    assert!(FreeToGame::new(web.clone(), &Platform::preset(WINDOWS).unwrap()).games().is_err());
+    assert_eq!(*web.0.lock().unwrap(), [true, true, false, false, false, false, false]);
+}
+
+#[test]
+fn a_page_that_is_no_list_does_not_replace_the_kept_one_and_is_asked_for_again() {
+    let folder = std::env::temp_dir().join(format!("crumpet-freetogame-page-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let file = folder.join("freetogame.json");
+    let web = web(games());
+    let start = || on(WINDOWS, &web).kept_in(file.clone());
+    start().games().unwrap();
+    let written = std::fs::File::options().write(true).open(&file).unwrap();
+    written.set_modified(SystemTime::now() - FRESH - Duration::from_secs(60)).unwrap();
+    drop(written);
+    let list = web.list.lock().unwrap().clone();
+    for page in ["<html>We are busy</html>", "[]", r#"{"status":0}"#] {
+        *web.list.lock().unwrap() = page.to_string();
+        assert_eq!(start().games().unwrap().len(), 3, "{page}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), list, "{page}");
+    }
+
+    // The same start asks again once the ten minutes are over, and has the list of today.
+    let source = start();
+    source.games().unwrap();
+    let asked = web.asked.load(Ordering::Relaxed);
+    *web.list.lock().unwrap() = serde_json::json!([game(9, "Orchard", "Shooter", "Web Browser", "")]).to_string();
+    assert_eq!(source.games().unwrap().len(), 3);
+    assert_eq!(web.asked.load(Ordering::Relaxed), asked, "not at once");
+    let until = |at: Instant| source.last.lock().unwrap().as_mut().map(|last| std::mem::replace(&mut last.until, at));
+    assert!(until(Instant::now()).unwrap() <= Instant::now() + AGAIN);
+    assert_eq!(source.games().unwrap()[0].name, "Orchard");
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Two games may have one name, and the list has nothing else to tell them by.
 #[test]
 fn a_game_is_never_joined_to_a_stores_by_its_name() {
