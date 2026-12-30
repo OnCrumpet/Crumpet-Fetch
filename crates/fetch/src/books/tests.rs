@@ -234,7 +234,7 @@ fn what_most_read_is_shown_with_its_score_and_whose_it_is() {
     assert_eq!(title.score, Some(Score { of_100: 80, from: Place::MangaUpdates }));
     assert_eq!((title.form, title.year, title.min_age), (Form::Manhwa, Some(2010), None));
     let (_, body) = &web.asked()[0];
-    assert!(body.contains("\"licensed\":\"yes\"") && body.contains("Lolicon"), "{body}");
+    assert!(body.contains("\"licensed\":\"yes\"") && body.contains("Lolicon") && body.contains("Ecchi"), "{body}");
 }
 
 #[test]

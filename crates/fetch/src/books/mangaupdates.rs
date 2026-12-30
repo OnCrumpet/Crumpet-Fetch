@@ -202,13 +202,14 @@ fn search(http: &dyn Http, ask: &Ask, body: Value) -> Result<Vec<Record>> {
     Ok(answer.results.into_iter().filter_map(|hit| serde_json::from_value(hit.record).ok()).collect())
 }
 
-/// The series most read this week that have an official translation.
+/// The series most read this week that have an official translation. Without the suggestive
+/// ones: this is on a home page, which on a TV is anybody's. A search finds them.
 pub fn popular(http: &dyn Http, ask: &Ask, page: u32) -> Result<Page> {
     let body = json!({
         "orderby": "week_pos",
         "licensed": "yes",
         "filter_types": ["Novel", "Doujinshi", "Artbook"],
-        "exclude_genre": [NEVER[0], NEVER[1], NEVER[2], "Adult", "Smut"],
+        "exclude_genre": [NEVER[0], NEVER[1], NEVER[2], "Adult", "Smut", "Ecchi"],
         "page": page,
         "perpage": AT_ONCE,
     });
