@@ -866,6 +866,21 @@ fn what_is_new_is_written_through_before_what_is_old_goes() {
     }
 }
 
+#[test]
+fn extra_content_is_written_through_before_what_it_takes_the_place_of_goes() {
+    let place = Place::new("synced-extra");
+    place.install(&[("start.sh", "one"), ("level.pak", "one")]);
+    let extra = place.0.join("extra.sh");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&extra).unwrap());
+    let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    zip.start_file("data/noarch/level.pak", plain).unwrap();
+    zip.write_all(b"a skin").unwrap();
+    zip.finish().unwrap();
+    super::super::gog::unpack_over(&extra, &place.game(), &mut |_, _| true).unwrap();
+    assert_eq!(place.read("level.pak"), "a skin");
+    assert!(is_synced(&place.0.join("7.adding"), "level.pak"));
+}
+
 /// A copy that was cut short is thrown away where what it is a copy of is there, and only then.
 #[test]
 fn all_there_is_of_a_save_is_not_thrown_away_as_half_a_copy() {
