@@ -103,9 +103,18 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
 /// and `library` what is in it still. What another app there is started by too stays:
 /// earlier versions could set two Windows programs up in one folder, and the other's
 /// files are the other's. An app that was a Windows program before a version of it was
-/// made for this system leaves that Windows behind too, which goes with it.
+/// made for this system leaves that Windows behind too, which goes with it, as does the
+/// Android app that one was before.
 pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
+    // (An Android app first, which only Teacake can remove: where it did not, all of it
+    // stays, for the person to try again. See `teacake::is_still_here`.)
+    // (One outside this Applications folder is none that it could remove.)
+    for left in entry.left_behind.iter().map(Path::new).filter(|left| crate::teacake::folder_of(dirs, left).is_some()) {
+        if left.is_file() && !anothers(left) && !remove_placed(dirs, left) {
+            return false;
+        }
+    }
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
     let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
     let windows = match AppId::parse(&entry.id) {
@@ -125,7 +134,7 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
 
 /// Is this what another app in the library than `id` is started by? Earlier versions
 /// could put two apps in one place.
-fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
+pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
     let others = library.library.iter().filter(|app| !crumpet_fetch::model::same_app(&app.id, id));
     others.filter_map(|app| app.path.as_deref()).any(|other| Path::new(other) == path)
 }

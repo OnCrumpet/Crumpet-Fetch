@@ -50,7 +50,7 @@ pub fn fix_for(reason: &str) -> Option<crate::told::Action> {
 }
 
 impl Verdict {
-    fn no(reason: impl Into<String>) -> Verdict {
+    pub(crate) fn no(reason: impl Into<String>) -> Verdict {
         Verdict { level: Level::Incompatible, note: Some(reason.into()), score: 0 }
     }
     /// An app of Flathub's installed from Fedora's own Flatpak remote, where Flathub
@@ -86,20 +86,36 @@ pub const VIA_PROTON_ONLY: &str = "Made for Windows. Crumpet Market sets it up t
 
 /// What an Android app's page says on a Linux where Teacake can be made to run it.
 pub const VIA_TEACAKE: &str =
-    "Made for Android. Crumpet Market sets it up to run here through Teacake. Many games work, not all.";
+    "Made for Android. Crumpet Market sets it up to run here through Teacake. Many apps work, not all.";
+
+/// Why an APK is not offered where its source gives nothing to check it against.
+pub const NO_CHECKSUM: &str = "Made for Android, and published without the checksum that is needed to install it here";
+
+/// Why an Android app is not offered where only Teacake's own engine would run it, and that
+/// could not keep it apart (see `teacake::keeps_apart`).
+pub const NOT_KEPT_APART: &str = "Outside Droidloom, this computer can't keep Android apps apart from your files";
+
+/// Why an Android app is not offered where the person switched them off, and others are here.
+pub const ANDROID_OFF: &str = "Made for Android, whose apps are switched off here";
+
+/// Why the Android version is not offered to somebody who has another (made for Linux, or
+/// for Windows), and the other way round.
+pub const HAVE_ANOTHER: &str = "You have another version of this app. Remove that first to install the Android app.";
+pub const HAVE_FOR_ANDROID: &str = "You have the Android app. Remove that first to install this version.";
 
 /// Why an Android app is not offered on a Linux TV.
 pub const TOUCH_ON_A_TV: &str = "Made for Android, and not known to work with a controller or remote";
 
-/// Is a file of F-Droid's for a Linux that runs Android apps through Teacake (see
+/// Is an APK for a Linux that runs Android apps through Teacake (see
 /// [`Platform::runs_android`])? Usable, said plainly, and below anything made for Linux.
-/// Asked of F-Droid's own files only (see `Catalog::resolve_release`): an APK on a
-/// developer's page is still "Built for Android" there.
+/// Asked only of files whose source gives a checksum (see `Catalog::resolve_release`): any
+/// other is still "Built for Android" there.
 ///
 /// Its engine has a translator for 64-bit ARM code on an ordinary PC, and nothing for
-/// 32-bit code on either. Most of these games are made for a touch screen, which a mouse
+/// 32-bit code on either. Most of these apps are made for a touch screen, which a mouse
 /// stands in for at a desk. A TV has none, so there an app has to ask for a controller,
-/// or for Android TV, itself.
+/// or for Android TV, itself, or its file be named as the one for a TV. What only a phone
+/// has is no use to an app here, wherever it runs.
 /// [Which Android version the engine passes for is not known here, so none is held
 /// against an app. What it cannot run it says itself when it is installed.]
 pub fn through_teacake(info: &AssetInfo, p: &Platform) -> Verdict {
@@ -110,7 +126,14 @@ pub fn through_teacake(info: &AssetInfo, p: &Platform) -> Verdict {
         TargetArch::One(a) => return Verdict::no(format!("Built for {a} processors")),
         TargetArch::Foreign(a) => return Verdict::no(built_for(a)),
     };
-    if p.form_factor == FormFactor::Tv {
+    let on_a_tv = p.form_factor == FormFactor::Tv;
+    // The build for a TV after the usual one at a desk, and a test build after either.
+    let score = score * 10 - if info.tv && !on_a_tv { 30 } else { 0 } - if info.debug { 5 } else { 0 };
+    let asked = info.android.iter().flat_map(|needs| &needs.features);
+    if let Some(feature) = asked.into_iter().find(|feature| ONLY_ON_A_PHONE.contains(&feature.as_str())) {
+        return Verdict::no(without_feature(feature));
+    }
+    if on_a_tv && !info.tv {
         let without_touch = ["android.hardware.gamepad", "android.software.leanback"]; // (not shown)
         let asks =
             |needs: &crate::asset::AndroidNeeds| needs.features.iter().any(|f| without_touch.contains(&f.as_str()));
@@ -119,11 +142,40 @@ pub fn through_teacake(info: &AssetInfo, p: &Platform) -> Verdict {
         }
     }
     // (Last: setting Flatpak up is no way out for what would not run with it either.)
-    if !p.linux.as_ref().is_some_and(|linux| linux.flatpak) {
-        return Verdict::no(NO_FLATPAK);
+    if !in_droidloom(info, p) {
+        if !p.linux.as_ref().is_some_and(|linux| linux.apart) {
+            return Verdict::no(NOT_KEPT_APART);
+        }
+        if !p.linux.as_ref().is_some_and(|linux| linux.flatpak) {
+            return Verdict::no(NO_FLATPAK);
+        }
     }
     Verdict { level: Level::Compatible, note: Some(VIA_TEACAKE.to_string()), score }
 }
+
+/// Does Teacake run this app in Droidloom on this device, the whole Android that the person
+/// set up here, and not in its own engine? Wherever that is there, as Teacake does by itself:
+/// more apps work in it. Not one made for an Android so old that a new one refuses it.
+/// [Droidloom's is Android 17, which refuses apps made for one before Android 7.]
+pub fn in_droidloom(info: &AssetInfo, p: &Platform) -> bool {
+    p.linux.as_ref().is_some_and(|linux| linux.droidloom) && droidloom_takes(info)
+}
+
+/// The same of the app alone, where Droidloom is known to be there.
+pub fn droidloom_takes(info: &AssetInfo) -> bool {
+    let made_for = info.android.as_ref().and_then(|needs| needs.target_sdk);
+    made_for.is_none_or(|target| target >= 24)
+}
+
+/// What an app can require that no computer or TV has, nor the engine makes up for it.
+/// (Not a camera or Bluetooth, which many have.)
+const ONLY_ON_A_PHONE: [&str; 5] = [
+    "android.hardware.telephony",       // (not shown)
+    "android.hardware.nfc",             // (not shown)
+    "android.hardware.nfc.hce",         // (not shown)
+    "android.hardware.type.watch",      // (not shown)
+    "android.hardware.type.automotive", // (not shown)
+];
 
 /// Is this what is said of a file made for another system, which Crumpet sets up to run
 /// here?
@@ -160,10 +212,14 @@ pub fn android_refuses(needs: &crate::asset::AndroidNeeds, device: &crate::platf
         }
     }
     let have = device.features.as_ref()?;
-    let missing = needs.features.iter().find(|feature| !have.contains(feature))?;
+    needs.features.iter().find(|feature| !have.contains(feature)).map(|missing| without_feature(missing))
+}
+
+/// Why an app is not for a device that lacks this feature, which it requires.
+fn without_feature(missing: &str) -> String {
     // A whole sentence for each: a feature's name put into one would stay in English
     // inside a translated line.
-    let said = match missing.as_str() {
+    let said = match missing {
         "android.hardware.touchscreen" | "android.hardware.faketouch" => {
             "Needs a touch screen, which this device doesn't have"
         }
@@ -180,9 +236,9 @@ pub fn android_refuses(needs: &crate::asset::AndroidNeeds, device: &crate::platf
         "android.hardware.usb.host" => "Needs a USB port for accessories, which this device doesn't have",
         "android.hardware.wifi" => "Needs Wi-Fi, which this device doesn't have",
         "android.software.leanback" => "Needs Android TV, which this device doesn't have",
-        other => return Some(format!("Needs a feature this device doesn't have ({other})")),
+        other => return format!("Needs a feature this device doesn't have ({other})"),
     };
-    Some(said.to_string())
+    said.to_string()
 }
 
 pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
@@ -706,7 +762,7 @@ mod tests {
     }
 
     #[test]
-    fn an_android_game_says_whether_teacake_can_run_it_here() {
+    fn an_android_app_says_whether_teacake_can_run_it_here() {
         let mut pc = Platform::preset("linux-x64-arch").unwrap();
         let apk = |arch: TargetArch, features: &[&str]| AssetInfo {
             arch,
@@ -734,6 +790,22 @@ mod tests {
         pc.linux.as_mut().unwrap().flatpak = false;
         assert_eq!(on(&pc, &one(Arch::X86_64)).1, NO_FLATPAK);
         assert_ne!(on(&pc, &one(Arch::Arm32)).1, NO_FLATPAK);
+        // Droidloom needs none, but has no use for apps made for a very old Android.
+        let mut droidloom = pc.clone();
+        droidloom.linux.as_mut().unwrap().droidloom = true;
+        let made_for = |target_sdk| AssetInfo {
+            android: Some(crate::asset::AndroidNeeds { target_sdk, ..Default::default() }),
+            ..classify("game.apk").unwrap()
+        };
+        assert!(on(&droidloom, &one(Arch::X86_64)).0 && on(&droidloom, &made_for(Some(24))).0);
+        assert_eq!(on(&droidloom, &made_for(Some(23))).1, NO_FLATPAK);
+        // Without Landlock only Droidloom keeps an app apart.
+        droidloom.linux.as_mut().unwrap().flatpak = true;
+        assert!(on(&droidloom, &made_for(Some(23))).0);
+        droidloom.linux.as_mut().unwrap().apart = false;
+        assert_eq!(on(&droidloom, &made_for(Some(23))).1, NOT_KEPT_APART);
+        assert!(on(&droidloom, &made_for(Some(24))).0);
+        assert!(!in_droidloom(&made_for(None), &pc) && in_droidloom(&made_for(None), &droidloom));
         // A TV has no touch screen and no mouse.
         let mut tv = Platform::preset("linux-x64-arch").unwrap();
         tv.form_factor = FormFactor::Tv;
@@ -741,6 +813,21 @@ mod tests {
         for made_for_one in ["android.hardware.gamepad", "android.software.leanback"] {
             assert!(on(&tv, &apk(TargetArch::Universal, &[made_for_one])).0, "{made_for_one}");
         }
+        let named = |name: &str| classify(name).unwrap();
+        assert!(named("app-tv.apk").tv && on(&tv, &named("app-tv.apk")).0, "its name says it is for one");
+        // At a desk that one stands after every other build that runs, and a test build after
+        // the finished one for the same processor.
+        let pc = Platform::preset("linux-x64-arch").unwrap();
+        let score = |name: &str| on(&pc, &named(name)).2;
+        assert!(on(&pc, &named("app-tv.apk")).0 && score("app-tv-x86_64.apk") < score("app-arm64-v8a.apk"));
+        assert!(score("app-x86_64-debug.apk") < score("app-x86_64.apk"));
+        assert!(score("app-x86_64-debug.apk") > score("app-universal.apk"));
+        // What only a phone has, no computer does. A camera, many do.
+        for (feature, reason) in [("telephony", "phone connection"), ("nfc", "NFC"), ("type.watch", "type.watch")] {
+            let (usable, said, _) = on(&pc, &apk(TargetArch::Universal, &[&format!("android.hardware.{feature}")]));
+            assert!(!usable && said.contains(reason), "{feature}: {said}");
+        }
+        assert!(on(&pc, &apk(TargetArch::Universal, &["android.hardware.camera"])).0);
     }
 
     #[test]

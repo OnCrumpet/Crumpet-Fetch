@@ -100,6 +100,10 @@ pub struct Catalog {
     /// Count what Crumpet's own testers found (`tested`) in a search. On unless the
     /// person switched it off.
     pub own_tests: bool,
+    /// On a Linux that runs Android apps: offer those that are not here yet. Off for a person
+    /// who switched them off while some are here (see [`Catalog::know_android_here`]), which
+    /// get their updates still.
+    pub new_android_apps: bool,
     /// The kind of app the person asked to be offered first, where there is a choice.
     pub prefer: crate::compat::Prefer,
     /// Family mode and whether adult things may be on the home page. See `parental`.
@@ -161,6 +165,34 @@ pub struct Catalog {
     makers: Told,
     /// The apps that are part of the system itself (see `built_in`).
     built_in: Vec<crate::built_in::BuiltIn>,
+    /// The Android apps on this Linux. Set with [`Catalog::know_android_here`].
+    android_here: std::sync::RwLock<Vec<AndroidHere>>,
+}
+
+/// An Android app that is on this Linux, set up through Teacake (see
+/// [`Catalog::know_android_here`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AndroidHere {
+    /// The id the library has it by.
+    pub id: String,
+    /// What Android calls it. Empty for one that is in the library alone, which came from
+    /// another device: nothing of it is here, so any version may be installed.
+    pub package: String,
+    /// The file it was installed from, as published.
+    pub file: String,
+    /// It runs in Droidloom, and not in Teacake's own engine.
+    pub droidloom: bool,
+}
+
+/// What an app that is on this device came as. Its updates come as the same: an Android app
+/// cannot take over what was saved in the version made for Linux, nor the other way round.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CameAs {
+    /// It is not here, or nothing is known of it.
+    Unknown,
+    /// Anything but an Android app.
+    MadeForHere,
+    Android(AndroidHere),
 }
 
 type Told = std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Option<Arc<Makers>>)>>;
@@ -175,6 +207,11 @@ struct FeaturedRows {
 struct Rated {
     ratings: crate::ratings::Ratings,
     components: crate::appstream::Components,
+}
+
+/// Is what a release has for this device first of all an Android app, set up through Teacake?
+fn for_teacake(release: &ResolvedRelease) -> bool {
+    release.options.first().is_some_and(|option| option.plan.action == plan::Action::AndroidApp)
 }
 
 /// Releases highest version first, not whichever the source lists first: a fix for
@@ -310,8 +347,8 @@ fn way_through_proton(id: &AppId) -> bool {
     crate::related::family_of(crate::related::families(), &id).is_some_and(|family| family.members.iter().any(is_it))
 }
 
-/// F-Droid as this device has it: every app on Android, the games on a Linux that runs
-/// them, and elsewhere only to be looked at.
+/// F-Droid as this device has it: every app on Android, those that do something there on a
+/// Linux that runs them, and elsewhere only to be looked at.
 #[cfg(any(feature = "net", test))]
 fn fdroid_for(
     platform: &Platform,
@@ -322,22 +359,22 @@ fn fdroid_for(
     let fdroid = crate::source::fdroid::FDroid::new(http);
     match platform.os {
         crate::platform::Os::Android => fdroid.with_index(cache, language.clone()),
-        _ if platform.runs_android() => fdroid.with_index(cache, language.clone()).only_games(platform),
+        _ if platform.runs_android() => fdroid.with_index(cache, language.clone()).through_teacake(platform),
         _ => fdroid,
     }
 }
 
-/// Is what a Linux gets from this source made for another system, and set up to run here:
-/// winget's Windows programs, and F-Droid's Android games?
-fn borrows(kind: SourceKind) -> bool {
-    matches!(kind, SourceKind::Winget | SourceKind::FDroid)
+/// Is what a Linux has of this app made for another system, and set up to run here:
+/// winget's Windows programs, and Android's apps?
+fn borrows(app: &AppSummary) -> bool {
+    app.id.source == SourceKind::Winget || crate::merge::for_android(app)
 }
 
 /// Put an app that the lists know to be the same as a website straight before it,
 /// where it is made for this system, and straight after it where it is a Windows build
 /// on Linux.
 fn sites_beside_their_apps(apps: &mut Vec<AppSummary>, linux: bool) {
-    let foreign = |app: &AppSummary| linux && borrows(app.id.source) && !way_through_proton(&app.id);
+    let foreign = |app: &AppSummary| linux && borrows(app) && !way_through_proton(&app.id);
     let is_app = |app: &AppSummary| {
         !matches!(app.id.source, SourceKind::Web | SourceKind::Torrent)
             && app.warning.is_none()
@@ -389,6 +426,7 @@ impl Catalog {
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
+            new_android_apps: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -412,6 +450,7 @@ impl Catalog {
             repositories: None,
             makers: Default::default(),
             built_in: Vec::new(),
+            android_here: Default::default(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -459,6 +498,7 @@ impl Catalog {
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
+            new_android_apps: true,
             prefer: Default::default(),
             parental: crate::parental::Policy::default(),
             ages_matter: Default::default(),
@@ -482,6 +522,7 @@ impl Catalog {
             repositories: None,
             makers: Default::default(),
             built_in: Vec::new(),
+            android_here: Default::default(),
             ratings: Arc::default(),
             appstream_dirs: Vec::new(),
         }
@@ -722,10 +763,11 @@ impl Catalog {
             && !self.nobody_rates(source.kind())
     }
 
-    /// Does Family mode leave out all this source has here? F-Droid gives no ages, and on
-    /// a Linux all it shows is games: with an age chosen, none of them is known to be for it.
+    /// Does Family mode leave out all this source has here? F-Droid and the repositories
+    /// like it give no ages, and on a Linux no Android stands between an app and a child:
+    /// with an age chosen, none of them is known to be for it.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        kind == SourceKind::FDroid
+        matches!(kind, SourceKind::FDroid | SourceKind::Repo)
             && self.platform.runs_android()
             && self.parental.family_mode
             && self.parental.up_to_age.is_some()
@@ -1192,7 +1234,9 @@ impl Catalog {
         plugin: Option<crate::plugins::Kind>,
     ) -> Result<crate::stores::Offer> {
         if crate::fdroid::link::parse(text).is_some() {
-            if self.platform.os != crate::platform::Os::Android {
+            // (Nor where they are switched off, and only those that are here are looked after.)
+            let offered = self.platform.runs_android() && self.new_android_apps;
+            if self.platform.os != crate::platform::Os::Android && !offered {
                 return Err(crate::stores::for_android().into());
             }
             let http: Arc<dyn Http> = match plugin {
@@ -1765,6 +1809,18 @@ impl Catalog {
 
     /// Sort a release's files into "works here" (best first) and "hidden, because ...".
     pub fn resolve_release(&self, release: &Release) -> ResolvedRelease {
+        self.resolve_as(release, &CameAs::Unknown)
+    }
+
+    /// The same for an app that may be here already.
+    fn resolve_as(&self, release: &Release, came: &CameAs) -> ResolvedRelease {
+        use crate::asset::Format;
+        // An app stays in the engine it is in, whatever a new one would go to.
+        let mut platform = std::borrow::Cow::Borrowed(&self.platform);
+        if let CameAs::Android(here) = came {
+            platform.to_mut().linux.iter_mut().for_each(|linux| linux.droidloom = here.droidloom);
+        }
+        let platform = platform.as_ref();
         let mut options = Vec::new();
         let mut hidden = Vec::new();
         for asset in &release.assets {
@@ -1775,15 +1831,26 @@ impl Catalog {
             let mut verdict = match crate::source::flatpaks::asset_from(asset) {
                 // Whether Flathub is on says nothing of a store the person added.
                 Some(_) => {
-                    let mut platform = self.platform.clone();
+                    let mut platform = platform.clone();
                     platform.linux.iter_mut().for_each(|linux| linux.flathub_off = false);
                     evaluate(&info, &platform)
                 }
-                None if self.platform.runs_android() && crate::source::fdroid::is_its_own(asset) => {
-                    crate::compat::through_teacake(&info, &self.platform)
+                // (Teacake tells who signed a file, and not whether it is the one its source
+                // meant: without a checksum nothing does.)
+                None if info.format == Format::Apk && platform.runs_android() => {
+                    let verdict = crate::compat::through_teacake(&info, platform);
+                    match plan::checkable_digest(asset) {
+                        None if verdict.usable() => crate::compat::Verdict::no(crate::compat::NO_CHECKSUM),
+                        _ => verdict,
+                    }
                 }
-                None => evaluate(&info, &self.platform),
+                None => evaluate(&info, platform),
             };
+            if platform.linux.is_some() && verdict.usable() {
+                if let Some(why) = self.kept_from(came, info.format == Format::Apk) {
+                    verdict = crate::compat::Verdict::no(why);
+                }
+            }
             if verdict.usable() && self.prefer.wants(info.format) {
                 verdict.score += crate::compat::Prefer::LIFT;
             }
@@ -1806,7 +1873,7 @@ impl Catalog {
                 verdict.note = Some("It runs outside the snap sandbox.".to_string());
             }
             if verdict.usable() {
-                let plan = plan::plan(asset, &info, &self.platform);
+                let plan = plan::plan(asset, &info, platform);
                 options.push(InstallOption { asset: asset.clone(), info, verdict, plan });
             } else {
                 hidden.push(HiddenAsset {
@@ -1818,14 +1885,15 @@ impl Catalog {
         }
         // Something that installs and runs as it comes is always ahead of a file the
         // person has to unpack and set up themselves, however well that file fits.
-        let by_hand = |o: &InstallOption| {
-            use crate::asset::Format;
-            matches!(o.info.format, Format::Archive | Format::Binary | Format::ApkBundle)
-        };
+        let by_hand = |o: &InstallOption| matches!(o.info.format, Format::Archive | Format::Binary | Format::ApkBundle);
         // But a program made for this system comes before one made for Windows and
         // set up to run here, even where the first is a file to unpack: its own
         // build is the one that is known to work.
-        let borrowed = |o: &InstallOption| crate::compat::is_borrowed(&o.verdict);
+        // (And a Windows one, meant for a desk, before one made for a phone.)
+        let borrowed = |o: &InstallOption| match o.plan.action {
+            plan::Action::AndroidApp => 2,
+            _ => i32::from(crate::compat::is_borrowed(&o.verdict)),
+        };
         // (A code host's address for a file names the project it is of.)
         let project = |o: &InstallOption| {
             let path = o.asset.url.split_once("://")?.1.split_once("/releases/")?.0;
@@ -1840,9 +1908,17 @@ impl Catalog {
         let test_build = |o: &InstallOption| !release.prerelease && crate::version::is_prerelease(&o.asset.name);
         // (itch.io's are given the newest first, and their names need not say which that is.)
         let in_order = |o: &InstallOption| crate::account::ItchDownload::read(&o.asset.url).is_some();
+        // Of an Android app's files, the one called as the file it came from: another can be
+        // another app to Android (a build with another name), which never updates this one.
+        let letters = |name: &str| name.chars().filter(|c| c.is_alphabetic()).collect::<String>();
+        let its_own = |o: &InstallOption| match came {
+            CameAs::Android(here) => letters(&o.asset.name) == letters(&here.file),
+            _ => false,
+        };
         options.sort_by(|a, b| {
-            borrowed(a)
-                .cmp(&borrowed(b))
+            its_own(b)
+                .cmp(&its_own(a))
+                .then_with(|| borrowed(a).cmp(&borrowed(b)))
                 .then_with(|| by_hand(a).cmp(&by_hand(b)))
                 // Of files to unpack, the one named for the project before its helpers:
                 // Zed's "zed-linux-x86_64.tar.gz", not "bwrap-linux-x86_64.gz".
@@ -1881,15 +1957,24 @@ impl Catalog {
         releases: &[Release],
         installed: Option<&str>,
     ) -> (Option<ResolvedRelease>, Option<String>) {
+        self.pick_as(releases, installed, &CameAs::Unknown)
+    }
+
+    fn pick_as(
+        &self,
+        releases: &[Release],
+        installed: Option<&str>,
+        came: &CameAs,
+    ) -> (Option<ResolvedRelease>, Option<String>) {
         let all: Vec<&Release> = releases.iter().collect();
         let programs = crate::several::programs(releases);
         if programs.len() < 2 {
-            return self.pick_among(&all);
+            return self.pick_among(&all, came);
         }
         if let Some(mine) = installed.and_then(|version| crate::several::of_installed(&programs, version)) {
-            return self.pick_among(mine);
+            return self.pick_among(mine, came);
         }
-        let first = self.pick_among(&all);
+        let first = self.pick_among(&all, came);
         let handed_over = |release: &ResolvedRelease| {
             use crate::asset::Format;
             release.options.first().is_none_or(|o| matches!(o.info.format, Format::Archive | Format::Binary))
@@ -1903,10 +1988,12 @@ impl Catalog {
         };
         let better = programs
             .iter()
-            .filter_map(|program| match self.pick_among(program) {
+            .filter_map(|program| match self.pick_among(program, came) {
                 (Some(one), None) => Some(one),
                 _ => None,
             })
+            // (Nor an Android app before what is made for here, by hand or not.)
+            .filter(|one| !for_teacake(one) || for_teacake(top))
             .filter(|one| !handed_over(one) && recent(one) && (top.prerelease || !one.prerelease))
             .reduce(|best, one| match crate::version::compare(&one.version, &best.version) {
                 Some(std::cmp::Ordering::Greater) => one,
@@ -1918,7 +2005,9 @@ impl Catalog {
         }
     }
 
-    fn pick_among(&self, releases: &[&Release]) -> (Option<ResolvedRelease>, Option<String>) {
+    /// (An Android app on Linux only where none of them has anything else: what is offered to
+    /// somebody who has Android apps shown is otherwise what it is to everybody.)
+    fn pick_among(&self, releases: &[&Release], came: &CameAs) -> (Option<ResolvedRelease>, Option<String>) {
         if releases.is_empty() {
             return (None, Some("This project has not published any releases.".to_string()));
         }
@@ -1928,15 +2017,21 @@ impl Catalog {
         let ordered = by_version(releases);
         // Stable first, then pre-releases; or simply newest first when the person opted in.
         let passes: &[Option<bool>] = if self.include_prereleases { &[None] } else { &[Some(false), Some(true)] };
+        let mut android = None;
         for want in passes {
             for release in ordered.iter().filter(|r| want.is_none_or(|w| r.prerelease == w)) {
-                let resolved = self.resolve_release(release);
-                if !resolved.options.is_empty() {
+                let resolved = self.resolve_as(release, came);
+                if for_teacake(&resolved) {
+                    android = android.or(Some(resolved));
+                } else if !resolved.options.is_empty() {
                     return (Some(resolved), None);
                 }
             }
         }
-        let newest = self.resolve_release(ordered[0]);
+        if android.is_some() {
+            return (android, None);
+        }
+        let newest = self.resolve_as(ordered[0], came);
         // Where one of them would work once Flatpak or snapd is set up, that is the
         // reason given: a client offers to set it up (see `compat::NO_FLATPAK`).
         let fixable = newest
@@ -2570,12 +2665,13 @@ impl Catalog {
     /// then holds is never another program of the same project (see
     /// [`Catalog::pick_release_for`]). To be asked where an update is made.
     pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
-        self.read_page(id, installed, installed.is_some())
+        self.read_page(id, installed, installed.is_some(), id)
     }
 
     /// The same, told whether it is on the device: something of its project may be, though
-    /// not this very id at a version that is known.
-    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool) -> Result<AppDetails> {
+    /// not this very id at a version that is known. And told the id that this very app is
+    /// here by, which may be the project's own (see [`Catalog::details_here`]).
+    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool, here_as: &AppId) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -2628,8 +2724,9 @@ impl Catalog {
         if let Some(makers) = &makers {
             makers.place(&mut releases);
         }
+        let came = self.came_as(here_as, installed.is_some());
         let (mut releases, (mut release, unavailable_reason)) =
-            self.newest_among(source.as_ref(), id, releases, installed).map_err(named)?;
+            self.newest_among(source.as_ref(), id, releases, installed, &came).map_err(named)?;
         // A project of several apps, asked for as a whole (a pasted address, or an app
         // installed before each had a page): what is told of it is of the one that is
         // offered. One that is installed is known to be that one, and goes by its own id
@@ -2672,7 +2769,7 @@ impl Catalog {
         // the newest stable one is not "older" because a release candidate is out.)
         let mut versions: Vec<ResolvedRelease> = as_listed(&releases, self.include_prereleases)
             .into_iter()
-            .map(|r| self.resolve_release(r))
+            .map(|r| self.resolve_as(r, &came))
             .filter(|r| !r.options.is_empty())
             .collect();
         // What a person should know of it first (see `cautions`).
@@ -2698,11 +2795,64 @@ impl Catalog {
         Ok(AppDetails { summary, release, unavailable_reason, versions, history })
     }
 
+    /// Tell the catalog which Android apps are on this Linux (see the installer's
+    /// `teacake::here`), at the start and whenever the library changed. Such an app
+    /// is updated to Android apps only, and its page says what it runs in. Of any other that
+    /// is installed (see [`Catalog::details_for`] and [`Catalog::check_update`]), the updates
+    /// are never Android apps: so one that is left out here gets none.
+    pub fn know_android_here(&self, apps: Vec<AndroidHere>) {
+        *self.android_here.write().unwrap() = apps;
+    }
+
+    /// Why an app that is here as `came` is not offered as a file of this kind, on a Linux: an
+    /// Android app (`apk`), or anything else.
+    fn kept_from(&self, came: &CameAs, apk: bool) -> Option<&'static str> {
+        match (came, apk) {
+            (CameAs::MadeForHere, true) => Some(crate::compat::HAVE_ANOTHER),
+            (CameAs::Unknown, true) if !self.new_android_apps => Some(crate::compat::ANDROID_OFF),
+            (CameAs::Android(_), false) => Some(crate::compat::HAVE_FOR_ANDROID),
+            _ => None,
+        }
+    }
+
+    /// The same, asked as an install begins: a page that was read before the app was installed,
+    /// or removed, still offers what it did then. `installed` is that it is here now.
+    pub fn kept_from_installing(
+        &self,
+        id: &AppId,
+        installed: bool,
+        format: crate::asset::Format,
+    ) -> Option<&'static str> {
+        self.platform.linux.as_ref()?;
+        self.kept_from(&self.came_as(id, installed), format == crate::asset::Format::Apk)
+    }
+
+    /// What the app `id` came as, where it is here. (One that only the library has is
+    /// neither: see [`AndroidHere::package`].)
+    fn came_as(&self, id: &AppId, installed: bool) -> CameAs {
+        let here = self.android_here.read().unwrap();
+        // (By this very id: what is here under the project's own may be another of its apps.)
+        let named = |app: &&AndroidHere| crate::model::same_app(&app.id, &id.to_string());
+        match here.iter().filter(named).find(|app| !app.package.is_empty()) {
+            Some(app) => CameAs::Android(app.clone()),
+            // (These have nothing else, and go by Android's own name for it: the app may be
+            // here from elsewhere.)
+            None if matches!(id.source, SourceKind::FDroid | SourceKind::Repo) => {
+                let package = id.key.rsplit('/').next().unwrap_or_default();
+                here.iter().find(|app| app.package == package).cloned().map_or(CameAs::Unknown, CameAs::Android)
+            }
+            None if here.iter().any(|app| named(&app)) => CameAs::Unknown,
+            None if installed => CameAs::MadeForHere,
+            None => CameAs::Unknown,
+        }
+    }
+
     /// The releases of an app, and which of them is offered: where it is installed under
     /// the id of a project that publishes several, one of that app or none at all (see
     /// `several::whose`).
     fn newest_for(&self, source: &dyn Source, id: &AppId, installed: Option<&str>) -> Result<(Vec<Release>, Picked)> {
-        self.newest_among(source, id, source.releases(&id.key)?, installed)
+        let came = self.came_as(id, installed.is_some());
+        self.newest_among(source, id, source.releases(&id.key)?, installed, &came)
     }
 
     /// The same, of releases that were fetched already.
@@ -2712,15 +2862,16 @@ impl Catalog {
         id: &AppId,
         releases: Vec<Release>,
         installed: Option<&str>,
+        came: &CameAs,
     ) -> Result<(Vec<Release>, Picked)> {
         let several = id.source.is_forge() && id.program().is_none();
         let Some(version) = installed.filter(|_| several) else {
-            let picked = self.pick_release_for(&releases, installed);
+            let picked = self.pick_as(&releases, installed, came);
             return Ok((releases, picked));
         };
         let picked = match crate::several::whose(&id.key, &releases, version) {
-            crate::several::Whose::TheProjects => self.pick_release_for(&releases, installed),
-            crate::several::Whose::Of(mine) => self.pick_among(&mine),
+            crate::several::Whose::TheProjects => self.pick_as(&releases, installed, came),
+            crate::several::Whose::Of(mine) => self.pick_among(&mine, came),
             crate::several::Whose::Nobodys => {
                 // Asked for by its own word, a program is looked for further back.
                 let word = crate::version::label(version);
@@ -2729,8 +2880,8 @@ impl Catalog {
                         // (Its files may be called like another's: told apart again.)
                         Ok(more) => {
                             let picked = match crate::several::whose(&id.key, &more, version) {
-                                crate::several::Whose::TheProjects => self.pick_release_for(&more, installed),
-                                crate::several::Whose::Of(mine) => self.pick_among(&mine),
+                                crate::several::Whose::TheProjects => self.pick_as(&more, installed, came),
+                                crate::several::Whose::Of(mine) => self.pick_among(&mine, came),
                                 crate::several::Whose::Nobodys => (None, Some(NOT_AMONG_THEM.to_string())),
                             };
                             return Ok((more, picked));
@@ -2765,7 +2916,7 @@ impl Catalog {
         }
         // (It may turn out to be the one that is here. One that is not is refused in Family
         // mode as ever, below.)
-        let details = self.read_page(id, None, true)?;
+        let details = self.read_page(id, None, true, id)?;
         let another = |details: AppDetails| {
             self.for_this_family(&details.summary, false)?;
             Ok((details, None))
@@ -2790,7 +2941,7 @@ impl Catalog {
         for (known, version) in here {
             let is_it = crate::several::of_installed(&programs, version).is_some();
             if is_it {
-                return Ok((self.details_for(id, Some(version))?, Some(known.clone())));
+                return Ok((self.read_page(id, Some(version), true, known)?, Some(known.clone())));
             }
         }
         another(details)
@@ -2813,7 +2964,8 @@ impl Catalog {
             Ok((mut releases, picked)) if self.names_leave_open(&releases, &picked) => match self.ask_makers(id) {
                 Ok(Some(makers)) => {
                     makers.place(&mut releases);
-                    self.newest_among(source.as_ref(), id, releases, Some(installed_version))
+                    let came = self.came_as(id, true);
+                    self.newest_among(source.as_ref(), id, releases, Some(installed_version), &came)
                 }
                 Ok(None) => Ok((releases, picked)),
                 // (Something newer is there all the same, if not perhaps the newest.)
@@ -3303,9 +3455,8 @@ impl Catalog {
                 let essential = self.essentials && crate::essentials::is_essential(&app.id, &self.platform);
                 // A Windows build on Linux, unless it is the way to use the service here
                 // (Battle.net, which Blizzard makes for Windows only).
-                let foreign = self.platform.os == crate::platform::Os::Linux
-                    && borrows(app.id.source)
-                    && !way_through_proton(&app.id);
+                let foreign =
+                    self.platform.os == crate::platform::Os::Linux && borrows(&app) && !way_through_proton(&app.id);
                 let featured = featured.contains(&app.id);
                 // On a TV, what is made for one comes before the phone's of that name,
                 // and a phone's app (made for a touch screen) stands back as a Windows
@@ -3379,7 +3530,7 @@ impl Catalog {
         // more people use. (A TV goes by what is made for it, above; a service's own
         // ways of using it were put first already: Plex's app before plex.tv.)
         let linux = self.platform.os == crate::platform::Os::Linux;
-        let borrowed = |app: &AppSummary| linux && borrows(app.id.source);
+        let borrowed = |app: &AppSummary| linux && borrows(app);
         let on_tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
         let alike = crate::alike::named(crate::alike::groups(), query).filter(|_| self.essentials);
         let first = match family {
@@ -3993,7 +4144,7 @@ mod tests {
         assert_eq!(offered, ["glab_1.0_linux_amd64.tar.gz", "glab_1.0_Windows_x86_64_installer.exe"]);
     }
 
-    /// A Linux that runs F-Droid's games through Teacake.
+    /// A Linux that runs Android apps through Teacake.
     fn with_teacake() -> Platform {
         let mut platform = Platform::preset("linux-x64-arch").unwrap();
         platform.linux.as_mut().unwrap().android = true;
@@ -4001,7 +4152,7 @@ mod tests {
     }
 
     #[test]
-    fn f_droids_own_files_run_on_a_linux_that_asked_for_them_and_no_other_apk_does() {
+    fn an_apk_with_a_checksum_runs_on_a_linux_that_asked_for_them_and_no_other_does() {
         let file = |url: &str| crate::model::Asset {
             name: url.rsplit('/').next().unwrap().to_string(),
             size: 1,
@@ -4011,7 +4162,10 @@ mod tests {
             adds_source: None,
             classic: false,
         };
-        let theirs = file("https://f-droid.org/repo/org.example.mines_12.apk");
+        let checked =
+            |url: &str| crate::model::Asset { digest: Some(format!("sha256:{}", "ab".repeat(32))), ..file(url) };
+        let theirs = checked("https://f-droid.org/repo/org.example.mines_12.apk");
+        let makers = checked("https://github.com/example/mines/releases/download/1.0/mines.apk");
         let release = Release {
             version: "1.0".to_string(),
             published: String::new(),
@@ -4020,8 +4174,9 @@ mod tests {
             notes: String::new(),
             assets: vec![
                 theirs.clone(),
-                file("https://github.com/example/mines/releases/download/1.0/mines.apk"),
-                file("https://f-droid.org.example.com/repo/org.example.mines_12.apk"),
+                makers.clone(),
+                file("https://github.com/example/mines/releases/download/1.0/mines-2.apk"),
+                checked("https://github.com/example/mines/releases/download/1.0/mines.apks"),
                 file("https://github.com/example/mines/releases/download/1.0/mines-linux-amd64.tar.gz"),
             ],
         };
@@ -4032,18 +4187,236 @@ mod tests {
         let usual = offered(Platform::preset("linux-x64-arch").unwrap());
         assert_eq!(usual.len(), 1, "off as it comes: {usual:?}");
         let asked = offered(with_teacake());
-        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        let hidden = Catalog::demo(with_teacake()).resolve_release(&release).hidden;
+        let why = hidden.iter().find(|file| file.name == "mines-2.apk").map(|file| file.reason.as_str());
+        assert_eq!(why, Some(crate::compat::NO_CHECKSUM), "and not that it is made for Android, as one beside it is");
         assert!(asked[0].0.ends_with("mines-linux-amd64.tar.gz"), "what is made for here comes first");
-        assert_eq!(asked[1], (theirs.url, Some(crate::compat::VIA_TEACAKE.to_string())));
+        for (is, url) in asked[1..].iter().zip([makers.url, theirs.url]) {
+            assert_eq!(is, &(url, Some(crate::compat::VIA_TEACAKE.to_string())));
+        }
     }
 
-    /// On Linux its games and no other app, from its signed index; on a phone all of it.
+    /// A project with an app for Android and one for Linux, in releases of their own.
+    struct Both(Vec<Release>);
+    impl Source for Both {
+        fn kind(&self) -> SourceKind {
+            SourceKind::GitHub
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Ok(AppSummary::new(AppId::new(SourceKind::GitHub, key), "Mines"))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(self.0.clone())
+        }
+    }
+
+    /// What the page of an app says, in short: the version offered, its files, and those that
+    /// are hidden with why.
+    type Page = (String, Vec<String>, Vec<(String, String)>);
+
+    fn project_of_both(platform: Platform, releases: &[(&str, &[&str])]) -> Catalog {
+        let file = |name: &&str| crate::model::Asset {
+            name: name.to_string(),
+            size: 1,
+            url: format!("https://github.com/example/mines/releases/download/1/{name}"),
+            digest: Some(format!("sha256:{}", "ab".repeat(32))),
+            info: None,
+            adds_source: None,
+            classic: false,
+        };
+        let releases = releases.iter().map(|(version, files)| Release {
+            version: version.to_string(),
+            published: String::new(),
+            prerelease: false,
+            downloads: None,
+            notes: String::new(),
+            assets: files.iter().map(file).collect(),
+        });
+        let mut catalog = Catalog::demo(platform);
+        catalog.sources = vec![Arc::new(Both(releases.collect()))];
+        catalog
+    }
+
+    fn page(catalog: &Catalog, installed: Option<&str>) -> Page {
+        let release = catalog.details_for(&id("github:example/mines"), installed).unwrap().release.unwrap();
+        let names = release.options.iter().map(|o| o.asset.name.clone()).collect();
+        (release.version, names, release.hidden.into_iter().map(|file| (file.name, file.reason)).collect())
+    }
+
+    fn mines_here(file: &str, droidloom: bool) -> Vec<AndroidHere> {
+        let (id, package) = ("github:example/mines".to_string(), "org.example.mines".to_string());
+        vec![AndroidHere { id, package, file: file.to_string(), droidloom }]
+    }
+
+    /// Somebody who has Android apps shown is offered what everybody is, where there is
+    /// anything: a release for phones alone does not come before the last one for Linux.
     #[test]
-    fn a_linux_has_f_droids_games_and_a_phone_all_its_apps() {
+    fn a_release_that_is_only_for_android_does_not_hide_the_one_for_linux() {
+        let releases: &[(&str, &[&str])] =
+            &[("2.0", &["mines-2.0.apk"]), ("1.0", &["mines-1.0.apk", "mines-1.0-x86_64.AppImage"])];
+        for platform in [Platform::preset("linux-x64-arch").unwrap(), with_teacake()] {
+            let (version, files, _) = page(&project_of_both(platform, releases), None);
+            assert_eq!((version.as_str(), files[0].as_str()), ("1.0", "mines-1.0-x86_64.AppImage"));
+        }
+        // Nor does one beside a Windows program hide that, which runs here through Proton.
+        let mut windows = with_teacake();
+        windows.linux.as_mut().unwrap().windows = true;
+        for older in ["mines-1.0-setup.exe", "mines-1.0-x86_64.AppImage"] {
+            let releases: &[(&str, &[&str])] = &[("2.0", &["mines-2.0.apk", "mines-2.0-setup.exe"]), ("1.0", &[older])];
+            for android in [false, true] {
+                let mut platform = windows.clone();
+                platform.linux.as_mut().unwrap().android = android;
+                let (version, files, _) = page(&project_of_both(platform, releases), None);
+                assert_eq!((version.as_str(), files[0].as_str()), ("2.0", "mines-2.0-setup.exe"), "{android}");
+            }
+        }
+        let only: &[(&str, &[&str])] = &[("2.0", &["mines-2.0.apk"]), ("1.0", &["mines-1.0.apk"])];
+        let (version, files, _) = page(&project_of_both(with_teacake(), only), None);
+        assert_eq!((version.as_str(), files.len()), ("2.0", 1), "where there is nothing else, it is");
+        // On a phone the newest is the newest.
+        let phone = Platform::preset("android-arm64").unwrap();
+        assert_eq!(page(&project_of_both(phone, releases), None).0, "2.0");
+    }
+
+    /// What was saved in the one is not in the other: an update never swaps them.
+    #[test]
+    fn an_app_for_linux_is_not_updated_to_an_android_app_nor_the_other_way_round() {
+        let app = id("github:example/mines");
+        let releases: &[(&str, &[&str])] = &[("2.0", &["mines-2.0.apk"]), ("1.0", &["mines-1.0-x86_64.AppImage"])];
+        let catalog = project_of_both(with_teacake(), releases);
+        assert_eq!(catalog.check_update(&app, "1.0"), UpdateStatus::UpToDate);
+        // (Nor where nothing older than it is listed any more.)
+        let later = project_of_both(with_teacake(), &releases[..1]);
+        assert_eq!(later.check_update(&app, "1.0"), UpdateStatus::UpToDate);
+        let (_, files, hidden) = page(&later, Some("1.0"));
+        assert!(files.is_empty());
+        assert_eq!(hidden, [("mines-2.0.apk".to_string(), crate::compat::HAVE_ANOTHER.to_string())]);
+
+        let releases: &[(&str, &[&str])] = &[
+            ("3.0", &["mines-3.0-x86_64.AppImage"]),
+            ("2.0", &["mines-2.0.apk", "mines-2.0-x86_64.AppImage"]),
+            ("1.0", &["mines-1.0.apk"]),
+        ];
+        let mut off = with_teacake();
+        off.linux.as_mut().unwrap().android = false;
+        for (platform, update) in [(with_teacake(), true), (off, false)] {
+            let catalog = project_of_both(platform, releases);
+            catalog.know_android_here(mines_here("mines-1.0.apk", false));
+            let status = catalog.check_update(&app, "1.0");
+            match update {
+                true => assert!(matches!(&status, UpdateStatus::Available { version, .. } if version == "2.0")),
+                false => assert_eq!(status, UpdateStatus::UpToDate, "with Android apps switched off again"),
+            }
+        }
+        let catalog = project_of_both(with_teacake(), releases);
+        catalog.know_android_here(mines_here("mines-1.0.apk", false));
+        let (version, files, hidden) = page(&catalog, Some("1.0"));
+        assert_eq!((version.as_str(), files), ("2.0", vec!["mines-2.0.apk".to_string()]));
+        assert_eq!(hidden[0].1, crate::compat::HAVE_FOR_ANDROID);
+        // Once it is removed, the version for Linux is there to have.
+        catalog.know_android_here(Vec::new());
+        assert_eq!(page(&catalog, None).0, "3.0");
+    }
+
+    /// A library brought from a phone names Android apps that are not here: they hide
+    /// nothing, and the version for Linux comes first as for anybody.
+    #[test]
+    fn an_android_app_that_only_the_library_has_hides_no_other_version() {
+        let both: &[(&str, &[&str])] = &[("2.0", &["mines-2.0.apk", "mines-2.0-x86_64.AppImage"])];
+        let brought = || vec![AndroidHere { package: String::new(), ..mines_here("mines-1.0.apk", false).remove(0) }];
+        for android in [true, false] {
+            let mut platform = with_teacake();
+            platform.linux.as_mut().unwrap().android = android;
+            let catalog = project_of_both(platform, both);
+            catalog.know_android_here(brought());
+            let (_, files, hidden) = page(&catalog, Some("1.0"));
+            assert_eq!((files[0].as_str(), files.len()), ("mines-2.0-x86_64.AppImage", 1 + usize::from(android)));
+            assert!(hidden.iter().all(|(_, why)| why != crate::compat::HAVE_FOR_ANDROID));
+        }
+        // And one that is for Android alone can be installed, with nothing to remove first.
+        let catalog = project_of_both(with_teacake(), &[("2.0", &["mines-2.0.apk"])]);
+        catalog.know_android_here(brought());
+        assert_eq!(page(&catalog, Some("1.0")).1, ["mines-2.0.apk"]);
+        // It says nothing of another of the project's apps, nor of the same one that is here
+        // from another source.
+        assert_eq!(catalog.came_as(&id("github:example/mines#lamp"), true), CameAs::MadeForHere);
+        let listed = AndroidHere { id: "fdroid:org.example.mines".to_string(), ..brought().remove(0) };
+        catalog.know_android_here([vec![listed], mines_here("mines-1.0.apk", true)].concat());
+        assert!(
+            matches!(catalog.came_as(&id("fdroid:org.example.mines"), true), CameAs::Android(app) if app.droidloom)
+        );
+    }
+
+    /// Switched off while some are here: those get their updates, and no other is offered.
+    #[test]
+    fn with_android_apps_switched_off_only_those_that_are_here_get_any() {
+        let mut catalog = project_of_both(with_teacake(), &[("2.0", &["mines-2.0.apk"])]);
+        catalog.new_android_apps = false;
+        let details = catalog.details_for(&id("github:example/mines"), None).unwrap();
+        assert!(details.release.is_none_or(|release| release.options.is_empty()));
+        assert!(details.versions.is_empty());
+        let mines = id("github:example/mines");
+        let refused = |catalog: &Catalog, installed, format| catalog.kept_from_installing(&mines, installed, format);
+        assert_eq!(refused(&catalog, false, Format::Apk), Some(crate::compat::ANDROID_OFF));
+        assert_eq!(refused(&catalog, false, Format::AppImage), None);
+        assert_eq!(refused(&catalog, true, Format::Apk), Some(crate::compat::HAVE_ANOTHER));
+        // Nor is a store of them added, which nothing could then be installed from.
+        let added = catalog.look_at_store("https://apps.example.org/fdroid/repo", &Default::default());
+        assert!(added.unwrap_err().to_string().contains("Android"));
+        catalog.know_android_here(mines_here("mines-1.0.apk", false));
+        assert_eq!(page(&catalog, Some("1.0")).1, ["mines-2.0.apk"]);
+        assert_eq!(refused(&catalog, true, Format::Apk), None);
+        assert_eq!(refused(&catalog, true, Format::AppImage), Some(crate::compat::HAVE_FOR_ANDROID));
+        assert!(matches!(
+            catalog.check_update(&id("github:example/mines"), "1.0"),
+            UpdateStatus::Available { version, .. } if version == "2.0"
+        ));
+    }
+
+    /// A project can build one app twice, under two names for Android: the one that is here
+    /// is updated by its own file. And it stays in the engine that it is in.
+    #[test]
+    fn an_android_app_is_updated_by_its_own_file_in_its_own_engine() {
+        let releases: &[(&str, &[&str])] = &[("2.0", &["mines-full-2.0.apk", "mines-libre-2.0.apk"])];
+        let first = |file: &str, new: bool, here: bool| {
+            let mut platform = with_teacake();
+            platform.linux.as_mut().unwrap().droidloom = new;
+            let catalog = project_of_both(platform, releases);
+            catalog.know_android_here(mines_here(file, here));
+            let details = catalog.details_for(&id("github:example/mines"), Some("1.0")).unwrap();
+            let option = details.release.unwrap().options.remove(0);
+            (option.asset.name, option.plan.steps.iter().any(|step| step == plan::IN_DROIDLOOM))
+        };
+        assert_eq!(first("mines-full-1.0.apk", false, false).0, "mines-full-2.0.apk");
+        assert_eq!(first("mines-libre-1.0.apk", false, false).0, "mines-libre-2.0.apk");
+        assert!(!first("mines-full-1.0.apk", true, false).1, "Droidloom was set up later");
+        assert!(first("mines-full-1.0.apk", false, true).1, "or cannot be reached now");
+        // Also on its page at another source, which the installer would leave it in too.
+        let catalog = Catalog::demo(with_teacake());
+        catalog.know_android_here(mines_here("mines-full-1.0.apk", true));
+        for (other, known) in [
+            ("fdroid:org.example.mines", true),
+            ("repo:izzyondroid/org.example.mines", true),
+            ("repo:izzyondroid/org.example.lamp", false),
+        ] {
+            assert_eq!(matches!(catalog.came_as(&id(other), false), CameAs::Android(_)), known, "{other}");
+        }
+    }
+
+    /// From its signed index on a Linux too, where that runs Android apps.
+    #[test]
+    fn a_linux_that_runs_android_apps_reads_f_droids_index() {
         let folder = std::env::temp_dir().join("crumpet-no-such-index"); // (nothing is kept there)
         let of = |platform: &Platform| fdroid_for(platform, Arc::new(crate::demo::DemoHttp), &folder, &Arc::default());
         let (linux, phone) = (of(&with_teacake()), of(&Platform::preset("android-arm64").unwrap()));
-        assert!(linux.index().is_some() && linux.lists_kind("games") && !linux.lists_kind("music"));
+        assert!(linux.index().is_some() && linux.lists_kind("games") && linux.lists_kind("music"));
         assert!(phone.index().is_some() && phone.lists_kind("music"));
         assert!(of(&Platform::preset("linux-x64-arch").unwrap()).index().is_none(), "nothing big is fetched");
     }
@@ -4059,6 +4432,7 @@ mod tests {
         };
         assert_eq!(first(SourceKind::Flathub), SourceKind::Flathub, "both made for here: as they were found");
         assert_eq!(first(SourceKind::FDroid), SourceKind::Snap);
+        assert_eq!(first(SourceKind::Repo), SourceKind::Snap);
     }
 
     /// F-Droid gives no ages. And what is put forward here is made for this system.
@@ -4068,10 +4442,13 @@ mod tests {
         let game = AppSummary::new(id("fdroid:org.example.mines"), "Example Mines");
         assert!(catalog.active_sources().contains(&SourceKind::FDroid) && !catalog.left_out(&game));
         assert!(!catalog.to_pick_from().contains(&SourceKind::FDroid));
+        let izzy = AppSummary::new(id("repo:izzyondroid/org.example.mines"), "Example Mines");
+        assert!(!catalog.left_out(&izzy));
         assert!(demo("android-arm64").to_pick_from().contains(&SourceKind::FDroid), "a phone's lists name it");
         catalog.parental.family_mode = true;
         assert!(!catalog.left_out(&game), "no age was chosen");
         catalog.parental.up_to_age = Some(12);
+        assert!(catalog.left_out(&izzy), "nor do the other repositories");
         assert!(catalog.left_out(&game) && !catalog.active_sources().contains(&SourceKind::FDroid));
         // One that is installed still gets its updates.
         assert!(catalog.for_this_family(&game, true).is_ok() && catalog.for_this_family(&game, false).is_err());
@@ -4786,7 +5163,12 @@ mod tests {
                 notes: String::new(),
                 assets: files
                     .iter()
-                    .map(|name| crate::model::Asset { name: name.to_string(), size: 1, ..Default::default() })
+                    .map(|name| crate::model::Asset {
+                        name: name.to_string(),
+                        size: 1,
+                        digest: Some(format!("sha256:{}", "ab".repeat(32))),
+                        ..Default::default()
+                    })
                     .collect(),
             };
             vec![
@@ -4875,6 +5257,38 @@ mod tests {
             assert_eq!(details.unavailable_reason.as_deref(), Some(NOT_AMONG_THEM));
             assert!(matches!(phone.check_update(&whole, unknown), UpdateStatus::Unknown(_)), "{unknown}");
         }
+    }
+
+    /// One of a project's apps is here for Android, under the project's own id. That says
+    /// nothing of another of its apps, which is here as the version for Linux.
+    #[test]
+    fn a_projects_android_app_does_not_make_its_other_apps_ones() {
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Lamps)];
+        let catalog = Catalog::with_sources(with_teacake(), Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let id = |key: &str| AppId::new(SourceKind::GitHub, key);
+        let here = |package: &str, file: &str| {
+            let (id, package) = ("github:ann/lamps".to_string(), package.to_string());
+            catalog.know_android_here(vec![AndroidHere { id, package, file: file.to_string(), droidloom: false }]);
+        };
+        let files = |details: AppDetails| -> Vec<String> {
+            details.release.unwrap().options.into_iter().map(|option| option.asset.name).collect()
+        };
+        let desk = id("ann/lamps#desk");
+        let (apk, image) = ("lamps-desk-1.2.apk", "lamps-desk-1.2-x86_64.AppImage");
+        here("org.example.lamps.wall", "lamps-wall-2.0.apk");
+        assert_eq!(files(catalog.details_for(&desk, Some("desk-v1.1")).unwrap()), [image]);
+        let update = catalog.check_update(&desk, "desk-v1.1");
+        assert!(matches!(update, UpdateStatus::Available { label, .. } if label.contains("AppImage")));
+        let refused = |format| catalog.kept_from_installing(&desk, true, format);
+        assert_eq!((refused(Format::Apk), refused(Format::AppImage)), (Some(crate::compat::HAVE_ANOTHER), None));
+        // Its own page, where it is the very app that is here under the project's id.
+        let page = || catalog.details_here(&desk, &[(id("ann/lamps"), "desk-v1.1".to_string())]).unwrap();
+        here("org.example.lamps.desk", "lamps-desk-1.1.apk");
+        let (details, known) = page();
+        assert_eq!((files(details), known), (vec![apk.to_string()], Some(id("ann/lamps"))));
+        // Named by a library from another device, it holds nothing back.
+        here("", "lamps-desk-1.1.apk");
+        assert_eq!(files(page().0), [image, apk]);
     }
 
     #[test]
