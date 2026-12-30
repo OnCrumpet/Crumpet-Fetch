@@ -240,4 +240,18 @@ fn only_the_version_that_was_asked_for_is_put_in() {
     assert!(put_in(Feed("70", true), seventy, false).is_err(), "nobody was told that it is to be chosen");
     assert_eq!(put_in(Feed("70", true), seventy, true).unwrap().as_deref(), Some("70"));
     assert_eq!(put_in(Feed("50", false), sixty, false).unwrap(), None, "it brought itself up to date");
+    // The one that is newer now needs a newer Mac: that is not "you have the newest".
+    struct Later;
+    impl Http for Later {
+        fn get(&self, _: &str) -> Result<String> {
+            let later = "<sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion><enclosure";
+            Ok(Feed("60", false).get("")?.replace("<enclosure", later))
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            Err(Error::Cancelled)
+        }
+    }
+    let now = offered(&Later, &here, mac).unwrap();
+    let why = still_as_asked(now, &Asked { url: sixty, knowing: false }).unwrap_err().told("Harbor");
+    assert!(format!("{:?}", why.detail).contains("has changed since you looked"), "{:?}", why.detail);
 }

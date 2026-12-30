@@ -181,6 +181,10 @@ fn an_entry_that_searches_once_for_each_processor_finds_this_ones() {
     let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
     // (Which of the two is for this processor is told from the name, as on every page.)
     assert_eq!(names, ["torches_2_armv7.deb", "torches_2_amd64.deb"]);
+    let files = &["torches_2_x86_64.deb", "torches_2_aarch64.deb"];
+    let arm = source_on("linux-arm64-debian", Arc::new(Web(files)), files, MINT, "torches-arm");
+    let release = arm.releases("torches").unwrap().remove(0);
+    assert_eq!(release.assets.iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>(), [files[1]]);
     assert_eq!(entry("torches", TORCHES).unwrap().arches, ["amd64", "arm64", "armhf"], "said twice");
 }
 
@@ -194,6 +198,24 @@ fn of_packages_for_each_release_of_the_system_this_ones_is_had() {
     let devuan = "ID=devuan\nID_LIKE=debian\nVERSION_CODENAME=daedalus\n";
     let release = source(files, devuan, "flags-devuan").releases("flags").unwrap().remove(0);
     assert_eq!(release.assets.len(), 2);
+    // One with nothing for this release has none at all: see the catalog's `NOTHING_FOR_HERE`.
+    assert!(source(&["flags-questing.deb"], MINT, "flags-none").releases("flags").unwrap().is_empty());
+    // An Ubuntu newer than the names that are known goes by its number.
+    let newer = "ID=ubuntu\nID_LIKE=debian\nVERSION_ID=\"27.04\"\nVERSION_CODENAME=zz\nUBUNTU_CODENAME=zz\n";
+    let release = source(files, newer, "flags-newer").releases("flags").unwrap().remove(0);
+    assert_eq!(release.assets.iter().map(|asset| asset.name.as_str()).collect::<Vec<_>>(), ["flags-noble.deb"]);
+}
+
+/// An entry with a great many searches costs no more than one with a few.
+#[test]
+fn only_so_many_searches_of_an_entry_are_read() {
+    let search = "URL=$(grep \"browser_download_url.*lamps\\.deb\\\"\")\n";
+    let text = LAMPS.replace("fi\n", &format!("{}fi\n", search.repeat(500)));
+    let Place::Project { pattern, .. } = entry("lamps", &text).unwrap().place else { panic!("a project") };
+    assert_eq!(pattern.matches("(?:").count(), MOST_SEARCHES);
+    let heavy = LAMPS.replace("lamps_.*_", "lamps_([a-z]{150}){150}");
+    let Place::Project { pattern, .. } = entry("lamps", &heavy).unwrap().place else { panic!("a project") };
+    assert_eq!(pattern, "", "one that is too large is left out");
 }
 
 #[test]
@@ -221,11 +243,17 @@ fn only_what_is_for_this_release_is_offered() {
 #[test]
 fn a_system_built_on_ubuntu_goes_by_the_ubuntu_underneath() {
     let is = |text: &str| System::read(text);
-    assert_eq!(is(MINT), System { id: "ubuntu".into(), codename: "noble".into() });
-    assert_eq!(is("ID=debian\nVERSION_CODENAME=trixie"), System { id: "debian".into(), codename: "trixie".into() });
+    assert_eq!(is(MINT), System { id: "ubuntu".into(), codename: "noble".into(), number: String::new() });
+    assert_eq!(
+        is("ID=debian\nVERSION_CODENAME=trixie"),
+        System { id: "debian".into(), codename: "trixie".into(), number: String::new() }
+    );
+    // Ubuntu's own number, and not that of a system built on it, which counts its own.
+    assert_eq!(is("ID=ubuntu\nVERSION_ID=\"26.04\"\nUBUNTU_CODENAME=resolute").number, "26.04");
+    assert_eq!(is("ID=zorin\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=\"18.04\"\nUBUNTU_CODENAME=zz").number, "");
     // Linux Mint's Debian edition names the Debian it is built on.
     let lmde = is("ID=linuxmint\nID_LIKE=debian\nVERSION_CODENAME=gigi\nDEBIAN_CODENAME=trixie");
-    assert_eq!(lmde, System { id: "debian".into(), codename: "trixie".into() });
+    assert_eq!(lmde, System { id: "debian".into(), codename: "trixie".into(), number: String::new() });
 }
 
 /// What does not fit is not there on its page either.
@@ -282,4 +310,23 @@ fn a_makers_list_is_kept_some_hours_and_then_read_again() {
     age(7);
     *web.0.lock().unwrap() = "";
     assert_eq!((now().as_str(), asked()), ("1.1", 3));
+}
+
+/// A server that answers everything with a page of its own, as one being mended does.
+struct BackSoon;
+impl Http for BackSoon {
+    fn get(&self, _: &str) -> Result<String> {
+        Ok("<html><body>We are back soon.</body></html>".to_string())
+    }
+    fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
+    }
+}
+
+#[test]
+fn a_page_in_place_of_a_makers_list_is_not_taken_for_an_empty_one() {
+    let boats = source_on("linux-x64-debian", Arc::new(BackSoon), &[], MINT, "back-soon");
+    assert!(matches!(boats.releases("boats"), Err(Error::Parse(_))));
+    let kept = std::fs::read_dir(&boats.dir).unwrap().flatten();
+    assert!(!kept.into_iter().any(|file| file.path().extension().is_some_and(|end| end == "packages")), "nor kept");
 }

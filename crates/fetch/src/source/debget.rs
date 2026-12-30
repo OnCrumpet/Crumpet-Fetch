@@ -85,6 +85,9 @@ fn for_processor(pattern: &str, arch: Arch) -> String {
     pattern.replace("${HOST_ARCH}", debian_arch(arch)).replace("${HOST_CPU}", cpu)
 }
 
+/// The most searches of one entry that are read.
+const MOST_SEARCHES: usize = 16;
+
 /// What an entry looks for among a project's files: what follows the name of the field
 /// in its searches of GitHub's answer (`grep "browser_download_url.*_amd64\.deb\""`).
 /// An entry may search once for each kind of processor. Any of them will do here: which
@@ -94,7 +97,10 @@ fn pattern(text: &str) -> String {
     // a file is for is told from its name as well (see [`made_for`]).
     let other = regex::Regex::new(r"\$\{[A-Za-z_]+[^}]*\}").expect("the pattern is a fixed one"); // (not shown)
     let mut searched = Vec::new();
-    for (_, after) in text.lines().filter_map(|line| line.split_once("browser_download_url.")) {
+    // (No entry has more than three. Each is read into a small machine of its own, which takes
+    // time: an entry with thousands of them would hold up the whole list.)
+    let searches = text.lines().filter_map(|line| line.split_once("browser_download_url."));
+    for (_, after) in searches.take(MOST_SEARCHES) {
         let end = after.find("\\\"").or_else(|| after.find('"')).unwrap_or(after.len());
         let found = after[..end].trim_start_matches('*');
         let found = other.replace_all(found, |held: &regex::Captures| match &held[0] {
@@ -102,7 +108,8 @@ fn pattern(text: &str) -> String {
             _ => ".*".to_string(),
         });
         let plain = for_processor(&found, Arch::X86_64);
-        if regex::Regex::new(&plain).is_ok() && found.contains("deb") && !plain.contains('$') {
+        let read = regex::RegexBuilder::new(&plain).size_limit(1 << 20).build();
+        if read.is_ok() && found.contains("deb") && !plain.contains('$') {
             searched.push(format!("(?:{found})")); // (not shown)
         }
     }
@@ -185,6 +192,8 @@ pub struct System {
     id: String,
     /// The release's name ("trixie", "noble"): of the Debian or Ubuntu underneath.
     codename: String,
+    /// Its number ("26.04"), of Ubuntu itself only: what is built on it counts its own.
+    number: String,
 }
 
 impl System {
@@ -203,10 +212,19 @@ impl System {
         };
         let ubuntu = said("UBUNTU_CODENAME"); // (not shown)
         let debian = said("DEBIAN_CODENAME"); // (not shown)
+        let itself = said("ID").is_some_and(|id| id == "ubuntu"); // (not shown)
         System {
+            number: said("VERSION_ID").filter(|_| itself).unwrap_or_default(), // (not shown)
             id: if ubuntu.is_some() { "ubuntu" } else { "debian" }.to_string(), // (not shown)
             codename: ubuntu.or(debian).or_else(|| said("VERSION_CODENAME")).unwrap_or_default(), // (not shown)
         }
+    }
+
+    /// Which of the packages made for one release each are for this one. None where its
+    /// release is not known.
+    fn made_for(&self) -> Option<MadeFor> {
+        let ubuntu = self.id == "ubuntu"; // (not shown)
+        MadeFor::system(ubuntu, &self.codename).or_else(|| MadeFor::ubuntu(&self.number))
     }
 
     /// A text of an entry's with this system's own words in it.
@@ -355,7 +373,13 @@ impl DebGet {
                 });
             let _ = std::fs::remove_file(&fetched);
             // (A few keep the list unpacked only.)
-            match packed.or_else(|_| self.http.get(&address)) {
+            // A page put in its place ("back soon") is not a list with nothing in it.
+            let is_list = |text: &str| text.trim().is_empty() || text.lines().any(|line| line.starts_with("Package:"));
+            let had = packed.or_else(|_| self.http.get(&address)).and_then(|text| match is_list(&text) {
+                true => Ok(text),
+                false => Err(Error::Parse(format!("{address} is not a list of packages"))), // (not shown)
+            });
+            match had {
                 Ok(text) => std::fs::write(&kept, text)?,
                 Err(why) if age.is_none() => return Err(why),
                 Err(_) => {}
@@ -451,11 +475,10 @@ impl Source for DebGet {
                     false => mine,
                 };
                 // (On a system whose release is not known, all of them stay to choose from.)
-                let Some(this) = MadeFor::system(self.system.id == "ubuntu", &self.system.codename) else {
-                    return Ok(mine);
-                };
-                mine.iter_mut().for_each(|release| this.choose(&mut release.assets));
-                mine.retain(|release| !release.assets.is_empty());
+                if let Some(this) = self.system.made_for() {
+                    mine.iter_mut().for_each(|release| this.choose(&mut release.assets));
+                    mine.retain(|release| !release.assets.is_empty());
+                }
                 Ok(mine)
             }
             Place::Repository { base, suite, component } => {
