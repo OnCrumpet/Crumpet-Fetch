@@ -217,13 +217,40 @@ test("YouTube in trouble is said to be, and is not remembered", async () => {
   assert.equal((await get()).status, 200);
 });
 
+test("a key YouTube does not take is said to be, without a word of it, and left alone for a minute", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  // (The first as YouTube answered a made-up key.)
+  const refusals = [
+    [400, { errors: [{ reason: "badRequest" }], details: [{ reason: "API_KEY_INVALID" }, { locale: "en-US" }] }],
+    [403, { errors: [{ reason: "forbidden" }], details: [{ reason: "API_KEY_SERVICE_BLOCKED" }] }],
+    [403, { errors: [{ reason: "accessNotConfigured" }] }],
+  ];
+  const well = youtube.playlistItems;
+  for (const [status, error] of refusals) {
+    youtube.playlistItems = () => Response.json({ error: { ...error, message: "hidden is no key" } }, { status });
+    sent = [];
+    const answer = await get();
+    assert.equal(answer.status, 501);
+    assert.deepEqual(await answer.json(), { error: "YouTube did not take the key." });
+    youtube.playlistItems = well;
+    assert.equal((await get()).status, 501);
+    assert.equal(sent.length, 1);
+    t.mock.timers.tick(60_000);
+  }
+  // Another bad question says nothing of the key.
+  youtube.playlistItems = () => Response.json({ error: { errors: [{ reason: "badRequest" }] } }, { status: 400 });
+  assert.equal((await get()).status, 503);
+  youtube.playlistItems = well;
+  assert.equal((await get()).status, 200);
+});
+
 test("without a key, for no channel, or for somebody who asks too much, nothing is asked", async () => {
   assert.equal((await get(PAGE, {})).status, 501);
   for (const channel of ["", "UC", "@example", `${CHANNEL}toolong`, "UUexample-channel_000001", "UCexample%26id=1_000001"]) {
     assert.equal((await get(`https://server.example.com/v1/videos?channel=${channel}`)).status, 400, channel);
   }
-  const TOGETHER = { limit: async ({ key }) => ({ success: key !== "youtube" }) };
-  assert.equal((await get(PAGE, { ...KEY, TOGETHER })).status, 429);
+  const YOUTUBE = { limit: async () => ({ success: false }) };
+  assert.equal((await get(PAGE, { ...KEY, YOUTUBE })).status, 429);
   const LIMITER = { limit: async () => ({ success: false }) };
   assert.equal((await get(PAGE, { ...KEY, LIMITER }, { "cf-connecting-ip": "192.0.2.7" })).status, 429);
   assert.equal(sent.length, 0);

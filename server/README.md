@@ -35,7 +35,7 @@ how many seconds an answer may be kept), `ask` and `Trouble`. Then a test file, 
 
 ## The keys
 
-Each is for one thing to ask. Without it that one answers 503 and the others work.
+Each is for one thing to ask. Without it that one answers 501 and the others work.
 
 **From Shopify**, for `/v1/listings`, free: in the [Dev Dashboard](https://dev.shopify.com/dashboard/) choose
 **Agents**, then **New identity**. It gives a client ID and a client secret
@@ -60,7 +60,7 @@ make a project, switch **YouTube Data API v3** on for it, and under **Credential
 A key may ask 10,000 things a day, and two go into each channel. As an answer is kept a quarter
 of an hour, about 50 channels can be watched all day long, or 5,000 looked at once. (Fewer where
 people ask from all over the world: Cloudflare keeps the answers of each of its places apart.) One
-address can have 60 channels asked for in an hour.
+address can have 60 channels asked for in an hour, and everybody together about 30 a minute.
 
 ## On Cloudflare
 

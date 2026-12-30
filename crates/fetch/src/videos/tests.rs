@@ -171,3 +171,25 @@ fn the_demo_has_a_channel_of_its_own_a_makers_and_one_not_answered_for() {
     assert_eq!(ask("4100020").unwrap().videos.len(), 1, "its maker's, and only what names it");
     assert!(ask("4100030").is_err());
 }
+
+/// Trying again helps where nobody answered, and not where the server has no key.
+#[test]
+fn a_server_without_a_key_is_said_to_have_none() {
+    struct Refusing(u16);
+    impl Http for Refusing {
+        fn get(&self, url: &str) -> Result<String> {
+            panic!("{url} was asked in a way that keeps the answer")
+        }
+        fn get_private(&self, url: &str) -> Result<String> {
+            Err(Error::Status { code: self.0, url: url.into() })
+        }
+        fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            self.get(url)
+        }
+    }
+    let said = |code| newest(&Refusing(code), "https://s.example", &[own()], &[]).unwrap_err().told("");
+    let told = said(501);
+    assert_eq!(told.summary, "This server has no key that works, so it cannot ask YouTube.");
+    assert_eq!(told.action, crate::told::Action::None);
+    assert_eq!(said(503).action, crate::told::Action::TryAgain);
+}

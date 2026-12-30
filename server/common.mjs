@@ -67,14 +67,15 @@ export async function fairly(request, env) {
 }
 
 // All that is asked of one service in everybody's name, together (at each of Cloudflare's
-// places, which count for themselves): `within(env.TOGETHER, "x")`.
+// places, which count for themselves): `within(env.TOGETHER, "x")`, or a limit
+// of its own in wrangler.toml for who counts by the day.
 export async function within(limiter, key) {
   if (limiter && !(await limiter.limit({ key })).success) throw new Trouble(429, "Too many questions.", 60);
 }
 
 // Who counts as one: an address, and of the newer kind its first 56 bits, since a home has all
 // the addresses behind those to itself and could ask from another one each time. (Some have
-// more: `within` holds for them too.)
+// more, and count as several.)
 export function whose(request) {
   const address = request.headers.get("cf-connecting-ip") ?? "";
   if (!address.includes(":") || address.includes(".")) return address;

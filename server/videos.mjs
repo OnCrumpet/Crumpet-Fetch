@@ -5,7 +5,7 @@
 // a ten-thousandth.
 //
 // [Written from YouTube's reference, https://developers.google.com/youtube/v3/docs, as it was
-// on 2026-12-29. It was never run against YouTube itself: that takes a key. That a channel's
+// on 2026-12-29. It never had an answer from YouTube but that a key is not one: any other takes a key. That a channel's
 // list of uploads holds what it has live now is what others report, not what that page says.]
 
 import { answered, ask, fairly, forgetAlso, NO_KEY, sparingly, Trouble, within } from "./common.mjs";
@@ -26,12 +26,15 @@ const MOST_GONE = 5000;
 const gone = new Map();
 
 let quiet = 0;
+let refused = 0;
 forgetAlso(() => {
   quiet = 0;
+  refused = 0;
   gone.clear();
 });
 
 async function youtube(what, query, env) {
+  if (refused > Date.now()) throw refusal();
   if (quiet > Date.now()) throw new Trouble(429, "Too many questions.", Math.ceil((quiet - Date.now()) / 1000));
   const response = await ask(`${API}/${what}?${new URLSearchParams(query)}`, {
     // (In a header, so that no address holds the key.)
@@ -45,12 +48,26 @@ async function youtube(what, query, env) {
     quiet = Date.now() + HOUR;
     throw new Trouble(429, "Too many questions.", HOUR / 1000);
   }
+  if ((response.status === 400 || response.status === 403) && notTaken(answer)) {
+    refused = Date.now() + 60 * 1000;
+    throw refusal();
+  }
   if (!response.ok || !Array.isArray(answer?.items)) throw new Trouble(503, "YouTube did not answer.");
   return answer.items;
 }
 
 const usedUp = (answer) =>
   [answer?.error?.errors].flat().some((one) => ["quotaExceeded", "rateLimitExceeded", "dailyLimitExceeded"].includes(one?.reason));
+
+const refusal = () => new Trouble(NO_KEY, "YouTube did not take the key.");
+
+// A key that is not one (asked for real with a made-up key on 2026-12-30), one that may not be
+// used for this, and a project YouTube is not switched on for (those two as Google's list of
+// reasons has them:
+// https://github.com/googleapis/googleapis/blob/master/google/api/error_reason.proto).
+const notTaken = (answer) =>
+  [answer?.error?.details].flat().some((one) => /^(API_KEY_|SERVICE_DISABLED$)/.test(one?.reason ?? "")) ||
+  [answer?.error?.errors].flat().some((one) => one?.reason === "accessNotConfigured");
 
 // "PT1H2M3S" in seconds; nothing for what is still going on.
 export function seconds(duration) {
@@ -114,7 +131,7 @@ export async function videos(request, url, env, ctx) {
   return answered({ about: "videos", wanted: { channel }, seconds: KEPT, ctx }, async () => {
     if (gone.get(channel) > Date.now()) return { videos: [] };
     sparingly("videos", request, AN_HOUR);
-    await within(env.TOGETHER, "youtube");
+    await within(env.YOUTUBE, "all");
     return { videos: await newest(channel, env) };
   });
 }
