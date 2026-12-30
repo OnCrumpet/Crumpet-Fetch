@@ -20,7 +20,7 @@ const PACKAGE: &str = "steam-devices"; // (not shown)
 /// runs without it: where it cannot be had, or the password is not given, that is noted and
 /// the install goes on.
 pub(super) fn put_in(host: &dyn Host, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) {
-    let Some(command) = missing(host) else { return };
+    let Some(command) = missing(host).map(super::waiting_its_turn) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let lists_first = super::around_install(crate::os::fresh_lists_first(host, &command, now), false);
     let args = match &lists_first {
@@ -88,7 +88,11 @@ mod tests {
     #[test]
     fn steam_gets_what_controllers_need_and_goes_in_without_it_too() {
         let said = asked(&ubuntu(0));
-        assert!(said.starts_with("pkexec ") && said.ends_with("apt-get install -y steam-devices"), "{said}");
+        assert!(
+            said.starts_with("pkexec ")
+                && said.ends_with("apt-get install -o DPkg::Lock::Timeout=120 -y steam-devices"),
+            "{said}"
+        );
         // Refused, or failed: Steam is installed all the same.
         assert!(asked(&ubuntu(126)).contains("steam-devices"));
         assert!(asked(&ubuntu(100)).contains("steam-devices"));

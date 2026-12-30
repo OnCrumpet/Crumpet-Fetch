@@ -129,6 +129,15 @@ const WITH_GRUB_MENU: &str = "before=$(ls /boot/vmlinuz-* 2>/dev/null | head -n 
     printf '\\n# Crumpet Market: the kernel this computer had stays the one it starts first.\\nGRUB_TOP_LEVEL=\"%s\"\\n' \"$before\" >> /etc/default/grub; fi; \
     grub-mkconfig -o /boot/grub/grub.cfg; fi"; // (not shown)
 
+/// An install by apt that waits up to two minutes for another one to end: a new Ubuntu fetches
+/// its updates by itself in its first minutes, and apt gives up at once where it may not wait.
+fn waiting_its_turn(mut command: Vec<&str>) -> Vec<&str> {
+    if command.starts_with(&["apt-get", "install"]) {
+        command.splice(2..2, ["-o", "DPkg::Lock::Timeout=120"]); // (not shown)
+    }
+    command
+}
+
 /// The shell text that runs an install as root with what belongs to it, for one password:
 /// `lists` before it (see `os::fresh_lists_first`), and after Flatpak its source of apps,
 /// without which nothing can be installed with it. (Where adding that fails,
@@ -319,6 +328,7 @@ fn execute_step(
             journal::note(said);
         }
         let rest: Vec<&str> = rest.into_iter().chain(chosen.iter().map(String::as_str)).collect();
+        let rest = if real { waiting_its_turn(rest) } else { rest };
         // A kernel (the second one Crumpet Market offers to keep) is put in GRUB's menu
         // with the same password: installed alone it was not there to choose (A23).
         // Limine's hook and kernel-install add their own entries. [Not yet run on a
@@ -453,6 +463,9 @@ fn execute_step(
         // (Not with an update, which nobody may be there for.)
         if id == steam_devices::STEAM && !crumpet_fetch::source::flathub::is_installed(&dirs.flatpak_roots, id) {
             steam_devices::put_in(host, progress);
+            if !progress(0, None) {
+                return Err(Error::Cancelled);
+            }
         }
         let install = |place: &[&str], what: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool| {
             let mut args = vec!["install"];
