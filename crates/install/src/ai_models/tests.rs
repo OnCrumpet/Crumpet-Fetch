@@ -385,6 +385,38 @@ fn an_old_model_goes_from_everywhere_jan_has_it() {
     assert!(!now.exists() && is_ours(&other));
 }
 
+/// The same model, left behind in Jan's first folder and since moved with the rest to a
+/// third: the one Jan has there now is not the one left behind.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_model_jan_has_now_is_not_the_one_left_behind() {
+    let at = Folder::new("twice");
+    let dirs = dirs_in(&at, true);
+    let model = Asset { digest: Some(format!("sha256:{}", small_sum())), ..llama() };
+    let (site, mut library) = (Site::default(), crumpet_fetch::library::Library::default());
+    let first = site.install_into(&mut library, &model, &dirs);
+    hold(&first);
+    move_data(&at, &at.0.join("second"));
+    let second = site.install_into(&mut library, &model, &dirs);
+    assert_eq!(library.library[0].left_behind, [first.display().to_string()]);
+    let third = at.0.join("third").join(second.strip_prefix(at.0.join("second")).unwrap());
+    std::fs::create_dir_all(third.parent().unwrap()).unwrap();
+    for file in std::fs::read_dir(second.parent().unwrap()).unwrap().flatten() {
+        std::fs::copy(file.path(), third.with_file_name(file.file_name())).unwrap();
+    }
+    move_data(&at, &at.0.join("third"));
+    crate::install::clear_left_behind(&dirs, &library, None);
+    assert!(is_ours(&third) && is_ours(&second));
+    // Moved back to where it was at first: what is there is then the one Jan has.
+    let_go(&first);
+    std::fs::remove_file(at.0.join("share/Jan/settings.json")).unwrap();
+    crate::install::clear_left_behind(&dirs, &library, None);
+    assert!(is_ours(&first));
+    // With the app they all go but the one in a place nothing names any more.
+    assert!(crate::install::remove_app(&dirs, &Default::default(), &library.library[0]));
+    assert!(!first.exists() && !second.exists());
+}
+
 /// The whole way: fetched, checked, put into the Jan that is here, opened and removed.
 #[cfg(target_os = "linux")]
 #[test]

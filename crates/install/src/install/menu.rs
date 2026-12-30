@@ -703,10 +703,14 @@ pub fn clear_left_behind(
     library: &crumpet_fetch::library::Library,
     running: Option<&Path>,
 ) -> Vec<String> {
-    // (Also where that entry has another path to the same file.)
+    // (Also where that entry has another path to the same file, and where Jan has its model
+    // now: a model left behind may have the same folder's name there.)
     let named = |left: &Path| {
         let paths = library.library.iter().flat_map(|app| [app.path.as_deref(), Some(app.found_at.as_str())]);
-        paths.flatten().any(|path| crate::ai_models::same_file(Path::new(path), left))
+        paths.flatten().map(Path::new).any(|path| {
+            use crate::ai_models::{places, same_file};
+            same_file(path, left) || places(dirs, path).iter().any(|place| same_file(place, left))
+        })
     };
     let mut done = Vec::new();
     for app in library.library.iter().filter(|app| !app.left_behind.is_empty()) {

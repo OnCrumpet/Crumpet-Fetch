@@ -218,10 +218,14 @@ pub fn find(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
 }
 
 /// Do both lead to one file? The same one can be reached under two names: through a link,
-/// or in capital letters on a Windows or a Mac.
+/// or in capital letters on a Windows or a Mac. Where a disk does not say (some of memory or
+/// on a network do not) two that are there count as one: nothing is deleted on a guess.
 pub(crate) fn same_file(one: &Path, other: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).ok();
-    one == other || real(one).is_some_and(|one| Some(one) == real(other))
+    one == other
+        || match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+            (Ok(one), Ok(other)) => one == other,
+            _ => one.exists() && other.exists(),
+        }
 }
 
 /// Where a model that was put at `path` from here is now: there, where Jan has it since the
