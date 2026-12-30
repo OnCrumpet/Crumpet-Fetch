@@ -995,8 +995,8 @@ fn is_kind_of_edition(word: &str) -> bool {
         "리미티드",
         "한정",
     ];
-    // ("PS5版" is only what it is on, "PS5中文版" that and a kind.)
-    let consoles = ["ps3", "ps4", "ps5", "switch2", "switch", "xbox", "pc"];
+    // ("PS5版" is only what it is on, "PS5中文版" that and a kind. "PC版" is mostly a code.)
+    let consoles = ["ps3", "ps4", "ps5", "switch2", "switch", "xbox"];
     ["版", "エディション", "에디션"].iter().filter_map(|edition| word.strip_suffix(edition)).any(|kind| {
         let bare = consoles.iter().find_map(|console| kind.strip_prefix(console));
         bare == Some("") || KINDS.contains(&bare.unwrap_or(kind))
