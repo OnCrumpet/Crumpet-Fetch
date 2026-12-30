@@ -687,6 +687,14 @@ fn speed(text: &str, here: &Computer) -> Verdict {
                 },
             };
             cores = cores.max(many);
+        } else if named {
+            // (Core 2 Quad, Core 2 Duo, Core 2 Extreme.)
+            let of = [after(2), after(3)].into_iter().find(|word| model(word)); // (not shown)
+            cores = cores.max(match of {
+                Some("quad" | "extreme") => 4,
+                Some("solo") => 1,
+                _ => 2,
+            });
         }
     }
     let Some(asked) = mhz else { return Verdict::CannotTell };
@@ -724,8 +732,8 @@ fn discrete(here: &Computer) -> Vec<(usize, Vec<Card>)> {
 /// A card with its own memory that is not known by its number here: a workstation's.
 fn workstation(name: &str) -> bool {
     let name = name.to_lowercase();
-    ["nvidia", "quadro", "tesla", "firepro", "radeon pro"].iter().any(|said| name.contains(said))
-    // (not shown)
+    let marks = ["nvidia", "quadro", "tesla", "firepro", "radeon pro"]; // (not shown)
+    marks.iter().any(|said| name.contains(said))
 }
 
 /// The graphics cards, and the name of the one that the answer is about.

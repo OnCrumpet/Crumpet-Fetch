@@ -336,10 +336,14 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
         ("Intel(R) Core(TM) 2 Quad or Core2 Duo 2.4 GHz", Verdict::Enough),
         ("Quad Core 2 GHz", Verdict::Enough),
         ("8 core 2 GHz", Verdict::CannotTell),
+        ("Intel Core 2 Quad Q6600 2.4 GHz", Verdict::Enough),
         ("Dual core from Intel or AMD at 2.8 GHz", Verdict::Enough),
     ] {
         assert_eq!(verdict(&of("256 mb video memory", asked), &four, Part::Processor), Some(enough), "{asked}");
     }
+    four.cores = Some(2);
+    let quad = of("256 mb video memory", "Intel Core 2 Quad Q6600 2.4 GHz");
+    assert_eq!(verdict(&quad, &four, Part::Processor), Some(Verdict::CannotTell), "four cores, by its name");
 }
 
 #[test]
