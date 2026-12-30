@@ -17,7 +17,7 @@ use std::path::Path;
 /// A gigabyte as memory is counted.
 pub const GB: u64 = 1024 * 1024 * 1024;
 
-/// Below this the fuller file of a model is the one put first (see [`liked`]).
+/// Below this the fuller file of a model is the one put first (see `liked`).
 pub const SMALL: u64 = 5 * GB / 2;
 
 /// The memory of a graphics card.
@@ -96,7 +96,7 @@ pub fn needed(file: u64) -> u64 {
 }
 
 /// Does a model with a file of this size run on this device, and how well? (`name` is the
-/// file's, which says how much the model was made smaller: see [`liked`].)
+/// file's, which says how much the model was made smaller: see `liked`.)
 pub fn verdict(file: u64, name: &str, platform: &Platform) -> Verdict {
     let Some(memory) = platform.memory else {
         // Not known: the smaller, the likelier it runs.

@@ -11,7 +11,7 @@
 //!
 //! Anyone may publish there, and what is asked for most is seldom what a person would want
 //! first (models with their manners taken out). So a list is made of the makers of models
-//! and of those known for preparing them ([`MAKERS`], [`PREPARERS`]), and the rest comes
+//! and of those known for preparing them (`MAKERS`, `PREPARERS`), and the rest comes
 //! after them in a search.
 //!
 //! [Written to the API's answers of 2026-12-29. Its terms say nothing against an app like
