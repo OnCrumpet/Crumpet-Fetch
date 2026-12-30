@@ -4,10 +4,11 @@
 
 use crumpet_fetch::meta::{self, Ask, Choice, Credit, Known, Meta};
 use crumpet_fetch::model::AppId;
+use crumpet_fetch::switches::Switches;
 use crumpet_fetch::Catalog;
 use std::path::Path;
 
-pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> Result<(), String> {
+pub fn run(catalog: &Catalog, cache: &Path, config: &Path, switches: &Switches, args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|arg| arg == "--json");
     let args: Vec<&String> = args.iter().filter(|arg| *arg != "--json").collect();
     let Some(id) = args.first() else { return Err("meta needs an app's id".into()) };
@@ -41,6 +42,7 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> R
         itad_key: key("ITAD_KEY"),
         choices,
         price_record: meta::price_record_file(config),
+        leave_out: switches.left_out(),
     };
     let http = catalog.http();
     let found = meta::gather(http.as_ref(), &cache.join("meta"), &known, &ask, &|_| {});

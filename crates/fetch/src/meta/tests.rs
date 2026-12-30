@@ -96,7 +96,7 @@ const HADES_PAGES: [(&str, &str); 4] = [
 #[test]
 fn a_game_is_found_by_its_steam_id_and_read_through() {
     let web = Web::with(&HADES_PAGES);
-    let found = wikidata::identify(&web, &hades(), "en", None).unwrap();
+    let found = wikidata::identify(&web, &hades(), "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert!(found.candidates.is_empty());
     assert_eq!(identity.item, "Q59756366");
@@ -186,16 +186,16 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
         ..Known::default()
     };
 
-    let found = wikidata::identify(&web, &lantern("Bright Games", None), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("Bright Games", None), "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert_eq!((identity.item.as_str(), identity.credit.matched), ("Q2", Matched::NameAndDeveloper));
 
-    let found = wikidata::identify(&web, &lantern("", Some(2019)), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("", Some(2019)), "en", None, true).unwrap();
     assert_eq!(found.identity.unwrap().credit.matched, Matched::NameAndYear);
 
     // The name alone: nothing attached, and the person is offered what it may be,
     // never the downloadable content or the word.
-    let found = wikidata::identify(&web, &lantern("Someone Else", None), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("Someone Else", None), "en", None, true).unwrap();
     assert!(found.identity.is_none());
     let offered: Vec<&str> = found.candidates.iter().map(|candidate| candidate.item.as_str()).collect();
     assert_eq!(offered, ["Q1", "Q2"]);
@@ -203,7 +203,7 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
     assert_eq!(found.candidates[0].link, "https://www.wikidata.org/wiki/Q1");
 
     // The downloadable content of the same year does not make it two.
-    let found = wikidata::identify(&web, &lantern("", Some(2021)), "en", None).unwrap();
+    let found = wikidata::identify(&web, &lantern("", Some(2021)), "en", None, true).unwrap();
     assert_eq!(found.identity.unwrap().item, "Q2");
 }
 
@@ -223,10 +223,10 @@ fn the_persons_choice_is_kept_and_goes_first() {
     let all = entities(&[item("Q2", "Lantern", &["Q7889"], None, Some("2021"), None)]);
     let web = Web::with(&[("wbgetentities", &all)]);
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
     assert_eq!(found.identity.unwrap().credit.matched, Matched::Chosen);
     // "None of these": nothing is asked at all.
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::None)).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::None), true).unwrap();
     assert_eq!(found, wikidata::Found::default());
     assert_eq!(web.asked("wbgetentities"), 1);
     let _ = std::fs::remove_dir_all(&dir);
@@ -246,7 +246,7 @@ fn a_website_shared_by_its_makers_matches_only_with_the_name() {
         website: Some("https://www.bright.example".into()),
         ..Known::default()
     };
-    let found = wikidata::identify(&web, &known, "en", None).unwrap();
+    let found = wikidata::identify(&web, &known, "en", None, true).unwrap();
     let identity = found.identity.unwrap();
     assert_eq!((identity.item.as_str(), identity.credit.matched), ("Q11", Matched::NameAndWebsite));
 }
@@ -348,6 +348,93 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let prices = priced.prices.unwrap();
     assert_eq!((prices.deals[0].store.as_str(), prices.credit.matched), ("Steam", Matched::SteamId));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_place_left_out_is_not_asked_and_what_it_said_is_gone() {
+    let dir = temp("left-out");
+    let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
+    pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let now = 1_800_000_000;
+    let all = gather_at(&Web::with(&pages), &dir, &hades(), &ask, now, &|_| {});
+    assert!(all.identity.is_some() && all.about.is_some() && all.proton.is_some());
+
+    // Switched off: gone from what is kept as well, and the others stay.
+    let mut shown = all.clone();
+    shown.leave_out(&[Section::About]);
+    assert!(shown.about.is_none() && shown.identity == all.identity);
+    let web = Web::with(&pages);
+    let without = Ask { leave_out: vec![Section::About, Section::Proton], ..ask.clone() };
+    let some = gather_at(&web, &dir, &hades(), &without, now + 60, &|_| {});
+    assert!(some.about.is_none() && some.proton.is_none() && some.identity == all.identity);
+    assert_eq!(kept(&dir, &hades()), Some(some));
+    // Not when it would be due again either.
+    gather_at(&web, &dir, &hades(), &without, now + 30 * DAY, &|_| {});
+    assert_eq!((web.asked("wikipedia.org"), web.asked("protondb")), (0, 0));
+    assert!(web.asked("wikidata.org") > 0, "the others are");
+
+    // Switched on again it is asked at once.
+    let web = Web::with(&pages);
+    let back = gather_at(&web, &dir, &hades(), &ask, now + 30 * DAY + 60, &|_| {});
+    assert_eq!((back.about, back.proton), (all.about, all.proton));
+
+    // Without Wikidata there is no telling which article is the app's: neither is asked.
+    let web = Web::with(&pages);
+    let alone = Ask { leave_out: vec![Section::Identity], ..ask };
+    let found = gather_at(&web, &dir, &hades(), &alone, now + 60 * DAY, &|_| {});
+    assert!(found.identity.is_none() && found.about.is_none() && found.candidates.is_empty());
+    assert_eq!((web.asked("wikidata.org"), web.asked("wikipedia.org")), (0, 0));
+    assert!(found.proton.is_some(), "by Steam's own number");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn support_does_not_ask_repology_where_that_is_left_out() {
+    let web = Web::with(&[
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox"),
+        ("identifiers/repology", fixture!("eol_identifiers_repology.json")),
+        ("products/firefox", fixture!("eol_firefox.json")),
+    ]);
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { version: "162.0".into(), packages, ..Known::default() };
+    assert!(eol::support(&web, &known, &Ids::default(), true).unwrap().is_some());
+    assert_eq!(web.asked("repology.org"), 1);
+    assert_eq!(eol::support(&web, &known, &Ids::default(), false).unwrap(), None);
+    assert_eq!(web.asked("repology.org"), 1, "not asked");
+}
+
+/// Switched on again, Repology is asked at once for what it alone can tell, and not only when
+/// the look without it is old.
+#[test]
+fn what_repology_could_have_told_is_looked_for_once_it_is_back() {
+    let dir = temp("repology-back");
+    let pages = [
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox"),
+        ("identifiers/repology", fixture!("eol_identifiers_repology.json")),
+        ("products/firefox", fixture!("eol_firefox.json")),
+    ];
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { app: "pacman:firefox".into(), version: "162.0".into(), packages, ..Known::default() };
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let off = Ask { leave_out: vec![Section::Newest], ..ask.clone() };
+    let now = 1_800_000_000;
+    assert!(gather_at(&Web::with(&pages), &dir, &known, &off, now, &|_| {}).support.is_none());
+    assert!(gather_at(&Web::with(&pages), &dir, &known, &ask, now + 60, &|_| {}).support.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no id of its own an app is looked up by its package, through Repology: not where
+/// that is left out.
+#[test]
+fn an_app_is_not_looked_up_by_its_package_where_repology_is_left_out() {
+    let web = Web::with(&[("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox")]);
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { app: "pacman:firefox".into(), name: "Firefox".into(), packages, ..Known::default() };
+    let _ = wikidata::identify(&web, &known, "en", None, true);
+    assert_eq!(web.asked("repology.org"), 1);
+    let _ = wikidata::identify(&web, &known, "en", None, false);
+    assert_eq!(web.asked("repology.org"), 1, "not asked");
 }
 
 #[test]
@@ -456,9 +543,9 @@ fn support_is_said_only_for_a_cycle_the_version_is_in() {
     ]);
     let known = Known { version: "162.0".into(), ..Known::default() };
     let ids = Ids { repology: Some(("firefox".into(), Matched::Wikidata)), ..Ids::default() };
-    assert_eq!(eol::support(&web, &known, &ids).unwrap().unwrap().cycle, "162");
+    assert_eq!(eol::support(&web, &known, &ids, true).unwrap().unwrap().cycle, "162");
     let ids = Ids { repology: Some(("kodi".into(), Matched::Wikidata)), ..Ids::default() };
-    assert_eq!(eol::support(&web, &known, &ids).unwrap(), None, "not listed: nothing guessed");
+    assert_eq!(eol::support(&web, &known, &ids, true).unwrap(), None, "not listed: nothing guessed");
 }
 
 #[test]

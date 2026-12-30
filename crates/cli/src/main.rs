@@ -6,6 +6,7 @@ use crumpet_fetch::library::{now_unix, Files, InstalledApp, Library, Opened};
 use crumpet_fetch::model::{human_count, human_size, AppId, SourceKind};
 use crumpet_fetch::parental::Family;
 use crumpet_fetch::platform::PRESETS;
+use crumpet_fetch::switches::{self, Switches};
 use crumpet_fetch::{Catalog, Platform};
 use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
@@ -201,6 +202,17 @@ fn save_setting(path: &Path, name: &str, value: &impl serde::Serialize) -> Resul
     crumpet_fetch::library::write_private(path, &text).map_err(|e| e.to_string())
 }
 
+/// Leave out what is switched off in a Crumpet app on this device. `goes_by`: whether the
+/// catalog went by the anti-cheat list and by Crumpet's own tests to begin with.
+pub(crate) fn go_by_switches(catalog: &mut Catalog, goes_by: (bool, bool), library: &Path) -> Switches {
+    let switches = Switches::look(library);
+    catalog.disabled = switches.disabled();
+    catalog.ask_protondb(switches.asks(switches::PROTONDB));
+    catalog.anticheat = goes_by.0 && switches.asks(switches::ANTICHEAT);
+    catalog.own_tests = goes_by.1 && switches.asks(switches::OWN_TESTS);
+    switches
+}
+
 impl Own {
     fn read(path: &Path) -> Own {
         let Ok(text) = std::fs::read(path) else { return Own::default() };
@@ -330,11 +342,17 @@ fn main() -> ExitCode {
     if !demo && !for_an_assistant {
         own.stores.use_in(&mut catalog, &dirs);
     }
-
-    // (Before the system's keyring is reached: an assistant has no use for it.)
+    // The sources and the places asked about an app that the person switched off in a
+    // Crumpet app are off here too. (Windows and Android apps have settings of the
+    // command's own, from before.)
+    //
+    // An assistant's end reads them itself, at every question. (It starts before the
+    // system's keyring is reached, which it has no use for.)
     if for_an_assistant && args.len() == 1 {
         return ended(mcp::run(catalog, &state_path));
     }
+    let goes_by = (catalog.anticheat, catalog.own_tests);
+    let switches = go_by_switches(&mut catalog, goes_by, &state_path.library);
 
     let keeper = stores::keeper(&dirs, &saved.sign_ins.keys_id);
     if !demo && matches!(args.first().map(String::as_str), Some("show" | "install" | "library" | "updates" | "upgrade"))
@@ -420,7 +438,7 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 8 && args[1] == "new" => tested_new(&catalog, demo, &args[2..]),
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
-        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &switches, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),

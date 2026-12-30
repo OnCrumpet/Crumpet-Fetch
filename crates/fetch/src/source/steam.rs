@@ -64,6 +64,9 @@ pub struct Steam {
     /// Whether Steam is here is not to be told: every device is answered as one without
     /// it. Shared with the catalog too (see [`crate::Catalog::answer_anybody`]).
     for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The person switched ProtonDB off: it is not asked. Shared with the catalog (see
+    /// `Catalog::ask_protondb`).
+    no_protondb: std::sync::Arc<std::sync::atomic::AtomicBool>,
     os: Os,
     /// A gaming handheld: Valve's test on the Steam Deck is then always asked for.
     handheld: bool,
@@ -324,6 +327,7 @@ impl Steam {
             country: "US".to_string(),
             ages_matter: Default::default(),
             for_anybody: Default::default(),
+            no_protondb: Default::default(),
             os: platform.os,
             handheld: platform.handheld,
             arch: platform.arch,
@@ -350,6 +354,12 @@ impl Steam {
     /// Share the catalog's word on whether anybody is answered (see `for_anybody`).
     pub fn answering(mut self, for_anybody: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
         self.for_anybody = for_anybody;
+        self
+    }
+
+    /// Share the catalog's word on whether ProtonDB is asked (see `no_protondb`).
+    pub fn leaving_out_protondb(mut self, no_protondb: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.no_protondb = no_protondb;
         self
     }
 
@@ -626,6 +636,9 @@ impl Steam {
             tier: String,
             #[serde(default)]
             total: u64,
+        }
+        if self.no_protondb.load(std::sync::atomic::Ordering::Relaxed) {
+            return None;
         }
         let text = self.http.get(&format!("{}/reports/summaries/{id}.json", self.protondb)).ok()?;
         let reports: Reports = serde_json::from_str(&text).ok()?;

@@ -238,13 +238,23 @@ pub fn is_chosen(dirs: &Dirs) -> bool {
     said(&general_choices(dirs)) || folders.map(|entry| app_choices(&entry.path())).any(|file| said(&file))
 }
 
+/// Is there something it is wanted for? Chosen in general, it is only where Windows programs
+/// are `offered` (see `crumpet_fetch::switches::Switches::windows_apps`) or some are here:
+/// switched off with none here, nothing is fetched or kept for them. The choice stays.
+pub fn is_wanted(dirs: &Dirs, offered: bool) -> bool {
+    use crate::winrun::{is_set_up, root};
+    let programs =
+        || std::fs::read_dir(root(dirs)).into_iter().flatten().flatten().any(|entry| is_set_up(&entry.path()));
+    is_chosen(dirs) && (offered || programs())
+}
+
 /// Nothing is to run on it any more: what it takes on the disk (about 1.5 GB a version)
 /// goes. Not while a program still runs on it, nor where it was chosen again meanwhile: the
-/// next time does it then.
-pub fn remove(dirs: &Dirs) {
+/// next time does it then. (`offered` as in [`is_wanted`].)
+pub fn remove(dirs: &Dirs, offered: bool) {
     let Ok(_one) = ONE.try_lock() else { return };
     let home = home(dirs);
-    if !is_chosen(dirs) && !is_running(&home) {
+    if !is_wanted(dirs, offered) && !is_running(&home) {
         let _ = std::fs::remove_dir_all(home);
     }
 }
@@ -366,13 +376,13 @@ mod tests {
         std::fs::copy("/bin/sh", &program).unwrap();
         let waits = std::process::Stdio::piped();
         let mut game = std::process::Command::new(&program).args(["-c", "read _"]).stdin(waits).spawn().unwrap();
-        remove(&dirs);
+        remove(&dirs, true);
         assert!(here(&dirs).is_some(), "a game still runs on it");
         game.kill().unwrap();
         game.wait().unwrap();
         let chosen = Choices { proton: Proton::Cachyos, ..Choices::default() };
         chosen.write(&general_choices(&dirs)).unwrap();
-        remove(&dirs);
+        remove(&dirs, true);
         assert!(here(&dirs).is_some(), "it was chosen again");
         Choices::default().write(&general_choices(&dirs)).unwrap();
 
@@ -382,7 +392,7 @@ mod tests {
             let given_up = put_in(&Offline, &dirs, &mut |_, _| false);
             assert!(matches!(given_up, Err(Error::Cancelled)), "{given_up:?}");
         }
-        remove(&dirs);
+        remove(&dirs, true);
         assert!(here(&dirs).is_none() && !home.exists());
         let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
     }
@@ -418,6 +428,15 @@ mod tests {
         Choices { proton: Proton::Ge, ..Choices::default() }.write(&app_choices(&folder)).unwrap();
         assert!(is_chosen(&dirs));
         assert_eq!(ran(), "GE-Proton");
+        // With Windows programs switched off it is still wanted for those that are here, and
+        // once none is, no more. The choice stays, for when they are switched on again.
+        assert!(is_wanted(&dirs, false));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(is_chosen(&dirs) && is_wanted(&dirs, true) && !is_wanted(&dirs, false));
+        remove(&dirs, true);
+        assert!(here(&dirs).is_some());
+        remove(&dirs, false);
+        assert!(here(&dirs).is_none() && is_chosen(&dirs));
         let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
     }
 }

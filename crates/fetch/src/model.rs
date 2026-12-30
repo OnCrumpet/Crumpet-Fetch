@@ -190,7 +190,7 @@ impl SourceKind {
             SourceKind::Gog => "GOG",
             SourceKind::GooglePlay => "Google Play",
             SourceKind::Own => "Your own sources",
-            SourceKind::Recipe => "Makers' websites",
+            SourceKind::Recipe => "Direct",
             SourceKind::Torrent => "Torrents",
             SourceKind::Repo => "App repositories",
             SourceKind::Retro => "Retro games",

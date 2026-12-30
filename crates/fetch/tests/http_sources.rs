@@ -1216,6 +1216,17 @@ fn steam_apps_are_found_and_handed_to_steam() {
     steam.summary("620").unwrap();
     assert!(to_protondb(), "its page does ask");
 
+    // Not where the person switched ProtonDB off: the page then says only that Proton
+    // is used.
+    let server = Server::start(vec![
+        ("/st/appdetails?appids=620&l=english&cc=US", Reply::json(&windows_only)),
+        ("/st/protondb/reports/summaries/620.json", Reply::json(r#"{"tier":"gold","total":2109}"#)),
+    ]);
+    let steam = Steam::with_api(Arc::new(client(&server, None)), &server.url("/st"), &linux, vec![], true)
+        .leaving_out_protondb(Arc::new(true.into()));
+    assert!(steam.summary("620").unwrap().warning.unwrap().contains("works for most games but not all"));
+    assert!(!server.requests().iter().any(|(path, _)| path.contains("protondb")));
+
     // Valve's own test on SteamOS comes first, and says why when it fails; a game that
     // needs another company's account says so, without Steam's remarks in brackets.
     let tested = |report: &str| {
