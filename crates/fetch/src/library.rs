@@ -586,8 +586,8 @@ impl Library {
             return false;
         };
         theirs.settle();
-        // A client from before 0.14 knows of no account at itch.io and drops it. That is not the
-        // person signing out, for which `null` is written.
+        // A client from before there was itch.io here knows of no account there and drops it.
+        // That is not the person signing out, for which `null` is written.
         let said: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&text).unwrap_or_default();
         if !said.contains_key("itch") {
             theirs.itch = was.itch.clone();

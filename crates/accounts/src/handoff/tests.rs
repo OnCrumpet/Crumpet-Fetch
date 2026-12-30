@@ -121,6 +121,25 @@ fn a_device_guessing_addresses_is_shut_out_and_nobody_else() {
     assert!(ask(&url, &right).starts_with("HTTP/1.1 200"), "the phone is still answered");
 }
 
+/// The address of a page with a link is typed by whoever has no camera at hand.
+#[test]
+fn an_address_that_is_also_typed_is_short_and_another_one_each_time() {
+    let start = || {
+        let link = Link {
+            address: "https://example.org/".into(),
+            label: "Open it".into(),
+            fits: |_| true,
+            not_it: "No.".into(),
+        };
+        start_with_link("127.0.0.1".parse().unwrap(), page(), link).unwrap()
+    };
+    let (one, other) = (start(), start());
+    let secret = |page: &Handoff| path_of(page.url()).trim_start_matches('/').to_string();
+    assert_eq!(secret(&one).len(), 8, "{}", one.url());
+    assert!(!secret(&one).contains(['l', 'o', '0', '1']), "{}", one.url());
+    assert_ne!(secret(&one), secret(&other));
+}
+
 #[test]
 fn put_away_and_it_stops_answering() {
     let handoff = start_on("127.0.0.1".parse().unwrap(), page()).unwrap();

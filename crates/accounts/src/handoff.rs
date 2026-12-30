@@ -144,9 +144,16 @@ pub(crate) fn start_with_link_for(ip: IpAddr, page: Page, link: Link, open_for: 
     if !link.address.starts_with("https://") {
         return Err(std::io::Error::other("not an https address")); // (not shown)
     }
-    let mut secret = [0u8; 16];
-    getrandom::fill(&mut secret).map_err(|e| std::io::Error::other(e.to_string()))?;
-    serve_with(TcpListener::bind((ip, 0))?, crumpet_fetch::http::hex(&secret), page, Some(link), open_for)
+    serve_with(TcpListener::bind((ip, 0))?, short_secret()?, page, Some(link), open_for)
+}
+
+/// Eight letters and digits, none easily taken for another, for an address that is also typed.
+/// Enough for a page that answers for some minutes and hangs up on whoever guesses wrong.
+fn short_secret() -> std::io::Result<String> {
+    const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789"; // (not shown)
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+    Ok(random.iter().map(|byte| LETTERS[usize::from(byte % 32)] as char).collect())
 }
 
 fn serve_with(

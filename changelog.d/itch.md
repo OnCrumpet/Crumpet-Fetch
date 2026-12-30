@@ -25,4 +25,5 @@
 - `Http::signed_leads_to` says where an address leads for whoever shows a key, without
   showing the key to that place. `handoff::start_with_link` puts a link on the phone's page,
   which says so when something else than the code was pasted, and `ran_out` says when the time
-  for a sign-in was over. `http::download_signed` names only the host in an error.
+  for a sign-in was over. The address of such a page is short, as it is also typed.
+  `http::download_signed` names only the host in an error.
