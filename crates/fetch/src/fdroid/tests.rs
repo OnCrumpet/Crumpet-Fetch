@@ -30,6 +30,8 @@ fn key() -> String {
 struct Server {
     files: Mutex<HashMap<String, Vec<u8>>>,
     asked: Mutex<Vec<String>>,
+    /// The start of the addresses that answer 502.
+    down: Mutex<Option<String>>,
 }
 
 impl Server {
@@ -70,6 +72,9 @@ fn tag(bytes: &[u8]) -> String {
 impl Http for Server {
     fn get(&self, url: &str) -> Result<String> {
         self.asked.lock().unwrap().push(url.to_string());
+        if self.down.lock().unwrap().as_ref().is_some_and(|down| url.starts_with(down)) {
+            return Err(Error::Status { code: 502, url: url.to_string() });
+        }
         Ok(String::from_utf8_lossy(&self.file(url)?).into_owned())
     }
 
@@ -790,9 +795,12 @@ fn the_persons_repositories_are_one_source_with_many_names() {
     let language = speaking("en");
     let set = Arc::new(Set::new(&settings, &cache, server.clone(), language.clone()));
     let phone = Platform::preset("android-arm64").unwrap();
-    let source = crate::source::repos::Repositories::new(set, language, &phone);
+    let source = crate::source::repos::Repositories::new(set.clone(), language, &phone);
     assert!(source.available_on(&phone));
-    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
+    let mut linux = Platform::preset("linux-x64-debian").unwrap();
+    assert!(!source.available_on(&linux));
+    linux.linux.as_mut().unwrap().android = true;
+    assert!(source.available_on(&linux), "it runs Android apps");
     assert_eq!(source.origins(), ["Example Repo"]);
 
     let (found, in_full) = source.search_in_full("radio", 10).unwrap();
@@ -804,6 +812,22 @@ fn the_persons_repositories_are_one_source_with_many_names() {
     assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
     source.search("notes", 10).unwrap();
     assert!(server.asked().is_empty(), "a second search asks nothing");
+
+    // On a Linux, what stands in for a phone's home screen is left out here too.
+    let on_linux = crate::source::repos::Repositories::new(set.clone(), speaking("en"), &linux);
+    assert_eq!(on_linux.search("radio", 10).unwrap().len(), 1);
+    let apps = walk(&cache).into_iter().find(|file| file.ends_with("apps.jsonl")).unwrap();
+    let as_it_was = std::fs::read_to_string(&apps).unwrap();
+    let launcher = as_it_was.replace("\"Multimedia\"", "\"Launcher\"");
+    assert_ne!(as_it_was, launcher);
+    for (is, there) in [(&launcher, 0), (&as_it_was, 1)] {
+        std::fs::write(&apps, is).unwrap();
+        let _ = std::fs::remove_file(apps.with_file_name("list.json"));
+        let set = Arc::new(Set::new(&settings, &cache, server.clone(), speaking("en")));
+        let on = |here: &Platform| crate::source::repos::Repositories::new(set.clone(), speaking("en"), here);
+        assert_eq!(on(&linux).search("radio", 10).unwrap().len(), there);
+        assert_eq!(on(&phone).search("radio", 10).unwrap().len(), 1);
+    }
 
     let key_of_notes = key_in(&id, "org.example.notes");
     let summary = source.summary(&key_of_notes).unwrap();
@@ -859,6 +883,56 @@ fn f_droid_installs_from_its_signed_index_and_searches_its_search_service() {
     assert!(server.asked().is_empty());
     // What the index does not have is not offered from anywhere else.
     assert!(matches!(source.releases("org.example.elsewhere"), Err(Error::NotFound(_))));
+}
+
+/// Its website and its repository are two things: a category is still filled where only
+/// the website does not answer.
+#[test]
+fn f_droids_categories_come_from_its_index_while_its_website_is_down() {
+    use crate::source::fdroid::FDroid;
+    use crate::source::Source;
+    let (server, cache) = (Server::at(2), folder("website-down"));
+    let source = FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example").with_index_at(
+        ADDRESS,
+        &key(),
+        &cache,
+        speaking("en"),
+    );
+    let pages = "https://f-droid.example/en/categories/";
+    let lists = |url: &str, id: &str| {
+        let page =
+            format!(r#"<a class="package-header" href="/en/packages/{id}/"><h4 class="package-name">App</h4></a>"#);
+        server.files.lock().unwrap().insert(format!("{pages}{url}/"), page.into_bytes());
+    };
+    let names = |key: &str| -> Option<(String, Vec<String>)> {
+        let browsed = source.browse(key, None, 9)?;
+        Some((browsed.order, browsed.apps.into_iter().map(|app| app.id.key).collect()))
+    };
+    let from = |order: &str, id: &str| Some((order.to_string(), vec![id.to_string()]));
+    lists("cast", "org.example.cast");
+    *server.down.lock().unwrap() = Some(format!("{pages}multimedia"));
+    let website = "As F-Droid's website lists them";
+    assert_eq!(names("video"), from(website, "org.example.cast"), "what answers is all there is before the index is");
+    assert!(server.asked().iter().all(|asked| asked.starts_with(pages)), "which a category does not wait for");
+    source.index().unwrap().refresh(false).unwrap();
+    // One page that fails is enough: the rest of the list would be missing without a word.
+    let index = "Recently updated on F-Droid";
+    assert_eq!(names("video"), from(index, "org.example.radio"));
+    *server.down.lock().unwrap() = Some(pages.to_string());
+    server.asked();
+    assert_eq!(names("video"), from(index, "org.example.radio"));
+    assert_eq!(names("finance"), None);
+    // Games are more lists than are read at once: those left are not asked for.
+    server.asked();
+    assert_eq!(names("games"), None);
+    let asked = server.asked().len();
+    assert!(asked <= crate::source::LISTS_AT_ONCE, "{asked} pages of a website that is down");
+    // The one that changed last comes first, wherever it stands in the index.
+    let kept: Vec<String> = source.kept_under(&["Writing", "multimedia"]).into_iter().map(|app| app.id.key).collect();
+    assert_eq!(kept, ["org.example.radio", "org.example.notes"]);
+    // The website's own list, once it answers again.
+    *server.down.lock().unwrap() = None;
+    assert_eq!(names("video"), from(website, "org.example.cast"));
 }
 
 /// A repository that does not answer is asked once, not by every hit and every page.
@@ -1018,41 +1092,49 @@ fn an_added_repository_is_not_shown_under_a_known_ones_name() {
     assert_eq!(named("Our apps"), "Our apps");
 }
 
-/// What a Linux that runs F-Droid's games through Teacake lists of them: those with a file
-/// for it. On a TV, those made for a controller or for Android TV.
+/// What a Linux that runs Android apps through Teacake lists of them: those with a file for
+/// it that do something there. On a TV, those made for a controller or for Android TV.
 #[test]
-fn a_linux_lists_only_the_games_it_has_a_file_for() {
+fn a_linux_lists_only_the_apps_it_has_a_file_for() {
     use crate::source::fdroid::FDroid;
     let (server, cache) = (Server::at(1), folder("teacake"));
     let from = |here: &Platform| {
         FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example")
             .with_index_at(ADDRESS, &key(), &cache, speaking("en"))
-            .only_games(here)
+            .through_teacake(here)
     };
     let pc = Platform::preset("linux-x64-arch").unwrap();
     let source = from(&pc);
     source.index().unwrap().refresh(true).unwrap();
-    // The two apps as games, one of them for a controller. (Its list of what a search needs
-    // is made again from this.)
+    // The two apps with a file, one of them for a controller. (Its list of what a search
+    // needs is made again from this.)
     let dir = walk(&cache).into_iter().find(|file| file.ends_with("apps.jsonl")).unwrap();
     let apps = std::fs::read_to_string(&dir).unwrap();
-    let games = apps.replace("\"Writing\"", "\"Puzzle Game\"").replace("\"Multimedia\"", "\"Puzzle Game\"");
-    let games = games.replace("android.hardware.camera", "android.hardware.gamepad");
-    assert_ne!(apps, games);
-    std::fs::write(&dir, games).unwrap();
-    std::fs::remove_file(dir.with_file_name("list.json")).unwrap();
+    let write = |apps: &str| {
+        std::fs::write(&dir, apps).unwrap();
+        let _ = std::fs::remove_file(dir.with_file_name("list.json"));
+    };
+    let made_for = |feature: &str| {
+        let changed = apps.replace("android.hardware.camera", feature);
+        assert_ne!(apps, changed);
+        changed
+    };
+    write(&made_for("android.hardware.gamepad"));
     let hits = ["org.example.notes", "org.example.radio", "org.example.old", "org.example.unknown"];
     let listed = |here: &Platform| {
         let hits = hits.map(|key| AppSummary::new(AppId::new(SourceKind::FDroid, key), key)).to_vec();
         from(here).listed(hits).into_iter().map(|app| app.id.key).collect::<Vec<_>>()
     };
-    assert_eq!(listed(&pc), ["org.example.notes", "org.example.radio"], "games, and nothing else");
+    assert_eq!(listed(&pc), ["org.example.notes", "org.example.radio", "org.example.old"]);
     let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..pc.clone() };
     assert_eq!(listed(&tv), ["org.example.notes"]);
     // Without Flatpak too.
-    let mut without = pc;
+    let mut without = pc.clone();
     without.linux.as_mut().unwrap().flatpak = false;
-    assert_eq!(listed(&without).len(), 2, "Flatpak can be had: the page says so");
+    assert_eq!(listed(&without).len(), 3, "Flatpak can be had: the page says so");
+    // What stands in for a phone's home screen does nothing here.
+    write(&apps.replace("\"Multimedia\"", "\"Launcher\""));
+    assert_eq!(listed(&pc), ["org.example.notes", "org.example.old"]);
     let _ = std::fs::remove_dir_all(&cache);
 }
 

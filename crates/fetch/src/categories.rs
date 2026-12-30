@@ -34,9 +34,8 @@ pub struct Category {
 ///
 /// Drawn from what the sources themselves file apps under, counted on 2026-12-28:
 /// Flathub's 3,493 apps, Debian's 2,062, F-Droid's 5,184 and IzzyOnDroid's 1,406,
-/// OpenStore's, and the lists of the Snap Store and Google Play. Each is a kind that
-/// at least two of them have a name for. (Google's Beauty, Events, Home, Lifestyle and
-/// Parenting are Google's alone, or nobody's idea of one thing.)
+/// OpenStore's, and the Snap Store's list. (Beauty, Events, Home, Lifestyle and Parenting
+/// have next to nothing here.)
 pub const ALL: [Category; 28] = [
     Category {
         title: "Video",
@@ -150,7 +149,7 @@ pub const ALL: [Category; 28] = [
         tv: false,
     },
     // Exercise, sleep, medication and the like: freedesktop's HealthFitness, and a
-    // category at Snap, F-Droid, Google Play, Apple and Microsoft. Mostly filled on a
+    // category at Snap, F-Droid, Apple and Microsoft. Mostly filled on a
     // phone; hidden where nothing fills it.
     Category {
         title: "Health and fitness",
