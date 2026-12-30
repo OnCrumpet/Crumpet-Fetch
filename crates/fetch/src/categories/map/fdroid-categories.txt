@@ -1,3 +1,4 @@
+Accessibility
 Action Game
 AI Chat
 Alarm Clock
@@ -15,12 +16,12 @@ Camera
 Card Game
 Cast
 Casual Game
+Clipboard
 Clock
 Cloud Storage & File Sync
 Code & Forge
 Connectivity
 Contact
-Covid
 Development
 Dice
 Diet
@@ -81,24 +82,24 @@ Reading
 Recipe Manager
 Recorder
 Religion
-Role-Playing Game
 Remote Access
 Remote Controller
+Role-Playing Game
 Schedule
 Science & Education
 Security
 Shooter Game
-Strategy Game
 Shopping List
 Social Network
 Speech Recognizer
 Sport Game
 Sports & Health
 Stopwatch
+Strategy Game
 System
 Task
-Text Encryption
 Text Editor
+Text Encryption
 Text to Speech
 Theming
 Time Tracker

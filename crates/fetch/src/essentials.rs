@@ -240,13 +240,18 @@ pub fn is_kind_row(title: &str) -> bool {
 }
 
 /// The row a listed website belongs in, by what the site is for: websites sit among
-/// the apps of their kind, not in rows of their own.
+/// the apps of their kind where there is a row of it, and "" is for the rest.
 fn kind_of_site(site: &crate::source::web::Site) -> &'static str {
     match site.kind.as_str() {
         "watch" | "listen" => "media",
         "play" => "games",
         "social" => "chat",
-        _ => "tools",
+        // A shop, a newspaper or a league is no utility: they have categories of their own,
+        // and stand among the web apps.
+        _ => match crate::categories::key_of_site(site) {
+            "news" | "shopping" | "scores" | "food" | "finance" | "health" | "reading" => "",
+            _ => "tools",
+        },
     }
 }
 

@@ -53,7 +53,7 @@ pub struct Turns {
 impl Turns {
     /// The lists of the kinds in `interests` first, the rest in their own order.
     pub fn new(shelves: &[Shelf], interests: &[String]) -> Turns {
-        // ("utilities/password-manager" is one of the utilities' lists.)
+        // ("privacy/password-manager" is one of the lists of privacy.)
         let kind_of = |shelf: &Shelf| shelf.key.split('/').next().unwrap_or(shelf.key);
         let wanted = |shelf: &Shelf| interests.iter().any(|kind| kind == kind_of(shelf));
         let mut order: Vec<usize> = (0..shelves.len()).filter(|n| wanted(&shelves[*n])).collect();
