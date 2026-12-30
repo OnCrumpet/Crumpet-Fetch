@@ -75,7 +75,9 @@ pub fn missing(
     lacks_steam: bool,
 ) -> Option<First> {
     if option.plan.action == Action::OpenStore && id.source == SourceKind::Steam {
-        return lacks_steam.then(|| for_helper(Helper::Steam, platform, sources));
+        // (Not for its page on Steam's website, which any browser opens.)
+        let through_steam = lacks_steam && option.asset.url.starts_with("steam://");
+        return through_steam.then(|| for_helper(Helper::Steam, platform, sources));
     }
     needs::first(platform, dirs, option)
 }
@@ -390,6 +392,33 @@ mod tests {
         let first = for_helper(Helper::Steam, &ubuntu, &[SourceKind::Apt]);
         let told = look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).unwrap_err();
         assert_eq!(told.action, told::Action::Install(Helper::Flatpak));
+        // Installing a game needs it; its page on the web, where it is bought, does not.
+        let (game, dirs) = (AppId::new(SourceKind::Steam, "440"), Dirs::for_current_user());
+        let needs = |url: &str| {
+            let info = crumpet_fetch::asset::AssetInfo {
+                format: crumpet_fetch::asset::Format::StoreApp,
+                os: crumpet_fetch::asset::TargetOs::Known(crumpet_fetch::platform::Os::Linux),
+                arch: crumpet_fetch::asset::TargetArch::Unknown,
+                libc: None,
+                tv: false,
+                debug: false,
+                android: None,
+            };
+            let asset = crumpet_fetch::model::Asset {
+                name: "440".to_string(),
+                size: 0,
+                url: url.to_string(),
+                digest: None,
+                info: Some(info.clone()),
+                adds_source: None,
+                classic: false,
+            };
+            let plan = crumpet_fetch::plan::plan(&asset, &info, &ubuntu);
+            let verdict = crumpet_fetch::compat::evaluate(&info, &ubuntu);
+            let option = InstallOption { asset, info, verdict, plan };
+            missing(&game, &option, &ubuntu, &dirs, &[SourceKind::Apt], true).is_some()
+        };
+        assert!(needs("steam://install/440") && !needs("https://store.steampowered.com/app/440"));
     }
 
     /// Two pages need Battle.net, which itself waits for Python. Cancelled on one of them,
