@@ -1020,7 +1020,8 @@ fn a_save_the_game_came_with_is_kept_by_an_update() {
     std::fs::write(game.join("save.dat"), b"forty hours").unwrap();
     for (name, bytes) in [("a.zip", zipped(next)), ("a.tar.gz", tarred(next))] {
         let said = shop.set_up(name, Os::Linux, bytes).unwrap().message;
-        assert_eq!(said, "Fetched from itch.io into your Applications folder.");
+        let own = "Your own version of a file is used, and the game's is beside it:";
+        assert!(said.ends_with(&format!("{own} {}.", game.join("save.dat").display())), "{said}");
         assert_eq!(std::fs::read(game.join("save.dat")).unwrap(), b"forty hours", "{name}");
         assert_eq!(std::fs::read(game.join("save.dat (came with the game)")).unwrap(), b"new game");
         assert_eq!(std::fs::read(game.join("a.pak")).unwrap(), b"two", "and the rest is the new version");
@@ -1035,7 +1036,11 @@ fn a_save_the_game_came_with_is_kept_by_an_update() {
 fn a_save_left_by_an_update_that_was_cut_short_is_kept_beside_the_newer_one() {
     let shop = Shop::new("itch-halfway");
     let held: Held = &[("play.sh", 0o755, SCRIPT)];
+    // (What is said before it is removed: its folder goes with all that is in it.)
+    let entry = InstalledApp { id: shop.id.to_string(), ..Default::default() };
+    assert_eq!(super::super::saves_go_too(&shop.dirs, &entry), None);
     let home = shop.linux(held).unwrap().parent().unwrap().to_path_buf();
+    assert!(super::super::saves_go_too(&shop.dirs, &entry).is_some_and(|said| said.contains("Saved games")));
     std::fs::write(home.join("game/save.dat"), b"forty hours").unwrap();
     std::fs::rename(home.join("game"), home.join("game.replaced")).unwrap();
     std::fs::create_dir_all(home.join("game")).unwrap();
@@ -1049,7 +1054,8 @@ fn a_save_left_by_an_update_that_was_cut_short_is_kept_beside_the_newer_one() {
     let other = home.join("game/save.dat (older)");
     assert_eq!(std::fs::read(home.join("game/save.dat")).unwrap(), b"one minute");
     assert_eq!(std::fs::read(&other).unwrap(), b"forty hours");
-    assert!(said.ends_with(&format!("the other one is {}.", other.display())), "{said}");
+    let wanted = format!("was kept: {}. To go on from it, give it the name save.dat.", other.display());
+    assert!(said.ends_with(&wanted), "{said}");
     assert!(!home.join("game.replaced").exists());
 }
 
@@ -1063,12 +1069,15 @@ fn saves_that_cannot_be_moved_are_said_to_be_where_they_are() {
     // The game was moved to a disk that is not there now.
     std::fs::remove_dir_all(home.join("game")).unwrap();
     std::os::unix::fs::symlink(home.join("no such disk"), home.join("game")).unwrap();
-    for stays in ["game.replaced", "game.kept-1"] {
+    for stays in ["game.replaced", "game.kept-1", "game.kept-1"] {
         let said = shop.set_up("a.zip", Os::Linux, zipped(held)).unwrap().message;
         let folder = home.join(stays);
-        assert!(said.ends_with(&format!("the rest is still in {}.", folder.display())), "{said}");
+        let wanted = format!("the rest is still in {}. The next update tries again.", folder.display());
+        assert!(said.ends_with(&wanted), "{said}");
         assert!(std::fs::read_link(folder).is_ok());
     }
+    // Once that disk is back, it is said no more.
+    std::fs::create_dir(home.join("no such disk")).unwrap();
     let said = shop.set_up("a.zip", Os::Linux, zipped(held)).unwrap().message;
     assert_eq!(said, "Fetched from itch.io into your Applications folder.");
 }

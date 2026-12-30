@@ -167,7 +167,7 @@ pub fn carry_out(
     let done = (|| {
         // (Said before the many megabytes, and asked again before anything is replaced.)
         if is_running(home) {
-            return Err(crate::said::close_the_game_first());
+            return Err(super::gog::with_what_is_aside(crate::said::close_the_game_first(), &home.join("game")));
         }
         // What runs it, before the game's many megabytes and not after.
         let runner = match through_proton {
@@ -279,7 +279,7 @@ impl Setting<'_> {
                     Error::Unsupported("What itch.io sent is not a program for this system.".to_string())
                 })?;
                 let mut brought = Brought::default();
-                brought.add_read(&fresh.join(&name))?;
+                brought.add_read(&fresh, Path::new(&name))?;
                 Ok((Some(Start { program: PathBuf::from(&name), words: Vec::new() }), brought))
             }),
         };
@@ -555,7 +555,7 @@ impl Unpacking<'_> {
             }
         }
         drop(out);
-        self.brought.add(&dest, sum.sum())?;
+        self.brought.add(self.fresh, inside, sum.sum())?;
         // Many of these archives are packed on Windows, which has no mark for a program: one
         // is told by how it begins, since a game may start others of its own.
         if marked || start == *b"\x7fELF" || start.starts_with(b"#!") {

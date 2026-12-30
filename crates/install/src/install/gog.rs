@@ -30,10 +30,12 @@
 //! then plays was not looked at.]
 
 use super::carried::{carry_over, is_there, step, Brought, Carried, Version};
+use super::carried::{is_empty, is_written_down, name_before, sync_all_in, sync_names_beside, write_down};
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::model::{AppId, Asset, SourceKind};
+use crumpet_fetch::turn::{lock_of, Turn};
 use crumpet_fetch_accounts::gog_account;
 // How a game's installer is named, which finding needs too, lives with GOG's titles.
 pub use crumpet_fetch::gog_titles::{game_of, name_of, name_of_add_on, parts_of};
@@ -127,6 +129,14 @@ pub fn carry_out(
             return Err(crate::said::needs_game(Some((game, os))));
         }
     }
+    // Nobody else does something to the game meanwhile, and it is not running: said before
+    // many gigabytes, not after. (It is asked again before anything is replaced.)
+    let of_linux = os == "linux" && cfg!(target_os = "linux") && !only_saved;
+    let own_folder = linux_game(game.unwrap_or(id));
+    let _alone = of_linux.then(|| Alone::at(&own_folder)).transpose()?;
+    if of_linux && game.is_none() && in_use(&own_folder) {
+        return Err(with_what_is_aside(crate::said::close_the_game_first(), &own_folder));
+    }
     let all = gog_account::installers(id, &http.get(&gog_account::product_url(id))?)?;
     let of_os = || all.iter().filter(|installer| installer.os == os);
     let installer = of_os()
@@ -163,7 +173,7 @@ pub fn carry_out(
     // game stays what is started and what is removed: nothing new is in the menu.
     if let (Some(game), true) = (game, cfg!(target_os = "linux") && matches!(os, "linux" | "windows")) {
         match os {
-            "linux" => unpack_over(first, &linux_game(game), progress)?,
+            "linux" => lay(first, &own_folder, progress)?,
             // Its work is there to be seen once it has written what it says of
             // itself beside the game's own such file, as each of them does.
             _ => {
@@ -183,8 +193,8 @@ pub fn carry_out(
         });
     }
     if os == "linux" && cfg!(target_os = "linux") {
-        let into = dirs.applications.join("GOG").join(id.to_string());
-        let unpacked = unpack(first, &into, progress)?;
+        let into = own_folder.as_path();
+        let unpacked = unpack_alone(first, into, progress)?;
         return Ok(Outcome {
             message: unpacked.kept.said(&match checked {
                 true => "Fetched from GOG, checked, and unpacked into your Applications folder.".to_string(),
@@ -485,7 +495,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
             let _ = mode;
             drop(out);
             // (Read to its end, it was checked against this.)
-            brought.add(&dest, entry.crc32())?;
+            brought.add(fresh, inside, entry.crc32())?;
         }
         Ok(())
     })();
@@ -516,6 +526,12 @@ pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, 
     if !game.join("start.sh").is_file() {
         return Err(crate::said::needs_game(None));
     }
+    let _alone = Alone::at(game)?;
+    lay(installer, game, progress)
+}
+
+/// The same, for whoever has the turn at the game.
+fn lay(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
     let fresh = game.with_extension("adding");
     let brought = take_out(installer, &fresh, progress)?;
     for the_games_own in ["start.sh", "gameinfo"] {
@@ -523,7 +539,8 @@ pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, 
     }
     // (Written before they are laid there: cut short between the two, none is taken for the
     // person's.)
-    let laid = brought.join_list_of(game).map_err(Error::from).and_then(|()| lay_over(&fresh, game, game, 0));
+    let listed = sync_all_in(&fresh).and_then(|()| brought.join_list_of(&fresh, game));
+    let laid = listed.map_err(Error::from).and_then(|()| lay_over(&fresh, game, game, 0));
     let _ = std::fs::remove_dir_all(&fresh);
     laid
 }
@@ -578,8 +595,66 @@ pub struct Unpacked {
 }
 
 /// Take the game out of a Linux installer into `into`, and say what starts it. What
-/// was there from an earlier install is replaced, once the new one is whole.
+/// was there from an earlier install is replaced, once the new one is whole. By one of
+/// Crumpet's apps at a time.
 pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Unpacked> {
+    let _alone = Alone::at(into)?;
+    unpack_alone(installer, into, progress)
+}
+
+/// The turn at the game in this folder, for as long as something is done to it.
+struct Alone<'a> {
+    game: &'a Path,
+    _turn: Turn,
+}
+
+impl Alone<'_> {
+    fn at(game: &Path) -> Result<Alone<'_>> {
+        if let Some(games) = game.parent() {
+            std::fs::create_dir_all(games)?;
+        }
+        Ok(Alone { game, _turn: Turn::now(game).ok_or_else(crate::said::already_downloading)? })
+    }
+}
+
+impl Drop for Alone<'_> {
+    /// The mark of the turn goes where there is no game for it to be beside. (Before the turn is
+    /// over, or it could be the next one's.)
+    fn drop(&mut self) {
+        if !is_there(self.game) {
+            let _ = std::fs::remove_file(lock_of(self.game));
+        }
+    }
+}
+
+/// Remove a game that was unpacked here: its folder, with what is saved in it, and what updates
+/// left beside that. Whether it went: it does not while it is installed or updated, or it would
+/// be put back without what was saved in it.
+pub(super) fn remove(game: &Path) -> bool {
+    let Ok(_alone) = Alone::at(game) else { return false };
+    let gone = std::fs::remove_dir_all(game).is_ok();
+    if !gone && is_there(game) {
+        return false;
+    }
+    let begun = ["finished", "unpacking", "adding"].map(|kind| game.with_extension(kind)); // (not shown)
+    let aside = set_aside(game);
+    for rest in aside.iter().chain(begun.iter().filter(|rest| is_there(rest))) {
+        if let Err(e) = std::fs::remove_dir_all(rest) {
+            super::journal::note(format!("{} is still there: {e}", rest.display()));
+            // (not shown)
+        }
+    }
+    gone || !aside.is_empty()
+}
+
+/// What goes with the game in this folder when it is removed: for the question before that.
+pub(super) fn goes_too(game: &Path) -> Option<String> {
+    let aside = set_aside(game);
+    (!aside.is_empty()).then(|| format!("So is what is left in {}.", listed(&aside)))
+}
+
+/// The same, for whoever has the turn at the game.
+fn unpack_alone(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Unpacked> {
     // Unpacked beside where it will live, and moved there whole: stopped half way,
     // the game that was there before is still there.
     let fresh = into.with_extension("unpacking");
@@ -605,46 +680,164 @@ pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Optio
             return Err(e.into());
         }
     }
+    look_at_installers(installer, into);
     let kept = put_in_place(&fresh, into, brought, &|_| Some(PathBuf::from("start.sh")))?;
     Ok(Unpacked { start: into.join("start.sh"), kept })
 }
 
+/// A version that Crumpet Fetch 0.14 or before unpacked has no list of what it brought (see
+/// `carried`). Its installer says it, which is kept: beside the one of the new version, and
+/// those of what was added to the game in the folders beside that.
+fn look_at_installers(installer: &Path, into: &Path) {
+    let games: Vec<PathBuf> = [into.to_path_buf()].into_iter().chain(set_aside(into)).collect();
+    if games.iter().all(|game| is_written_down(game)) {
+        return;
+    }
+    // (Only where they are kept as `carry_out` keeps them: no other folder is looked through.)
+    let Some(folder) = installer.parent().filter(|folder| folder.file_name() == into.file_name()) else { return };
+    let inside = |folder: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(folder).into_iter().flatten().flatten().take(10_000).map(|entry| entry.path()).collect()
+    };
+    let folders = folder.parent().map(inside).unwrap_or_default();
+    let said: Vec<Brought> = folders.iter().flat_map(|folder| inside(folder)).filter_map(|one| said_by(&one)).collect();
+    for game in games.iter().filter(|game| !is_written_down(game)) {
+        // (Where it cannot be written, both of any two files are kept.)
+        super::journal::note(match write_down(game, &said) {
+            Ok(true) => "What the version before brought is known from its installer.", // (not shown)
+            _ => "Nothing says what the version before brought.",                       // (not shown)
+        });
+    }
+}
+
+/// What a Linux installer says it brings, without anything being taken out of it.
+fn said_by(installer: &Path) -> Option<Brought> {
+    use std::io::Read;
+    installer.extension().filter(|kind| *kind == "sh")?;
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(installer).ok()?).ok()?;
+    if zip.len() > MOST_FILES {
+        return None;
+    }
+    let mut brought = Brought::default();
+    for index in 0..zip.len() {
+        let Ok(mut entry) = zip.by_index(index) else { continue };
+        let Some(name) = entry.enclosed_name() else { continue };
+        let Ok(inside) = name.strip_prefix("data/noarch") else { continue };
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            let mut to = String::new();
+            if entry.by_ref().take(4096).read_to_string(&mut to).is_ok() {
+                brought.add_link(inside, &to);
+            }
+        } else if !entry.is_dir() {
+            brought.add_said(inside, entry.size(), entry.crc32());
+        }
+    }
+    Some(brought)
+}
+
+/// The folders beside a game's own that hold what an update could not move out of them: see
+/// `put_in_place`.
+fn set_aside(into: &Path) -> Vec<PathBuf> {
+    let Some(own) = into.file_stem() else { return Vec::new() };
+    let named = format!("{}.kept-", own.to_string_lossy()); // (not shown)
+    let beside = into.parent().map(std::fs::read_dir).into_iter().flatten().flatten().flatten();
+    let is_one = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        name.strip_prefix(&named).is_some_and(|number| number.parse::<u32>().is_ok())
+    };
+    let mut aside: Vec<PathBuf> = beside.map(|entry| entry.path()).filter(is_one).collect();
+    aside.sort();
+    let before = into.with_extension("replaced");
+    aside.extend(is_there(&before).then_some(before));
+    aside
+}
+
 /// What putting a newer version in place found of the person's that is not where the game
-/// reads it.
+/// reads it, or that it reads in place of something of its own.
 #[derive(Debug, Default)]
 pub struct Kept {
-    /// Folders with something in them that could not be moved into the new version.
+    /// Folders with something in them that could not be moved into the new version. The next
+    /// update tries again.
     pub left: Vec<PathBuf>,
-    /// The other one of two that had the same name, by where it is.
+    /// The other one of two that had the same name, by where it is. The one that was written
+    /// last is the first.
     pub beside: Vec<PathBuf>,
+    /// The same for a program or another part of the game that has to be the new version's.
+    pub parts: Vec<PathBuf>,
+    /// The person's own, by where the game reads it, though it brought one by that name. The
+    /// game's is beside it.
+    pub used: Vec<PathBuf>,
 }
 
 impl Kept {
-    /// `message`, and in a line more where to find it, if there is something.
+    /// `message`, and in a line for each kind what is where, if there is something.
     pub(super) fn said(&self, message: &str) -> String {
         let mut said = message.to_string();
         if !self.left.is_empty() {
-            let folders: Vec<String> = self.left.iter().map(|folder| folder.display().to_string()).collect();
-            said =
-                format!("{said} Not everything you saved could be moved: the rest is still in {}.", folders.join(", "));
+            said = format!(
+                "{said} Not everything you saved could be moved: the rest is still in {}. The next update tries again.",
+                listed(&self.left)
+            );
         }
-        match self.beside.as_slice() {
+        said = match self.beside.as_slice() {
             [] => said,
             [one] => {
-                format!("{said} Two versions of something you saved were kept: the other one is {}.", one.display())
+                let name = name_before(one);
+                format!("{said} An earlier version of {name} was kept: {}. To go on from it, give it the name {name}.", one.display())
             }
             [one, ..] => format!(
-                "{said} Two versions of {} things you saved were kept: the other ones are beside them, like {}.",
+                "{said} Earlier versions of {} files were kept beside the new ones, like {}. To go on from one, give it the name it had: {}.",
                 self.beside.len(),
+                one.display(),
+                name_before(one)
+            ),
+        };
+        said = match self.parts.as_slice() {
+            [] => said,
+            [one] => format!(
+                "{said} The game uses its own {}. The one that was there is {}.",
+                name_before(one),
+                one.display()
+            ),
+            [one, ..] => format!(
+                "{said} The game uses its own version of {} files. Those that were there are beside them, like {}.",
+                self.parts.len(),
+                one.display()
+            ),
+        };
+        match self.used.as_slice() {
+            [] => said,
+            [one] => {
+                format!("{said} Your own version of a file is used, and the game's is beside it: {}.", one.display())
+            }
+            [one, ..] => format!(
+                "{said} Your own versions of {} files are used, and the game's are beside them, like {}.",
+                self.used.len(),
                 one.display()
             ),
         }
     }
 }
 
+fn listed(folders: &[PathBuf]) -> String {
+    folders.iter().map(|folder| folder.display().to_string()).collect::<Vec<_>>().join(", ")
+}
+
+/// The error, and where that is which an update before could not move, if there is something.
+pub(super) fn with_what_is_aside(error: Error, into: &Path) -> Error {
+    let aside = set_aside(into);
+    if aside.is_empty() {
+        return error;
+    }
+    let mut told = error.told("");
+    told.summary = format!("{} What you saved and could not be moved is still in {}.", told.plainly(), listed(&aside));
+    told.plain = String::new();
+    told.into()
+}
+
 /// Put a game that was unpacked whole into `fresh` where it lives, `into`, in place of the
 /// one an earlier install left there. Where that fails, `fresh` is gone and what was there is
-/// there still.
+/// there still. For whoever has the turn at the game: two at once would each take the other's
+/// for what is left from before.
 ///
 /// What the person has in the old folder (saved games, settings a game keeps beside itself)
 /// goes with them into the new one: see `carried`. `brought` is what came in `fresh`, and
@@ -654,91 +847,135 @@ impl Kept {
 /// The new one is put in place first and the old one's own things moved in after, so that at
 /// no moment are they anywhere but in one of the two folders. The old one is `<into>.replaced`
 /// until all of them are out of it, and `<into>.finished` once it may be deleted, so that one
-/// deleted half way is never read again.
+/// deleted half way is never read again. One that something cannot be moved out of becomes
+/// `<into>.kept-1`, and each later update tries again.
 pub(super) fn put_in_place(
     fresh: &Path,
     into: &Path,
     brought: Brought,
     starts: &dyn Fn(&Path) -> Option<PathBuf>,
 ) -> Result<Kept> {
+    let mut kept = Kept::default();
+    let placed = place(fresh, into, brought, starts, &mut kept);
+    // (What was found at one step may have been moved on, or be found again, at the next.)
+    for paths in [&mut kept.beside, &mut kept.parts, &mut kept.used] {
+        paths.sort_by_key(|path| {
+            let written = std::fs::symlink_metadata(path).and_then(|there| there.modified()).ok();
+            std::cmp::Reverse((!is_empty(path), written, path.clone()))
+        });
+        paths.dedup();
+        paths.retain(|path| is_there(path));
+    }
+    for path in kept.left.iter().chain(&kept.beside).chain(&kept.parts) {
+        super::journal::note(format!("Kept from the version before: {}", path.display()));
+        // (not shown)
+    }
+    for path in &kept.used {
+        super::journal::note(format!("Used in place of the game's own: {}", path.display()));
+        // (not shown)
+    }
+    if let Err(e) = placed {
+        let _ = std::fs::remove_dir_all(fresh);
+        return Err(with_what_is_aside(e, into));
+    }
+    Ok(kept)
+}
+
+fn place(
+    fresh: &Path,
+    into: &Path,
+    brought: Brought,
+    starts: &dyn Fn(&Path) -> Option<PathBuf>,
+    kept: &mut Kept,
+) -> Result<()> {
     let coming = starts(fresh);
     let (old, finished) = (into.with_extension("replaced"), into.with_extension("finished"));
-    let mut kept = Kept::default();
     let delete = |old: &Path| {
+        // (What was moved out of it can be on another disk.)
+        if cfg!(target_os = "linux") && sync_all_in(into).is_err() {
+            return;
+        }
         // (A link to a folder on another disk is deleted, and not what it leads to.)
         let gone = std::fs::rename(old, &finished).is_ok();
         step();
         let _ = std::fs::remove_dir_all(if gone { &finished } else { old });
     };
-    let mut keep = |carried: Carried| {
-        kept.beside.extend(carried.beside);
-        !carried.left
+    // Everything of the person's out of `from`, which is deleted then. Says whether it was.
+    // (With what starts the one and the other.)
+    let mut empty_out = |from: &Path, was: Option<PathBuf>, is: Option<PathBuf>, is_the_last: bool| {
+        let Carried { left, beside, parts, used } = carry_over(Version::of(from, was), Version::of(into, is));
+        kept.beside.extend(beside);
+        kept.parts.extend(parts);
+        // (What the version that goes reads is not what the next one does.)
+        kept.used.extend(used.into_iter().filter(|_| is_the_last));
+        if !left {
+            delete(from);
+        }
+        !left
     };
-    let placed = (|| -> Result<()> {
-        if in_use(into) {
-            return Err(crate::said::close_the_game_first());
+    if in_use(into) {
+        return Err(crate::said::close_the_game_first());
+    }
+    if let Some(parent) = into.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let _ = std::fs::remove_dir_all(&finished);
+    // On the disk before what it takes the place of goes: a power cut after that would leave
+    // a game of empty files.
+    sync_all_in(fresh)?;
+    // Left from a time this was cut short. With no game in its place, it is the
+    // game: put back first. Beside one, what is in it is still the person's.
+    if is_there(&old) && !is_there(into) {
+        std::fs::rename(&old, into)?;
+        step();
+    }
+    let was_there = is_there(into);
+    let aside = set_aside(into);
+    let mut left = Vec::new();
+    for from in aside.iter().filter(|_| was_there) {
+        if empty_out(from, starts(from), starts(into), false) {
+            continue;
         }
-        if let Some(parent) = into.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let _ = std::fs::remove_dir_all(&finished);
-        // Left from a time this was cut short. With no game in its place, it is the
-        // game: put back first. Beside one, what is in it is still the person's.
-        if is_there(&old) && !is_there(into) {
-            std::fs::rename(&old, into)?;
+        // What cannot be moved stays, under a name that is not in the way: it is no reason
+        // never to update the game.
+        let mut stays = from.clone();
+        if *from == old {
+            let mut names = (1..1000).map(|number: u32| into.with_extension(format!("kept-{number}"))); // (not shown)
+            stays = names.find(|name| !is_there(name)).unwrap_or(stays);
+            std::fs::rename(&old, &stays)?;
             step();
         }
-        if is_there(&old) {
-            let (was, is) = (starts(&old), starts(into));
-            if keep(carry_over(Version::of(&old, was), Version::of(into, is))) {
-                delete(&old);
-            }
-            // What cannot be moved at a second try either stays, under a name nothing uses
-            // again: it is no reason never to update the game.
-            if is_there(&old) {
-                let names = (1..1000).map(|number: u32| into.with_extension(format!("kept-{number}"))); // (not shown)
-                let aside = names.into_iter().find(|aside| !is_there(aside)).unwrap_or_else(|| old.clone());
-                std::fs::rename(&old, &aside)?;
-                step();
-                kept.left.push(aside);
-            }
-        }
-        // In the new one's folder before that is in its place: from then on the person may play.
-        brought.write_with(into, fresh)?;
-        step();
-        let was_there = is_there(into);
-        let was = starts(into).filter(|_| was_there);
-        if was_there {
-            std::fs::rename(into, &old)?;
-            step();
-        }
-        if let Err(e) = std::fs::rename(fresh, into) {
-            // The game that was there is put back as it was.
-            if was_there {
-                let _ = std::fs::rename(&old, into);
-            }
-            return Err(e.into());
-        }
-        step();
-        // Deleted only once everything of the person's is out of it: what could not
-        // be moved stays where it is, for the next install to try again.
-        if was_there {
-            match keep(carry_over(Version::of(&old, was), Version::of(into, coming))) {
-                true => delete(&old),
-                false => kept.left.push(old.clone()),
-            }
-        }
-        Ok(())
-    })();
-    for path in kept.left.iter().chain(&kept.beside) {
-        super::journal::note(format!("Kept from the version before: {}", path.display()));
-        // (not shown)
+        left.push(stays);
     }
-    if let Err(e) = placed {
-        let _ = std::fs::remove_dir_all(fresh);
-        return Err(e);
+    // In the new one's folder before that is in its place: from then on the person may play.
+    brought.write_with(into, fresh)?;
+    step();
+    let was = starts(into).filter(|_| was_there);
+    if was_there {
+        std::fs::rename(into, &old)?;
+        step();
     }
-    Ok(kept)
+    if let Err(e) = std::fs::rename(fresh, into) {
+        // The game that was there is put back as it was.
+        if was_there {
+            let _ = std::fs::rename(&old, into);
+        }
+        return Err(e.into());
+    }
+    let _ = sync_names_beside(into);
+    step();
+    // Deleted only once everything of the person's is out of it: what could not
+    // be moved stays where it is, for the next install to try again.
+    if was_there && !empty_out(&old, was, coming.clone(), true) {
+        left.push(old.clone());
+    }
+    for from in aside.iter().filter(|_| !was_there) {
+        if !empty_out(from, starts(from), coming.clone(), true) {
+            left.push(from.clone());
+        }
+    }
+    kept.left = left;
+    Ok(())
 }
 
 /// Is a program running that is in this folder, that was started from it, or that was told to run

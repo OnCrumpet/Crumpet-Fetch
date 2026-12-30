@@ -153,6 +153,29 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
     itchs.fold(gone, |gone, folder| (std::fs::remove_dir_all(&folder).is_ok() && only_unpacked(&folder)) || gone)
 }
 
+/// What to say, in the question before an app is removed, of what the person loses with it: a
+/// game's folder goes with all that is in it, and many a game saves there. `None` for what is
+/// no game of a store's, or was not put here by Crumpet.
+pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
+    let said = "Saved games and settings in the game's own folder are removed with it.";
+    // (Also one that was only unpacked: see `remove_app`.)
+    if let Some(folders) = super::itch::folders_of(dirs, &entry.id) {
+        return folders.iter().any(|folder| folder.is_dir()).then(|| said.to_string());
+    }
+    let program = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new)?;
+    let for_linux = super::gog::folder_of(dirs, program);
+    let own = match AppId::parse(&entry.id)?.source {
+        SourceKind::Gog => for_linux.clone(),
+        SourceKind::Epic => super::epic::folder_of(dirs, program),
+        SourceKind::Amazon => super::amazon::folder_of(dirs, program),
+        _ => return None,
+    };
+    // (One for Windows has a folder with a whole Windows of its own.)
+    own.or_else(|| crate::winrun::folder_of(dirs, program))?;
+    let more = for_linux.and_then(|folder| super::gog::goes_too(&folder));
+    Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
+}
+
 /// Is this what another app in the library than `id` is started by? Earlier versions
 /// could put two apps in one place.
 pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
@@ -236,7 +259,7 @@ fn take_away(dirs: &Dirs, program: &Path) -> bool {
     }
     // A game unpacked from one of GOG's installers: its folder is the game.
     if let Some(folder) = super::gog::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
+        return super::gog::remove(&folder);
     }
     // A game Legendary put into a folder of its own.
     if let Some(folder) = super::epic::folder_of(dirs, program) {
