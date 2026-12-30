@@ -26,6 +26,25 @@ WEBSITE="https://lamps.example/"
 SUMMARY="Switches your lamps."
 "#;
 
+/// An entry that searches once for each kind of processor, as deb-get's for duf does.
+const TORCHES: &str = r#"ARCHS_SUPPORTED="amd64 arm64 armhf"
+get_github_releases "ann/lamps" "latest"
+if [ "${ACTION}" != "prettylist" ]; then
+    case "${HOST_ARCH}" in
+        armhf) URL=$(grep -m 1 "browser_download_url.*torches.*armv7\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)
+               ;;
+        *)     URL=$(grep -m 1 "browser_download_url.*torches.*${HOST_ARCH}\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)
+    esac
+fi
+PRETTY_NAME="Torches"
+"#;
+
+/// An entry whose project makes one package for each release of the system.
+const FLAGS: &str = r#"get_github_releases "ann/lamps" "latest"
+URL="$(grep -m 1 "browser_download_url.*${UPSTREAM_CODENAME}\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)"
+PRETTY_NAME="Flags"
+"#;
+
 const BOATS: &str = r#"DEFVER=1
 ARCHS_SUPPORTED="amd64"
 CODENAMES_SUPPORTED="trixie noble"
@@ -41,7 +60,7 @@ fn an_entry_is_read_and_not_run() {
     let lamps = entry("lamps", LAMPS).unwrap();
     assert_eq!((lamps.name.as_str(), lamps.about.as_str()), ("Lamps", "Switches your lamps."));
     assert_eq!(lamps.arches, ["amd64", "arm64"]);
-    let pattern = r"/lamps_.*_${HOST_ARCH}\.deb".to_string();
+    let pattern = r"(?:/lamps_.*_${HOST_ARCH}\.deb)".to_string();
     assert_eq!(lamps.place, Place::Project { project: "https://github.com/ann/lamps".into(), pattern });
 
     let boats = entry("boats", BOATS).unwrap();
@@ -136,7 +155,8 @@ fn source_on(
     let dir = std::env::temp_dir().join(format!("crumpet-debget-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let all = [entry("lamps", LAMPS).unwrap(), entry("boats", BOATS).unwrap()];
+    let all = [("lamps", LAMPS), ("torches", TORCHES), ("flags", FLAGS), ("boats", BOATS)];
+    let all = all.map(|(package, text)| entry(package, text).unwrap());
     std::fs::write(dir.join("deb-get.json"), serde_json::to_vec(&all).unwrap()).unwrap();
     let hosts = Hosts::among(&[Arc::new(Web(files)) as Arc<dyn Source>]);
     let platform = Platform::preset(device).unwrap();
@@ -151,6 +171,23 @@ fn the_package_of_a_project_is_the_one_the_entry_looks_for() {
     let release = source(files, MINT, "project").releases("lamps").unwrap().remove(0);
     let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
     assert_eq!(names, ["lamps_2_amd64.deb"], "not the server's, though it is a package too");
+}
+
+#[test]
+fn an_entry_that_searches_once_for_each_processor_finds_this_ones() {
+    let files = &["torches_2_armv7.deb", "torches_2_amd64.deb", "lamps_2_amd64.deb"];
+    let release = source(files, MINT, "torches").releases("torches").unwrap().remove(0);
+    let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
+    // (Which of the two is for this processor is told from the name, as on every page.)
+    assert_eq!(names, ["torches_2_armv7.deb", "torches_2_amd64.deb"]);
+}
+
+#[test]
+fn of_packages_for_each_release_of_the_system_this_ones_is_had() {
+    let files = &["flags-trixie.deb", "flags-noble.deb"];
+    let release = source(files, MINT, "flags").releases("flags").unwrap().remove(0);
+    let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
+    assert_eq!(names, ["flags-noble.deb"]);
 }
 
 #[test]

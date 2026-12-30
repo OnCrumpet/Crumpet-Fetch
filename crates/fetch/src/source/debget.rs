@@ -62,37 +62,37 @@ fn set<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// Is every variable in a text one that is known (see [`System::filled`])?
+/// What is known of a system without running an entry (see [`System::filled`]).
+const KNOWN: [&str; 3] = ["${UPSTREAM_CODENAME}", "${UPSTREAM_ID}", "${HOST_ARCH}"]; // (not shown)
+
+/// Is every variable in a text one that is known?
 fn known(text: &str) -> bool {
-    let mut rest = text;
-    while let Some((_, after)) = rest.split_once('$') {
-        let named = ["{UPSTREAM_CODENAME}", "{UPSTREAM_ID}", "{HOST_ARCH}"]; // (not shown)
-        let Some(name) = named.iter().find(|name| after.starts_with(**name)) else { return false };
-        rest = &after[name.len()..];
-    }
-    // (A part worked out by a command, "`" or "$(", is caught above or here.)
-    !text.contains('`')
+    let rest = KNOWN.iter().fold(text.to_string(), |rest, name| rest.replace(name, ""));
+    // (A part worked out by a command, "`" or "$(", is caught here too.)
+    !rest.contains(['$', '`'])
 }
 
 /// What an entry looks for among a project's files: what follows the name of the field
-/// in its first search of GitHub's answer (`grep "browser_download_url.*_amd64\.deb\""`).
+/// in its searches of GitHub's answer (`grep "browser_download_url.*_amd64\.deb\""`).
+/// An entry may search once for each kind of processor. Any of them will do here: which
+/// of the files found is for this one is told from their names, as on a project's page.
 fn pattern(text: &str) -> String {
-    let searched = text.lines().find_map(|line| line.split_once("browser_download_url.")); // (not shown)
-    let Some((_, after)) = searched else { return String::new() };
-    let end = after.find("\\\"").or_else(|| after.find('"')).unwrap_or(after.len());
-    let found = after[..end].trim_start_matches('*').to_string();
     // A variable of the entry's own is anything at all.
     let own = regex::Regex::new(r"\$\{[A-Za-z_]+[^}]*\}").expect("the pattern is a fixed one"); // (not shown)
-    let found = own.replace_all(&found, |held: &regex::Captures| match &held[0] {
-        "${HOST_ARCH}" => "${HOST_ARCH}".to_string(),
-        _ => ".*".to_string(),
-    });
-    let plain = found.replace("${HOST_ARCH}", "amd64");
-    match regex::Regex::new(&plain).is_ok() && found.contains("deb") && !found.replace("${HOST_ARCH}", "").contains('$')
-    {
-        true => found.into_owned(),
-        false => String::new(),
+    let mut searched = Vec::new();
+    for (_, after) in text.lines().filter_map(|line| line.split_once("browser_download_url.")) {
+        let end = after.find("\\\"").or_else(|| after.find('"')).unwrap_or(after.len());
+        let found = after[..end].trim_start_matches('*');
+        let found = own.replace_all(found, |held: &regex::Captures| match KNOWN.contains(&&held[0]) {
+            true => held[0].to_string(),
+            false => ".*".to_string(),
+        });
+        let plain = KNOWN.iter().fold(found.to_string(), |plain, name| plain.replace(name, "a")); // (not shown)
+        if regex::Regex::new(&plain).is_ok() && found.contains("deb") && known(&found) {
+            searched.push(format!("(?:{found})")); // (not shown)
+        }
     }
+    searched.join("|")
 }
 
 /// Read one entry, where what it says is said in a way that can be read.
@@ -414,7 +414,7 @@ impl Source for DebGet {
                 let project = super::hosts::project_at(project)
                     .ok_or_else(|| Error::NotFound(format!("\"{project}\" is not a project")))?; // (not shown)
                 let releases = self.hosts.releases(&project)?;
-                let looked = regex::Regex::new(&format!("{}$", pattern.replace("${HOST_ARCH}", arch))).ok(); // (not shown)
+                let looked = regex::Regex::new(&format!("(?:{})$", self.system.filled(pattern, arch))).ok(); // (not shown)
                                                                                                              // (It is looked for in the file's address, so a pattern may begin at the "/"
                                                                                                              // before its name.)
                 let named = |name: &str| {
