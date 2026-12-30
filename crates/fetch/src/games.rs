@@ -138,10 +138,15 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
     let mut each: Vec<Copy> = Vec::new();
     let mut at: HashMap<String, usize> = HashMap::new();
     for copy in copies {
-        match at.get(&copy.id.to_string().to_lowercase()) {
+        // (One's own is known by its path, where two may differ in their capitals alone.)
+        let id = match copy.id.source {
+            SourceKind::Retro => copy.id.to_string(),
+            _ => copy.id.to_string().to_lowercase(),
+        };
+        match at.get(&id) {
             Some(&known) => each[known].also(copy),
             None => {
-                at.insert(copy.id.to_string().to_lowercase(), each.len());
+                at.insert(id, each.len());
                 each.push(copy);
             }
         }
@@ -342,8 +347,10 @@ mod tests {
             at(SourceKind::Steam, "1", "Tidewater"),
             at(SourceKind::Retro, "/games/snes/Tidewater.sfc", "Tidewater"),
             at(SourceKind::Retro, "/games/gb/Tidewater.gb", "Tidewater"),
+            // (Two files on Linux, each of which can be started.)
+            at(SourceKind::Retro, "/games/gb/tidewater.gb", "tidewater"),
         ]);
-        assert_eq!(games.len(), 3);
+        assert_eq!(games.len(), 4);
     }
 
     #[test]

@@ -129,11 +129,15 @@ fn word(file: &Path) -> String {
 }
 
 /// Is a program called as its folder is? (A file's name had eight letters then: "lanternk" for
-/// Lantern Keeper.)
+/// Lantern Keeper, or its first letters alone: "lk".)
 fn is_called_as(program: &Path, folder: &Path) -> bool {
     let word = word(program);
-    let called = plain(&read_name(&folder.file_name().unwrap_or_default().to_string_lossy()).0);
-    word == called || (word.chars().count() == 8 && called.starts_with(&word))
+    let name = read_name(&folder.file_name().unwrap_or_default().to_string_lossy()).0;
+    let called = plain(&name);
+    let words = name.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+    let letters: String = words.filter_map(|word| word.chars().next()).collect();
+    let short = word.chars().count() > 1 && word == plain(&letters);
+    word == called || short || (word.chars().count() == 8 && called.starts_with(&word))
 }
 
 /// The one of them that does: named as the folder is, or the only one that sets nothing
