@@ -12,9 +12,11 @@ use std::sync::Mutex;
 
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!("../../tests/fixtures/meta/", $name))
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/meta/", $name))
     };
 }
+
+mod safety;
 
 /// Answers by a piece of the address they are for; anything else is not found.
 #[derive(Default)]
@@ -23,6 +25,8 @@ struct Web {
     asked: Mutex<Vec<String>>,
     /// Addresses that fail as if offline.
     down: Vec<String>,
+    /// A file given in parts, at any address.
+    file: Vec<u8>,
 }
 
 impl Web {
@@ -48,6 +52,14 @@ impl Web {
 }
 
 impl Http for Web {
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        if self.down.iter().any(|at| url.contains(at.as_str())) {
+            return Err(Error::Status { code: 503, url: url.to_string() });
+        }
+        let part = self.file.get(from as usize..(from + length) as usize);
+        part.map(<[u8]>::to_vec).ok_or_else(|| Error::Unsupported("only whole".into()))
+    }
     fn get(&self, url: &str) -> Result<String> {
         self.answer(url)
     }
@@ -468,7 +480,7 @@ fn names_are_compared_as_people_write_them() {
 #[test]
 fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() {
     let dir = temp("gather");
-    let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
+    let mut pages: Vec<(&str, &str)> = [&HADES_PAGES[..], &safety::LISTS].concat();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
     let found = r#"{"found":true,"game":{"id":"018d937f-33f0-7200-80fc-87f769196c84","slug":"hades","title":"Hades"}}"#;
     pages.push(("api.isthereanydeal.com/games/lookup/v1?key=the-key&appid=1145360", found));

@@ -22,6 +22,7 @@
 //! * [`needs`]    – what a game asks of a computer, held against [`computer`], this one
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`listen`]   – radio stations and podcasts
+//! * [`trackers`] – trackers in Android apps, by Exodus Privacy's list
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
@@ -68,6 +69,7 @@ pub mod indexers;
 pub mod launchers;
 pub mod library;
 pub mod listen;
+pub mod looked;
 pub mod made;
 pub mod makers;
 pub mod marks;
@@ -116,6 +118,7 @@ pub mod told;
 pub mod torrent;
 pub mod torrent_match;
 pub mod torrent_search;
+pub mod trackers;
 pub mod turn;
 pub mod version;
 pub mod windows_arm;

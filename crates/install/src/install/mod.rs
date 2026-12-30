@@ -37,6 +37,7 @@ pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;
+mod signature;
 pub mod stage;
 mod start_menu;
 mod steam_devices;
@@ -243,6 +244,49 @@ pub fn execute_on(
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Outcome> {
     execute_for(None, host, plan, asset, http, dirs, open, accepted, progress)
+}
+
+/// Look at the file that came before anything is done with it: who signed a Windows
+/// program, and which trackers are in an Android app. Kept for the app's page (see
+/// `crumpet_fetch::looked`). `checked` is that it is the very file its source says.
+///
+/// The one thing that stops an install here is a Windows program that was changed after
+/// its maker signed it, unless its source's own checksum says it should be so.
+fn look_at(
+    app: Option<ForApp>,
+    plan: &InstallPlan,
+    asset: &Asset,
+    dirs: &Dirs,
+    file: &Path,
+    sha256: &str,
+    checked: bool,
+) -> Result<()> {
+    use crumpet_fetch::looked::{keep, Looked};
+    let opened = matches!(plan.action, Action::OpenFile | Action::RunSilently | Action::Reveal);
+    let signature = if opened { signature::of(file) } else { None };
+    if let Some(signature) = &signature {
+        journal::note(format!("Its signature: {signature:?}")); // (not shown)
+    }
+    let android = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("apk"));
+    let trackers = if android { crumpet_fetch::trackers::in_file(file) } else { None };
+    let refused = signature::refused(signature.as_ref(), checked);
+    if let Some(app) = app.filter(|_| signature.is_none() && trackers.is_none()) {
+        crumpet_fetch::looked::forget(&dirs.cache, app.id);
+    } else if let Some(app) = app {
+        let looked = Looked {
+            file: asset.name.clone(),
+            url: asset.url.clone(),
+            sha256: sha256.to_string(),
+            date: crumpet_fetch::model::date_from_unix(crumpet_fetch::library::now_unix() as i64),
+            signature,
+            trackers,
+        };
+        keep(&dirs.cache, app.id, &looked);
+    }
+    match refused {
+        Some(why) => Err(Error::Unsupported(why.to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Which app an install is for.
@@ -640,6 +684,11 @@ fn execute_step(
     journal::note(format!("to {}", dest.display())); // (not shown)
                                                      // Only claim what was done: a digest in a format we cannot check is not a check.
     let verified = if expected.is_some() || checkable_sha512(asset).is_some() { "Checksum verified. " } else { "" };
+
+    if let Err(e) = look_at(app, plan, asset, dirs, &dest, &actual, !verified.is_empty()) {
+        let _ = std::fs::remove_file(&dest);
+        return Err(e);
+    }
 
     match plan.action {
         Action::PlaceAppImage => {

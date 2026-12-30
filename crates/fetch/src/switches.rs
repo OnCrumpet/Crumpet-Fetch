@@ -27,6 +27,20 @@ pub const ISTHEREANYDEAL: &str = "isthereanydeal";
 pub const DOES_IT_ARM: &str = "doesitarm";
 /// Where a project takes donations, as it says itself at GitHub.
 pub const FUNDING: &str = "funding";
+/// Leaks of accounts, by Have I Been Pwned.
+pub const BREACHES: &str = "haveibeenpwned";
+/// How the terms of an app's service are graded, by ToS;DR.
+pub const TERMS: &str = "tosdr";
+/// Whether an account can have a second step, by 2FA Directory.
+pub const TWO_STEP: &str = "2fa-directory";
+/// How an account is deleted, by JustDeleteMe.
+pub const LEAVING: &str = "justdeleteme";
+/// Flaws that attackers use, by CISA.
+pub const ATTACKED: &str = "cisa";
+/// Android apps built again from their code, by IzzyOnDroid.
+pub const REBUILT: &str = "izzyondroid-rebuilt";
+/// The trackers in an Android app, seen in the file its source offers.
+pub const TRACKERS: &str = "trackers";
 /// The star ratings and reviews shared with the app stores of GNOME and KDE.
 pub const RATINGS: &str = "ratings";
 /// Which games' anti-cheat stops them on Linux.
@@ -51,6 +65,13 @@ pub fn place_of(section: Section) -> &'static str {
         Section::Funding => FUNDING,
         // (How often its article was opened.)
         Section::Views => WIKIPEDIA,
+        Section::Breaches => BREACHES,
+        Section::Terms => TERMS,
+        Section::TwoStep => TWO_STEP,
+        Section::Leaving => LEAVING,
+        Section::Attacked => ATTACKED,
+        Section::Rebuilt => REBUILT,
+        Section::Trackers => TRACKERS,
     }
 }
 
@@ -351,15 +372,15 @@ mod tests {
         assert!(!switches.source_on(SourceKind::Snap) && !switches.windows_apps && switches.android_apps);
         // With switches of their own, those that are off by themselves.
         keep(r#"{"settings":{"no_look_ups":true,"not_asked":["wikipedia"]}}"#);
-        assert_eq!(Switches::open(&library).0.left_out(), [Section::About]);
+        assert_eq!(Switches::open(&library).0.left_out(), [Section::About, Section::Views]);
         // A damaged file does not switch everything on.
         std::fs::write(Switches::file(&library), "{").unwrap();
         let (switches, opened) = Switches::open(&library);
         assert!(matches!(opened, Opened::SetAside(_)), "{opened:?}");
-        assert_eq!(switches.left_out(), [Section::About]);
+        assert_eq!(switches.left_out(), [Section::About, Section::Views]);
         // Only looked at, it stays where it is.
         std::fs::write(Switches::file(&library), "{").unwrap();
-        assert_eq!(Switches::look(&library).left_out(), [Section::About]);
+        assert_eq!(Switches::look(&library).left_out(), [Section::About, Section::Views]);
         assert!(Switches::file(&library).exists());
         std::fs::write(Switches::file(&library), r#"{"sources_off":["snap","a newer one"]}"#).unwrap();
         assert_eq!(Switches::look(&library).disabled(), [SourceKind::Snap]);
