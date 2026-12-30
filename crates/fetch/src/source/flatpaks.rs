@@ -484,13 +484,10 @@ impl FlatpakStores {
             // (not shown)
         });
         for (kind, url) in &app.urls {
-            match kind.as_str() {
-                "homepage" => summary.homepage = url.clone(),                 // (not shown)
-                "bugtracker" => summary.links.push(("bugs", url.clone())),    // (not shown)
-                "donation" => summary.links.push(("donate", url.clone())),    // (not shown)
-                "vcs-browser" => summary.links.push(("source", url.clone())), // (not shown)
-                "help" => summary.links.push(("help", url.clone())),          // (not shown)
-                _ => {}
+            match component::page(kind) {
+                Some(page) => summary.links.push((page, url.clone())),
+                None if kind == "homepage" => summary.homepage = url.clone(), // (not shown)
+                None => {}
             }
         }
         crate::categories::map::file_freedesktop(&mut summary, &app.categories);

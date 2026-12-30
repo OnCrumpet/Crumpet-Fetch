@@ -245,10 +245,54 @@ fn a_game_the_account_owns_is_downloaded_here_and_has_a_page_after_epic_stops_se
 
 #[test]
 fn what_is_given_away_now_is_listed_as_the_game_it_is() {
-    let rows = epic(&store(), "linux-x64-arch").collections(10);
-    assert_eq!(rows.len(), 1);
-    let ids: Vec<String> = rows[0].1.iter().map(|app| app.id.to_string()).collect();
-    assert_eq!(ids, ["epic:cc33"], "not the one still to come, and not by the gift's own number");
+    let mut shop = Arc::into_inner(store()).unwrap();
+    let windows = ("9547", "Windows", "platform");
+    let given = |key: &str, title: &str, usual: u64, tag| {
+        let slug = title.to_lowercase().replace(' ', "-");
+        game(key, title, &slug, "2021-01-01T00:00:00.000Z", (0, usual), &[tag])
+    };
+    shop.games.push(given("dd44", "Small Lamp", 199, windows));
+    shop.games.push(given("ee55", "Large Lamp", 1999, windows));
+    shop.games.push(given("ff66", "Mac Lamp", 2999, ("10719", "Mac OS", "platform")));
+    // An add-on given away, whose page is its game's; and a pack for a game that is always free.
+    shop.games.push(game("aa77", "Free Harbour", "free-harbour", "2021-01-01T00:00:00.000Z", (0, 0), &[windows]));
+    let mut gift = |title: &str, slug: &str, filed: &str| {
+        let gifts = shop.gifts["data"]["Catalog"]["searchStore"]["elements"].as_array_mut().unwrap();
+        let mut one = gifts[0].clone();
+        one["title"] = json!(title);
+        one["productSlug"] = json!(slug);
+        one["categories"] = json!([{ "path": filed }]);
+        gifts.push(one);
+    };
+    gift("Tidewater: More Maps", "tidewater-1a2b3c", "addons/durable");
+    gift("Harbour Pack", "free-harbour", "games");
+    let shop = Arc::new(shop);
+    let said = |given: Vec<Giveaway>| -> Vec<(String, Option<u64>)> {
+        given.into_iter().map(|one| (one.app.id.key, one.until)).collect()
+    };
+    let (catalogues, gifts) = (Some(1_799_337_600), Some(4_039_430_400));
+    // Epic's own first, by the game's number and not the gift's, until the gift ends; then the
+    // makers', dearest first. Not the gift still to come, a game that never cost anything, one
+    // that is only cheaper, or one that does not run here.
+    let here = epic(&shop, "linux-x64-arch");
+    let all = [("cc33".to_string(), gifts), ("ee55".to_string(), catalogues), ("dd44".to_string(), catalogues)];
+    assert_eq!(said(here.giveaways(10)), all);
+    assert_eq!(said(here.giveaways(1)), all[..1]);
+    let first = here.giveaways(1).remove(0).app;
+    assert_eq!(first.price.as_deref(), Some("Free"));
+    assert_eq!(first.discount, Some(Discount { percent: 100, was: "$6.99".to_string() }));
+    let asked = shop.asked.lock().unwrap().iter().any(|body| {
+        let asked = &body["variables"];
+        asked["sale"] == true
+            && asked["nothing"] == true
+            && body["query"].as_str().unwrap().contains("freeGame:$nothing")
+    });
+    assert!(asked, "the catalogue was asked for them all");
+    // What the account has already is not offered to it again.
+    let own =
+        EpicGame { app: "Lamp".into(), namespace: "ee55".into(), title: "Large Lamp".into(), ..Default::default() };
+    let here = epic(&shop, "linux-x64-arch").owned_by(Arc::new(std::sync::RwLock::new(vec![own])));
+    assert_eq!(said(here.giveaways(10)), [all[0].clone(), all[2].clone()]);
 }
 
 #[test]
@@ -380,7 +424,8 @@ fn the_demos_epic_answers_as_the_real_one_does() {
     let epic = Epic::new(Arc::new(crate::demo::DemoHttp), &platform);
     let found = epic.search("marsh", 10).unwrap();
     assert_eq!((found.len(), found[0].price.as_deref()), (1, Some("$12.99")));
-    assert_eq!(epic.collections(10)[0].1[0].name, "The Clockmaker's Stair");
+    let given: Vec<String> = epic.giveaways(10).into_iter().map(|one| one.app.name).collect();
+    assert_eq!(given, ["The Clockmaker's Stair", "Paper Lanterns"]);
     assert_eq!(epic.summary(&found[0].id.key).unwrap().name, "Saltmarsh Couriers");
 }
 

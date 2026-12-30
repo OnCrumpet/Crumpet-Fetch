@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// An app obtained through the store.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstalledApp {
     pub id: String,
     pub name: String,
@@ -449,7 +449,7 @@ pub enum Opened {
     Unreadable(String),
 }
 
-fn corrupt_path(path: &Path, now: u64) -> PathBuf {
+pub(crate) fn corrupt_path(path: &Path, now: u64) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".corrupt-{now}"));
     path.with_file_name(name)
@@ -1027,6 +1027,9 @@ fn named_as_its_package(name: &str, id: &str) -> String {
             | S::OpenStore
             | S::Winget
             | S::Homebrew
+            | S::Scoop
+            | S::DebGet
+            | S::Obtainium
     );
     let plain = |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
     let (whole, key): (String, String) = (plain(name), plain(&id.key));

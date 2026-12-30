@@ -212,17 +212,23 @@ fn summary_of(name: &str, snap: &Snap, version: Option<String>) -> AppSummary {
 }
 
 /// This store's own kinds of app, as lists for the end of the home page.
-const KINDS_ON_SNAP: [(&str, &str); 12] = [
+const KINDS_ON_SNAP: [(&str, &str); 18] = [
     ("video", "On the Snap Store: Video"),
     ("music", "On the Snap Store: Music"),
     ("games", "On the Snap Store: Games"),
     ("chat", "On the Snap Store: Chat and social"),
-    ("reading", "On the Snap Store: News and reading"),
+    ("news", "On the Snap Store: News and weather"),
+    ("reading", "On the Snap Store: Books and comics"),
+    ("finance", "On the Snap Store: Money"),
     ("browsers", "On the Snap Store: Web browsers"),
     ("office", "On the Snap Store: Office"),
-    ("graphics", "On the Snap Store: Photos and graphics"),
-    ("learning", "On the Snap Store: Education and science"),
+    ("photos", "On the Snap Store: Photo and video editing"),
+    ("graphics", "On the Snap Store: Art and design"),
+    ("learning", "On the Snap Store: Education and reference"),
+    ("science", "On the Snap Store: Science and engineering"),
     ("health", "On the Snap Store: Health and fitness"),
+    ("privacy", "On the Snap Store: Privacy and security"),
+    ("themes", "On the Snap Store: Themes and wallpapers"),
     ("develop", "On the Snap Store: Developer tools"),
     ("utilities", "On the Snap Store: Utilities"),
 ];

@@ -86,7 +86,7 @@ fn fetch_file(http: &dyn Http, folder: &Path, name: &str, sha256: &str) -> Resul
     let fetched = http.download(&format!("{FROM}{name}.bz2"), &packed, &mut |_, _| true);
     let unpacked = fetched.and_then(|_| {
         let mut bytes = Vec::new();
-        bzip2_rs::DecoderReader::new(std::fs::File::open(&packed)?)
+        bzip2::read::BzDecoder::new(std::fs::File::open(&packed)?)
             .read_to_end(&mut bytes)
             .map_err(|e| Error::Unsupported(format!("Cisco's OpenH264 could not be unpacked: {e}")))?;
         Ok(bytes)

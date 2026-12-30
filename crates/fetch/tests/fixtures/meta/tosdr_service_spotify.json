@@ -1,0 +1,275 @@
+{
+ "id": 225,
+ "is_comprehensively_reviewed": false,
+ "name": "Spotify",
+ "updated_at": "2026-06-17T03:00:00.242513",
+ "created_at": "2018-01-16T15:26:06.332058",
+ "slug": "spotify",
+ "rating": "E",
+ "urls": [
+  "spotify.com",
+  "spotifyforvendors.com",
+  "spotifyjobs.com",
+  "scdn.co",
+  "spoti.fi",
+  "spotifycdn.com",
+  "spotifycdn.net",
+  "lifeatspotify.com"
+ ],
+ "image": "https://logos.tosdr.org/225.png",
+ "documents": [],
+ "points": [
+  {
+   "id": 318809,
+   "title": "Many third parties are involved in operating the service",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 208,
+    "weight": 50,
+    "title": "Many third parties are involved in operating the service",
+    "localized_title": null,
+    "description": "",
+    "updated_at": "2018-07-11T08:34:24.680438",
+    "created_at": "2018-01-16T15:26:10.085781",
+    "topic_id": 48,
+    "classification": "bad"
+   },
+   "document_id": 66,
+   "updated_at": "2026-06-15T04:30:00.739942",
+   "created_at": "2026-03-03T23:07:18.177338"
+  },
+  {
+   "id": 318810,
+   "title": "Information is provided about how your personal data is used",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 227,
+    "weight": 50,
+    "title": "Information is provided about how your personal data is used",
+    "localized_title": null,
+    "description": "The Privacy Policy explains the purposes for which data is collected and the way it is processed, used and shared.",
+    "updated_at": "2021-05-06T08:00:39.315952",
+    "created_at": "2018-01-16T15:26:10.619333",
+    "topic_id": 36,
+    "classification": "good"
+   },
+   "document_id": 66,
+   "updated_at": "2026-06-15T04:30:00.751161",
+   "created_at": "2026-03-03T23:08:25.280009"
+  },
+  {
+   "id": 318749,
+   "title": "They may stop providing the service at any time",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 203,
+    "weight": 50,
+    "title": "The service can stop being provided at any time",
+    "localized_title": null,
+    "description": "They may discontinue the services without prior notice, at any time, for any or no reason. They usually assume no liability for losses and damages resulting from this suspension.",
+    "updated_at": "2026-06-26T22:56:13.319110",
+    "created_at": "2018-01-16T15:26:09.944198",
+    "topic_id": 47,
+    "classification": "neutral"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.173010",
+   "created_at": "2026-03-03T21:19:19.346350"
+  },
+  {
+   "id": 318751,
+   "title": "You must report to the service any unauthorized use of your account or any breach of security",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 484,
+    "weight": 50,
+    "title": "You must report to the service any unauthorized use of your account or any breach of security",
+    "localized_title": null,
+    "description": "The service asks the user to notify them immediately of any unauthorized use or security breaches.",
+    "updated_at": "2021-05-04T17:27:41.868261",
+    "created_at": "2021-05-04T17:27:41.868261",
+    "topic_id": 50,
+    "classification": "neutral"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.196870",
+   "created_at": "2026-03-03T21:21:15.203310"
+  },
+  {
+   "id": 318753,
+   "title": "This service is only available for use individually and non-commercially.",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 143,
+    "weight": 50,
+    "title": "This service is only available for use individually and non-commercially",
+    "localized_title": null,
+    "description": "Users can't use the Service for commercial purposes (unless the Service consents): it is only for personal, individual purposes.",
+    "updated_at": "2026-04-04T07:23:29.016960",
+    "created_at": "2018-01-16T15:26:08.727572",
+    "topic_id": 31,
+    "classification": "neutral"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.219385",
+   "created_at": "2026-03-03T21:22:04.766407"
+  },
+  {
+   "id": 318750,
+   "title": "Specific content can be deleted without reason and may be removed without prior notice",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 202,
+    "weight": 50,
+    "title": "Specific content can be deleted without reason and may be removed without prior notice",
+    "localized_title": null,
+    "description": " This service can delete specific content. Usually they will claim they reserve the right to do it at their sole discretion, which is legalese for saying they won't give a specific reason. If the terms say they will not notify you, it shall be included in the quote but if it does not explicitly say they will give you a notice, it can be reasonably inferred that they can do it without telling you.",
+    "updated_at": "2021-05-06T08:16:55.066703",
+    "created_at": "2018-01-16T15:26:09.934111",
+    "topic_id": 47,
+    "classification": "blocker"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.184988",
+   "created_at": "2026-03-03T21:20:01.733962"
+  },
+  {
+   "id": 318752,
+   "title": "Usernames can be rejected or changed for any reason",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 328,
+    "weight": 50,
+    "title": "Usernames can be rejected or changed for any reason",
+    "localized_title": null,
+    "description": "The service's terms explain they may change or remove usernames at their sole discretion, and they may do so without prior notice.",
+    "updated_at": "2021-03-27T16:58:50.185870",
+    "created_at": "2018-09-04T13:43:38.325222",
+    "topic_id": 47,
+    "classification": "bad"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.208522",
+   "created_at": "2026-03-03T21:21:32.777385"
+  },
+  {
+   "id": 318760,
+   "title": "The service has non-exclusive use of your content",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 402,
+    "weight": 50,
+    "title": "The service has non-exclusive use of your content",
+    "localized_title": null,
+    "description": "The service can pay for your content and you are allowed to make it commercially available to other services/parties. ",
+    "updated_at": "2020-11-12T05:26:31.829033",
+    "created_at": "2020-11-12T05:16:05.848826",
+    "topic_id": 30,
+    "classification": "good"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.264710",
+   "created_at": "2026-03-03T21:30:49.590042"
+  },
+  {
+   "id": 318767,
+   "title": "A free help desk is provided",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 232,
+    "weight": 50,
+    "title": "A free help desk is provided",
+    "localized_title": null,
+    "description": "The service can be easily contacted for questions or provides a support center at no extra cost.",
+    "updated_at": "2021-05-06T08:14:00.434758",
+    "created_at": "2018-01-16T15:26:10.703750",
+    "topic_id": 36,
+    "classification": "good"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.356089",
+   "created_at": "2026-03-03T21:34:34.816261"
+  },
+  {
+   "id": 318761,
+   "title": "Your content can be licensed to third parties",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 134,
+    "weight": 50,
+    "title": "Your content can be licensed to third parties",
+    "localized_title": null,
+    "description": "By posting content through the Services, users grant them a transferable and/or sublicensable right, which allows user content to be licensed to third parties.",
+    "updated_at": "2021-06-05T18:04:47.563378",
+    "created_at": "2018-01-16T15:26:08.502469",
+    "topic_id": 30,
+    "classification": "bad"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.275759",
+   "created_at": "2026-03-03T21:31:03.157234"
+  },
+  {
+   "id": 318762,
+   "title": "You waive your moral rights",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 118,
+    "weight": 50,
+    "title": "You waive your moral rights",
+    "localized_title": null,
+    "description": "Moral rights are rights to creators of literary, dramatic, musical and artistic works, as well as directors of films.\r\n\r\n\"The moral rights include the right of attribution, the right to have a work published anonymously or pseudonymously, and the right to the integrity of the work. The preserving of the integrity of the work allows the author to object to alteration, distortion, or mutilation of the work that is \"prejudicial to the author's honor or reputation\". Anything else that may detract from the artist's relationship with the work even after it leaves the artist's possession or ownership may bring these moral rights into play. Moral rights are distinct from any economic rights tied to copyrights. Even if an artist has assigned his or her copyright rights to a work to a third party, he or she still maintains the moral rights to the work.\" -Wikipedia\r\n\r\nIn general, any terms that use the exact words \"moral rights\" as rights that are waived will fall under this Case.",
+    "updated_at": "2021-05-24T08:17:03.838154",
+    "created_at": "2018-01-16T15:26:08.131701",
+    "topic_id": 27,
+    "classification": "blocker"
+   },
+   "document_id": 67,
+   "updated_at": "2026-06-15T04:30:00.287388",
+   "created_at": "2026-03-03T21:31:41.309653"
+  },
+  {
+   "id": 318812,
+   "title": "Your personal data is used for automated decision-making, profiling or AI training",
+   "source": "",
+   "status": "approved",
+   "analysis": "",
+   "case": {
+    "id": 504,
+    "weight": 50,
+    "title": "Your personal data is used for automated decision-making, profiling or AI training",
+    "localized_title": null,
+    "description": "Personal data or content you share with the service may be processed to make decisions by automated means without human involvement. This includes profiling, which is any form of automated processing of your information to analyse or predict things like your economic situation, health, personal preferences or interests; as well as Artificial Intelligence training.",
+    "updated_at": "2023-05-20T20:14:57.173997",
+    "created_at": "2023-05-20T20:14:57.173997",
+    "topic_id": 41,
+    "classification": "blocker"
+   },
+   "document_id": 66,
+   "updated_at": "2026-06-15T04:30:00.762149",
+   "created_at": "2026-03-03T23:09:54.569350"
+  }
+ ]
+}

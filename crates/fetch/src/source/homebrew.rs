@@ -50,14 +50,29 @@ impl Homebrew {
 
     /// Cask names with their installs in the last thirty days, most installed first.
     fn installs(&self) -> Result<Vec<(String, u64)>> {
-        let list: Analytics =
-            serde_json::from_str(&self.http.get(&format!("{}/analytics/cask-install/30d.json", self.api))?)?;
-        Ok(list
-            .items
-            .into_iter()
-            .map(|i| (i.cask, i.count.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)))
-            .collect())
+        installs_in(self.http.as_ref(), &self.api, "30d")
     }
+}
+
+/// Cask names with their installs over a time Homebrew counts them for (`30d`, `90d`),
+/// most installed first.
+fn installs_in(http: &dyn Http, api: &str, days: &str) -> Result<Vec<(String, u64)>> {
+    let list: Analytics = serde_json::from_str(&http.get(&format!("{api}/analytics/cask-install/{days}.json"))?)?;
+    let number = |count: &str| count.chars().filter(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+    Ok(list.items.into_iter().map(|installs| (installs.cask, number(&installs.count))).collect())
+}
+
+/// Homebrew's most installed Mac apps, for `charts`: this month's first `most`, each with
+/// its installs in ninety days too. Two requests.
+pub(crate) fn most_used(http: &dyn Http, most: usize) -> Result<Vec<crate::charts::Cask>> {
+    let quarter: std::collections::HashMap<String, u64> = installs_in(http, BREW_API, "90d")?.into_iter().collect();
+    let month = installs_in(http, BREW_API, "30d")?.into_iter().filter(|(_, installs)| *installs > 0);
+    let casks = month.take(most).map(|(name, month)| crate::charts::Cask {
+        quarter: quarter.get(&name).copied().unwrap_or(0),
+        name,
+        month,
+    });
+    Ok(casks.collect())
 }
 
 #[derive(Deserialize)]

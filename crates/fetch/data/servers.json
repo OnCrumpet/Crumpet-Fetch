@@ -1,0 +1,93 @@
+{
+  "format": 2,
+  "servers": [
+    {
+      "format": 1,
+      "id": "jellyfin",
+      "name": "Jellyfin Server",
+      "maker": "Jellyfin",
+      "summary": "Keeps your films, series and music, and plays them on every screen in the house",
+      "about": "Jellyfin Server sorts the films, series and music you have into a library with posters and descriptions, and plays them on your TVs, phones and computers. It is free software, with no account at a company and no subscription.\n\nYou watch in a browser, or in Jellyfin's own apps.",
+      "homepage": "https://jellyfin.org",
+      "code": "https://github.com/jellyfin/jellyfin",
+      "licence": "GPL-2.0",
+      "icon": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/jellyfin.png",
+      "kind": "video",
+      "words": ["media server", "plex", "emby", "movies", "tv shows"],
+      "version": "12.4",
+      "published": "2026-10-26",
+      "port": 8096,
+      "account": "jellyfin",
+      "folders": [
+        { "key": "video", "at": "/media/video" },
+        { "key": "music", "at": "/media/music" }
+      ],
+      "parts": [
+        {
+          "name": "main",
+          "image": "ghcr.io/jellyfin/jellyfin",
+          "digest": "sha256:fea863d0cd9ec445985d9c75fc6ed64e38a1d2766cf0c250a33d553f4fc1b771",
+          "sizes": { "x86_64": 751030379, "aarch64": 420333966 },
+          "room": 1800,
+          "keeps": [
+            { "name": "config", "at": "/config" },
+            { "name": "cache", "at": "/cache", "again": true }
+          ],
+          "ready": [
+            ["curl", "-fsS", "http://127.0.0.1:8096/health"],
+            ["curl", "-fsS", "http://127.0.0.1:8096/System/Info/Public"]
+          ]
+        }
+      ],
+      "apps": [
+        "flathub:org.jellyfin.JellyfinDesktop",
+        "winget:Jellyfin.JellyfinMediaPlayer",
+        "github:jellyfin/jellyfin-desktop",
+        "play:org.jellyfin.mobile",
+        "github:jellyfin/jellyfin-androidtv"
+      ]
+    },
+    {
+      "format": 1,
+      "id": "audiobookshelf",
+      "name": "Audiobookshelf Server",
+      "maker": "advplyr",
+      "summary": "Keeps your audiobooks and podcasts, and remembers where you stopped on every device",
+      "about": "Audiobookshelf Server sorts the audiobooks and e-books you have into a library, fetches the podcasts you follow, and keeps your place in each on every device you listen on. It is free software, with no account at a company and no subscription.\n\nYou listen in a browser, or in Audiobookshelf's own app for phones.",
+      "homepage": "https://www.audiobookshelf.org",
+      "code": "https://github.com/advplyr/audiobookshelf",
+      "licence": "GPL-3.0",
+      "icon": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/audiobookshelf.png",
+      "kind": "reading",
+      "words": ["audiobook server", "podcasts", "audible", "books"],
+      "version": "3.0.1",
+      "published": "2026-12-22",
+      "port": 13378,
+      "account": "audiobookshelf",
+      "folders": [
+        { "key": "audiobooks", "at": "/audiobooks" },
+        { "key": "podcasts", "at": "/podcasts", "writes": true }
+      ],
+      "parts": [
+        {
+          "name": "main",
+          "image": "ghcr.io/advplyr/audiobookshelf",
+          "digest": "sha256:75bb72d40f0bc36791f24c3a1aef95cd4ddab3e1e39ad5eab9ea4fca91a9ef69",
+          "sizes": { "x86_64": 152490102, "aarch64": 149561094 },
+          "room": 500,
+          "listens": 8080,
+          "says": { "PORT": "8080" },
+          "keeps": [
+            { "name": "config", "at": "/config" },
+            { "name": "metadata", "at": "/metadata" }
+          ],
+          "ready": [
+            ["wget", "-qO-", "http://127.0.0.1:8080/healthcheck"],
+            ["wget", "-qO-", "http://127.0.0.1:8080/status"]
+          ]
+        }
+      ],
+      "apps": ["play:com.audiobookshelf.app"]
+    }
+  ]
+}

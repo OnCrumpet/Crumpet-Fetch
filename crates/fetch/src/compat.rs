@@ -25,9 +25,9 @@ pub struct Verdict {
 
 /// Why a Flatpak is not for this device: it has no Flatpak. A client offers to set
 /// it up where it can (`needs::set_up_package` in Crumpet Fetch's installer).
-pub const NO_FLATPAK: &str = "Install Flatpak to get this.";
+pub const NO_FLATPAK: &str = "This needs Flatpak.";
 /// The same for a snap.
-pub const NO_SNAPD: &str = "Install snapd to get this.";
+pub const NO_SNAPD: &str = "This needs snapd.";
 /// The same for an app of Flathub's, where Flatpak has Flathub turned off.
 pub const NO_FLATHUB: &str = "Turn on Flathub to get this.";
 /// The same for a package of Arch's multilib repository, where pacman.conf has it
@@ -61,6 +61,19 @@ impl Verdict {
         Verdict::no(reason)
     }
 
+    /// An AI model larger than the device can hold while it runs.
+    pub fn not_enough_memory(needs: u64, has: u64, card: u64) -> Verdict {
+        // (Rounded up: "needs about 8 GB, this device has 8 GB" would read as a mistake.)
+        let gb = |bytes: u64| bytes.div_ceil(crate::memory::GB);
+        let (needs, has, card) = (gb(needs), gb(has), gb(card));
+        Verdict::no(match card {
+            0 => format!("Needs about {needs} GB of memory free. This device has {has} GB in all."),
+            _ => format!(
+                "Needs about {needs} GB of memory free. This device has {has} GB, and {card} GB on its graphics card."
+            ),
+        })
+    }
+
     pub fn from_fedora() -> Verdict {
         Verdict {
             level: Level::Native,
@@ -71,6 +84,27 @@ impl Verdict {
     pub fn usable(&self) -> bool {
         self.level != Level::Incompatible
     }
+}
+
+/// Does an AI model run on this device? One that fits its memory, on a system that an app
+/// which runs models can be set up on.
+pub fn model(asset: &crate::model::Asset, p: &Platform) -> Verdict {
+    use crate::source::huggingface::{part_of, runner, Runner};
+    let Some(runner) = runner(p) else {
+        return Verdict::no("No app that runs AI models can be set up on this device.");
+    };
+    if runner == Runner::Jan && part_of(&asset.name).is_some() {
+        return Verdict::no("It comes in several files, which Crumpet Market does not install yet.");
+    }
+    if asset.info.as_ref().is_some_and(|info| info.format == crate::asset::Format::NewerAiModel) {
+        return Verdict::no(format!("This file is newer than {}, which may not open it yet.", runner.name()));
+    }
+    let verdict = crate::memory::verdict(asset.size, &asset.name, p);
+    // (Last: setting Flatpak up is no way out for what would not fit with it either.)
+    if verdict.usable() && p.jan.is_none() && p.linux.as_ref().is_some_and(|linux| !linux.flatpak) {
+        return Verdict::no(NO_FLATPAK);
+    }
+    verdict
 }
 
 /// Why an app only in Windows' app package format is not installed here, where
@@ -242,6 +276,12 @@ fn without_feature(missing: &str) -> String {
 }
 
 pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
+    // An add-on runs in its game, whichever system that is played on: Proton's copy of a
+    // Windows game takes the same files.
+    // An app's add-on is only offered where its site has one for this device.
+    if matches!(info.format, Format::AddOn | Format::Extension) {
+        return Verdict { level: Level::Native, note: None, score: 1 };
+    }
     // A torrent can be downloaded on any system. Whether what is in it runs here is
     // not something its link says.
     if info.format == Format::Torrent {
@@ -313,7 +353,7 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             }
             Format::Flatpak | Format::FlathubApp if !linux.flatpak => Some(NO_FLATPAK),
             Format::FlathubApp if linux.flathub_off => Some(NO_FLATHUB),
-            // (Its snapd is there already: "Install snapd" would lead nowhere.)
+            // (Its snapd is there already: To be told that it needs snapd would lead nowhere.)
             Format::Snap | Format::SnapStore if linux.ubuntu_touch => {
                 Some("Snaps can't be installed from here on Ubuntu Touch")
             }
@@ -359,11 +399,19 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::FlathubApp
                     | Format::SnapStore
                     | Format::WingetPackage
+                    | Format::ScoopPackage
+                    | Format::BrewFormula
+                    | Format::Font
+                    | Format::MacUpdate
+                    | Format::MacUpgrade
                     | Format::StoreApp
                     | Format::GogGame
                     | Format::EpicGame
                     | Format::AmazonGame
-                    | Format::LauncherGame,
+                    | Format::LauncherGame
+                    | Format::AddOn
+                    | Format::Extension
+                    | Format::ServerApp,
                 ) => None,
                 // macOS downloads without an arch are universal or Intel; both run.
                 (Os::MacOs, _) if p.can_run(Arch::X86_64) => None,
