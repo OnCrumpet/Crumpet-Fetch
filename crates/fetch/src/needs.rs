@@ -669,11 +669,19 @@ fn speed(text: &str, here: &Computer) -> Verdict {
         {
             mhz = mhz.max(Some((ghz * 1000.0) as u32));
         }
-        // (In "Intel Core 2 Duo" it is a name.)
-        let after = |at: usize| words.get(n + at).copied().unwrap_or("");
+        // (In "Intel Core 2 Duo" it is a name, and says how many: Core 2 Quad, Core 2 Extreme.)
+        let at = |n: usize| words.get(n).copied().unwrap_or("");
         let model = |word: &str| matches!(word, "duo" | "solo" | "quad" | "extreme");
-        let named = next == "core2" || next == "core" && (model(after(2)) || after(2) == "2" && model(after(3)));
-        if next.starts_with("core") && !named {
+        let named = |n: usize| {
+            at(n) == "core2" || at(n) == "core" && (model(at(n + 1)) || at(n + 1) == "2" && model(at(n + 2)))
+        };
+        if named(n) {
+            cores = cores.max(match [at(n + 1), at(n + 2)].into_iter().find(|word| model(word)) {
+                Some("quad" | "extreme") => 4,
+                Some("solo") => 1,
+                _ => 2,
+            });
+        } else if next.starts_with("core") && !named(n + 1) {
             let many = match *word {
                 "single" | "one" => 1,
                 "dual" | "two" => 2,
@@ -687,14 +695,6 @@ fn speed(text: &str, here: &Computer) -> Verdict {
                 },
             };
             cores = cores.max(many);
-        } else if named {
-            // (Core 2 Quad, Core 2 Duo, Core 2 Extreme.)
-            let of = [after(2), after(3)].into_iter().find(|word| model(word)); // (not shown)
-            cores = cores.max(match of {
-                Some("quad" | "extreme") => 4,
-                Some("solo") => 1,
-                _ => 2,
-            });
         }
     }
     let Some(asked) = mhz else { return Verdict::CannotTell };

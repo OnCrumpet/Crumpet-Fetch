@@ -355,48 +355,91 @@ fn card_at_least(a: &Card, b: &Card) -> bool {
     (newer >= 0 && a.tier >= b.tier) || long_ago
 }
 
-/// Is an old Radeon certainly at least as fast as another? Two of one tier can be far apart
-/// (an HD 5450 and an HD 5670), and a newer one is often an older one under its next name.
+/// Is an old Radeon certainly at least as fast as another?
 fn old_radeon_at_least(a: &Card, (way, number): (char, u32), b: &Card, (other, least): (char, u32)) -> bool {
-    let newer = a.generation - b.generation;
-    let by_number = newer >= 0 && (number, a.tier.1) >= (least, b.tier.1);
-    match (way, other) {
-        // (The HD 6800s came after the 5800s and are the slower ones.)
-        ('h', 'h') => by_number && !((a.generation, b.generation) == (5, 4) && (800..900).contains(&number)),
-        ('x', 'x') => by_number,
-        // (An R7 370 is slower than an R9 270, an R9 380 no slower than an R9 280.)
-        ('r', 'r') if number == least && (newer == 0 || number >= 80) => by_number,
-        _ => old_radeon_place(a, way, number).0 >= old_radeon_place(b, other, least).1,
-    }
+    let (slowest, _) = old_radeon_speed(a, way, number);
+    let (_, fastest) = old_radeon_speed(b, other, least);
+    // By their numbers, where they are one chip or two of one family, however close: an
+    // RX 580 and an RX 480, an R9 390 and an R9 290, an HD 7870 and an HD 7850. (Not an R9 285
+    // and an R9 280X, nor an R7 370, which is slower than an R9 270.)
+    let family = way == other && slowest > 0 && least > 0 && (way, number) != ('r', 85);
+    let again = a.generation > b.generation
+        && match way {
+            'x' => number >= least,
+            'r' => number == least && number >= 80,
+            // (An HD 6770 is an HD 5770.)
+            _ => (number, least, b.generation) == (770, 770, 4),
+        };
+    let sibling = a.generation == b.generation && number >= least;
+    (family && (again || sibling) && (number, a.tier.1) >= (least, b.tier.1)) || slowest >= fastest
 }
 
-/// Between which numbers of the HD 7000s an old Radeon stands: at the least, and at the most
-/// (850 is an HD 7850; from 976 on, above all of them). Set wide on purpose, from what these
-/// cards are known to be, not measured: where two overlap, nothing is said of them.
-fn old_radeon_place(card: &Card, way: char, number: u32) -> (u32, u32) {
-    match (way, number) {
-        // (Two chips on one card, which few games use.)
-        ('h', 971..) => (0, 1100),
-        ('h', _) if card.generation == 6 => (number, number),
-        // Older ones: only how fast they are at the most.
-        ('h', 900..) => (0, 870),
-        ('h', 800..) => (0, if card.generation == 3 { 775 } else { 800 }),
-        ('h', 700..) => (0, 760),
-        ('h', _) => (0, 700),
-        ('r', 50) if card.tier.1 > 0 => (770, 775),
-        ('r', 50) => (650, 750),
-        ('r', 60) => (775, 810),
-        ('r', 70) => (850, 880),
-        ('r', 80) if card.tier.1 == 0 => (950, 960),
-        ('r', 80 | 85) => (950, 975),
-        ('r', 90) => (985, 1100),
-        ('r', _) => (0, 700),
-        ('x', 50) => (750, 775),
-        ('x', 60) => (790, 870),
-        ('x', 70) => (976, 1000),
-        ('x', 80 | 90) => (990, 1050),
-        _ => (0, 1100),
-    }
+/// How fast an old Radeon is in games, at the least and at the most, where an HD 7770 is
+/// 100. From what is generally known of these cards, not measured: so each is taken for
+/// eight in a hundred slower or faster, and one of which only the series is told for all of it
+/// ("Radeon HD 7900 Series", as Windows has it).
+fn old_radeon_speed(card: &Card, way: char, number: u32) -> (u32, u32) {
+    const UNKNOWN: (u32, u32) = (0, 1000);
+    let suffix = card.tier.1 > 0;
+    let (slowest, fastest) = match (way, card.generation, number) {
+        ('h', 6, 700) => (75, 130),
+        ('h', 6, 750) => (75, 75),
+        ('h', 6, 770) => (100, 100),
+        ('h', 6, 790) => (130, 130),
+        ('h', 6, 800) => (165, 200),
+        ('h', 6, 850) => (165, 165),
+        ('h', 6, 870) => (200, 200),
+        ('h', 6, 900) => (235, 290),
+        ('h', 6, 950) => (235, 235),
+        ('h', 6, 970) => (290, 290),
+        ('h', 5, 700) => (70, 95),
+        ('h', 5, 750) => (70, 70),
+        ('h', 5, 770) => (85, 85),
+        ('h', 5, 790) => (95, 95),
+        ('h', 5, 800) => (125, 145),
+        ('h', 5, 850) => (125, 125),
+        ('h', 5, 870) => (145, 145),
+        ('h', 5, 900) => (145, 185),
+        ('h', 5, 950) => (165, 165),
+        ('h', 5, 970) => (185, 185),
+        ('h', 4, 700) => (70, 85),
+        ('h', 4, 750) => (70, 70),
+        ('h', 4, 770) => (85, 85),
+        ('h', 4, 800) => (105, 150),
+        ('h', 4, 830) => (105, 105),
+        ('h', 4, 850) => (130, 130),
+        ('h', 4, 870) => (150, 150),
+        ('h', 3, 700) => (50, 65),
+        ('h', 3, 770) => (65, 65),
+        ('h', 3, 800) => (60, 105),
+        ('h', 3, 830) => (60, 60),
+        ('h', 3, 850) => (75, 75),
+        ('h', 3, 870) => (90, 90),
+        ('h', 3, 890) => (105, 105),
+        // The small ones, and all that came before.
+        ('h', 3..=6, 600..700) => (30, 65),
+        ('h', 3..=6, 300..600) => (5, 50),
+        ('h', ..3, 1..) => (5, 50),
+        ('r', _, 30 | 40) => (10, 45),
+        ('r', _, 50) if suffix => (100, 100),
+        ('r', _, 50) => (35, 60),
+        ('r', 7, 60) if suffix => (140, 140),
+        ('r', _, 60) => (115, 125),
+        ('r', _, 70) if card.generation == 8 => (180, 180),
+        ('r', _, 70) if suffix => (210, 210),
+        ('r', _, 70) => (195, 195),
+        ('r', 7, 80) if suffix => (300, 300),
+        ('r', 7, 80) => (250, 250),
+        ('r', _, 80 | 85) => (265, 290),
+        ('r', _, 90) => (370, 420),
+        ('x', _, 50) => (90, 110),
+        ('x', _, 60) => (155, 190),
+        ('x', _, 70) => (340, 360),
+        ('x', _, 80 | 90) => (380, 430),
+        // (Two chips on one card, which few games use, and "HD 7000 series".)
+        _ => return UNKNOWN,
+    };
+    (slowest * 92 / 100, fastest * 108 / 100)
 }
 
 /// Whether this card does what is asked of it. `None` where the numbers do not say.
@@ -417,9 +460,9 @@ pub fn card_does(here: &Card, asked: &Card) -> Option<bool> {
     // to a 1050.)
     let leap = asked.maker == Maker::Nvidia && asked.generation == 13 && asked.tier.0 >= 60;
     let behind = match (here.old, asked.old) {
-        (Some((way, number)), Some((other, wanted))) if way == other => step || (newer >= 2 && wanted > number),
         (Some((way, number)), Some((other, wanted))) => {
-            old_radeon_place(asked, other, wanted).0 >= old_radeon_place(here, way, number).1 + 20
+            // (A tenth more than what the two could be off by.)
+            old_radeon_speed(asked, other, wanted).0 * 10 >= old_radeon_speed(here, way, number).1 * 11
         }
         _ => newer >= 2 || step || (newer == 1 && asked.old.is_none() && (leap || asked.tier > here.tier)),
     };
@@ -588,9 +631,9 @@ pub fn processor_does(here: &Processor, asked: &Processor) -> Option<bool> {
         (Maker::Apple, _) => newer >= 2,
         (Maker::Intel, 0) => newer >= 3,
         (_, 0) => newer >= 2,
-        // (An i5 and an i7 of one generation can be near each other. An i3 is not near either,
-        // but for the first ones; a Ryzen 3 can be near a Ryzen 5.)
-        (Maker::Intel, 1..=3) => newer >= 1 || (here.tier <= 3 && here.generation >= 2),
+        // (An i5 and an i7 of one generation can be near each other, and a Ryzen 3 and a Ryzen
+        // 5. An i3 was not near either from the second generation to the ninth.)
+        (Maker::Intel, 1..=3) => newer >= 1 || (here.tier <= 3 && (2..=9).contains(&here.generation)),
         (_, 1..=3) => newer >= 1,
         _ => true,
     };
@@ -681,7 +724,20 @@ mod tests {
         for (here, asked) in [
             ("AMD Radeon HD 7950", "R9 280 3GB"),
             ("AMD Radeon RX 480", "RX 580 8GB"),
-            ("ATI Radeon HD 5770", "HD 6450"),
+            ("AMD Radeon HD 7970", "R9 280 3GB"),
+            ("AMD Radeon HD 7900 Series", "R9 280"),
+            ("AMD Radeon HD 7900 Series", "R9 280X"),
+            ("AMD Radeon HD 7900 Series", "R9 380"),
+            ("AMD Radeon HD 7900 Series", "HD 7970"),
+            ("AMD Radeon HD 7800 Series", "R9 270"),
+            ("AMD Radeon HD 7800 Series", "R7 370"),
+            ("AMD Radeon HD 7700 Series", "R7 250X"),
+            ("AMD Radeon R9 270X", "HD 7950"),
+            ("AMD Radeon R9 270", "HD 7950"),
+            ("AMD Radeon R7 260X", "HD 7850"),
+            ("AMD Radeon HD 7870", "R9 280"),
+            ("ATI Radeon HD 5750", "HD 7750"),
+            ("AMD Radeon R5 230", "Radeon HD 7000 series"),
             ("ATI Radeon HD 5770", "HD 7750"),
             ("AMD Radeon HD 7950", "R9 380"),
             ("AMD Radeon HD 7850", "RX 460"),
@@ -701,7 +757,13 @@ mod tests {
             ("AMD Radeon R9 270", "HD 7850"),
             ("AMD Radeon HD 7850", "HD 6850"),
             ("AMD Radeon HD 7970", "HD 5870"),
-            ("AMD Radeon HD 7970", "R9 280 3GB"),
+            ("ATI Radeon HD 5770", "HD 6450"),
+            ("AMD Radeon HD 7870", "HD 7850"),
+            ("AMD Radeon HD 7900 Series", "HD 7870"),
+            ("AMD Radeon RX 580", "RX 570"),
+            ("AMD Radeon RX 580", "RX 470"),
+            ("AMD Radeon RX 590", "RX 480"),
+            ("AMD Radeon HD 6770", "HD 5770"),
         ] {
             assert_eq!(card(here, asked), Some(true), "{here} for {asked}");
         }
@@ -727,6 +789,8 @@ mod tests {
             ("AMD Ryzen 3 3300X 4-Core Processor", "Ryzen 5 3600"),
             ("AMD Ryzen 3 1300X Quad-Core Processor", "Ryzen 5 1400"),
             ("Intel(R) Core(TM) i3 CPU 560 @ 3.33GHz", "i5-650"),
+            ("12th Gen Intel(R) Core(TM) i3-12100F", "i5-12400"),
+            ("Intel(R) Core(TM) i3-10100 CPU @ 3.60GHz", "i5-10400"),
         ] {
             assert_eq!(processor(here, asked), None, "{here} for {asked}");
         }
