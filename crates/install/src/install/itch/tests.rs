@@ -427,6 +427,7 @@ fn any_other_file_is_fetched_with_the_sign_in_too() {
 }
 
 /// What the library has of a game that `path` starts.
+#[cfg(target_os = "linux")]
 fn an_entry(id: &str, path: &Path, store_managed: bool) -> crumpet_fetch::library::InstalledApp {
     let app = crumpet_fetch::model::AppSummary::new(crumpet_fetch::model::AppId::parse(id).unwrap(), "Glasswing");
     let mut entry = crumpet_fetch::library::InstalledApp::new(&app, "1.0", "Game", "a.zip", 0);
