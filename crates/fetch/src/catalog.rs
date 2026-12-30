@@ -886,10 +886,10 @@ impl Catalog {
     /// those. Each source is asked once for an app in a run, whatever it answers;
     /// nothing for a website, a torrent or a list of the person's own.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{AddOns, Extensions, FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{AddOns, Extensions, FlatpakStore, Gog, HuggingFace, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        // (An add-on is on one site, and an app of its name is something else.)
-        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions];
+        // (An add-on or an AI model is on one site, and an app of its name is something else.)
+        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions, HuggingFace];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }

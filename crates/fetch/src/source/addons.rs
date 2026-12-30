@@ -1984,7 +1984,8 @@ mod tests {
         assert!(!crate::merge::same_app(&bars.summary, &same) && !crate::merge::is_shop_game(&bars.summary));
     }
 
-    /// What an add-on is called is asked at no store, and an app's name not among add-ons.
+    /// What an add-on is called is asked at no store, and an app's name not among add-ons
+    /// or AI models.
     #[test]
     fn an_add_on_and_an_app_of_its_name_are_not_looked_for_at_each_other() {
         struct Apps(SourceKind, Mutex<Vec<String>>);
@@ -2006,8 +2007,9 @@ mod tests {
                 Ok(Vec::new())
             }
         }
-        use SourceKind::{AddOns, Extensions, Flathub, Snap, Steam};
-        let all = [AddOns, Extensions, Flathub, Snap, Steam].map(|kind| Arc::new(Apps(kind, Mutex::default())));
+        use SourceKind::{AddOns, Extensions, Flathub, HuggingFace, Snap, Steam};
+        let all =
+            [AddOns, Extensions, HuggingFace, Flathub, Snap, Steam].map(|kind| Arc::new(Apps(kind, Mutex::default())));
         let asked = || -> Vec<SourceKind> {
             all.iter().filter(|one| !std::mem::take(&mut *one.1.lock().unwrap()).is_empty()).map(|one| one.0).collect()
         };
@@ -2015,11 +2017,16 @@ mod tests {
         let linux = Platform::preset("linux-x64-arch").unwrap();
         let catalog = crate::Catalog::with_sources(linux, Arc::new(Web::default()), sources, Default::default());
         // (Each id is asked for once in a run: these are in no other test.)
-        for add_on in ["addon:github/world-of-warcraft/apart/Bars", "ext:open-vsx/apart/bars"] {
+        for add_on in ["addon:github/world-of-warcraft/apart/Bars", "ext:open-vsx/apart/bars", "hf:apart/bars"] {
             catalog.elsewhere(&AppSummary::new(AppId::parse(add_on).unwrap(), "Bars"));
             assert_eq!(asked(), [], "{add_on}");
         }
         catalog.elsewhere(&AppSummary::new(AppId::parse("flathub:org.apart.Bars").unwrap(), "Bars"));
         assert_eq!(asked(), [Snap]);
+        // Nor what it does, for others like it.
+        let mut app = AppSummary::new(AppId::parse("flathub:org.apart.Bars").unwrap(), "Bars");
+        app.summary = "Tiling panels with weather widgets".into();
+        catalog.similar(&app, &[], 6);
+        assert_eq!(asked(), [Flathub, Snap]);
     }
 }

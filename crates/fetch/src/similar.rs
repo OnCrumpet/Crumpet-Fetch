@@ -329,6 +329,7 @@ impl Catalog {
                                 | SourceKind::FlatpakStore
                                 | SourceKind::AddOns
                                 | SourceKind::Extensions
+                                | SourceKind::HuggingFace
                         )
                         && games(kind) == games(app.id.source)
                 })

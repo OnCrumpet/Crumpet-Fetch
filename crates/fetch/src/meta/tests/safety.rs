@@ -91,7 +91,8 @@ fn a_website_is_the_apps_only_where_it_is_not_somebodys_page() {
         assert_eq!(of("github:a/b", &format!("https://{own}/")), None, "{own}");
     }
     // Known of the item it was matched to.
-    let mut identity = wikidata::identify(&Web::with(&HADES_PAGES), &hades(), "en", None).unwrap().identity.unwrap();
+    let mut identity =
+        wikidata::identify(&Web::with(&HADES_PAGES), &hades(), "en", None, true).unwrap().identity.unwrap();
     identity.website = "https://www.spotify.com/".into();
     let known = known("github:a/b", "Spotify", "");
     assert_eq!(service::site_of(&known, Some(&identity)), Some(("spotify.com".into(), Matched::Wikidata)));
