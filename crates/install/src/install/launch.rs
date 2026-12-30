@@ -422,7 +422,14 @@ pub(super) fn run_watched(
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
                 // Not on the internet: said as that, not as the tool's own words
                 // ("Unable to load summary… Could not resolve hostname").
-                if crate::said::sounds_offline(&said) {
+                // Nor could the lists be fetched that were to say where the package is (see
+                // `os::fresh_lists_first`): it is "not found" for the same reason.
+                const NOT_LISTED: [&str; 3] =
+                    ["Unable to locate package", "has no installation candidate", "unable to select packages"]; // (not shown)
+                let not_listed = NOT_LISTED.iter().any(|words| said.contains(words));
+                if crate::said::sounds_offline(&said)
+                    || (not_listed && crate::said::sounds_offline(&printed.lock().unwrap().text()))
+                {
                     return Err(crate::said::offline(name, &why));
                 }
                 // An earlier update left dpkg part way: Repair, not "could not be
