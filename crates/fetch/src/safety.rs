@@ -103,7 +103,8 @@ pub struct Candidate {
     pub owned: bool,
     /// Nothing from it installs on this device: never the best.
     pub unusable: bool,
-    /// A Windows version, run here through Proton, where another is made for here.
+    /// A Windows version, run here through Proton, or an Android one, run through Teacake (on
+    /// a Linux whatever `merge::for_android` says is one), where another is made for here.
     pub through_proton: bool,
     /// A search put it first, for a reason of its own (it installs the app for the
     /// person, it is Crumpet Market's pick).
@@ -560,9 +561,13 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
         } else if option.plan.action == Action::AndroidApp {
             // (None is offered where its engine could not: see `teacake::keeps_apart`.)
             // [By Teacake's own description of it, and by its code. Not tried out here.]
+            // [What Droidloom shares is by its own documents: these five folders.]
             facts[3] = fact(
                 Mark::Note,
-                "Teacake's own engine keeps it apart from your files and other apps, and asks before it may use them.",
+                match option.plan.steps.iter().any(|step| step == plan::IN_DROIDLOOM) {
+                    true => "It runs in Droidloom, the Android on this computer. It can open your Documents, Downloads, Music, Pictures and Videos if you allow it there.",
+                    false => "Teacake's own engine keeps it apart from your files and other apps, and asks before it may use them.",
+                },
             );
         } else if matches!(format, Format::Apk | Format::ApkBundle) {
             facts[3] = fact(Mark::Good, "Sandboxed by Android. It can only access what you allow.");
@@ -845,6 +850,19 @@ pub fn before_first_install(kind: SourceKind, system: &str) -> Option<(String, S
     Some((title, text))
 }
 
+/// The same before the first Android app from such a source on a Linux, where Teacake holds it
+/// apart. It says nothing of that source's other files, which are asked about on their own.
+/// `None` for the sources that need no such word, and for those that are not a project's own
+/// releases: what is said before anything else from them ([`before_first_install`]) goes for
+/// this too.
+pub fn before_first_android_app(kind: SourceKind) -> Option<(String, String)> {
+    let text = format!(
+        "{} has no review process. The app comes straight from the developer. Teacake keeps it apart from your files, but install only what you trust.",
+        kind.label()
+    );
+    kind.is_forge().then(|| (format!("Your first Android app from {}", kind.label()), text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1026,6 +1044,16 @@ mod tests {
         // On Android, Android holds the app apart: never "without a sandbox" there.
         let android = before_first_install(SourceKind::GitHub, "Android TV").unwrap().1;
         assert!(android.contains("Android keeps it apart") && !android.contains("without a sandbox"), "{android}");
+        // Nor on a Linux, for an Android app. (A list somebody added has its own word, for all it has.)
+        let through = before_first_android_app(SourceKind::Codeberg).unwrap();
+        assert!(
+            through.1.contains("Teacake keeps it apart") && !through.1.contains("without a sandbox"),
+            "{through:?}"
+        );
+        assert!(before_first_android_app(SourceKind::FDroid).is_none());
+        assert!(
+            before_first_android_app(SourceKind::Own).is_none() && before_first_install(SourceKind::Own, "").is_some()
+        );
         let reach = &of_source(SourceKind::GitHub, "Android")[3];
         assert!(reach.text.starts_with("Sandboxed by Android"), "{}", reach.text);
     }
@@ -1092,6 +1120,11 @@ mod tests {
         let app = AppSummary::new(AppId::new(SourceKind::FDroid, "org.example.mines"), "Mines");
         let kept = &of_app(&app, Some(&game), Vec::new(), "")[3];
         assert!(kept.mark == Mark::Note && kept.text.starts_with("Teacake's own engine"), "{}", kept.text);
+        // In Droidloom it is another matter, and is said to be.
+        linux.linux.as_mut().unwrap().droidloom = true;
+        let plan = plan::plan(&game.asset, &game.info, &linux);
+        let kept = &of_app(&app, Some(&InstallOption { plan, ..game }), Vec::new(), "")[3];
+        assert!(kept.mark == Mark::Note && kept.text.contains("Droidloom") && kept.text.contains("Documents"));
         // An archive is only fetched.
         let archive = said("app.tar.gz", Format::Archive, Vec::new(), SourceKind::GitHub);
         assert_eq!(archive[3], "Not sandboxed. It can access your files and anything else you can.");
