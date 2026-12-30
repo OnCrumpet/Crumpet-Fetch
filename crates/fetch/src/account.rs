@@ -19,6 +19,9 @@ pub struct SignIns {
     /// A GitHub token: a higher request allowance, and reports and recipes filed
     /// under the person's own name.
     pub github_token: String,
+    /// The sign-in that may only post what the person says of their apps (see
+    /// `github_answers` in the accounts crate): its token, and what renews it.
+    pub github_answers: String,
     /// The password of the person's own qBittorrent.
     pub qbittorrent_password: String,
     /// The key of the person's own Prowlarr or Jackett.

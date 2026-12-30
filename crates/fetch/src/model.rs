@@ -703,6 +703,12 @@ impl AppSummary {
             )
     }
 
+    /// Whether it belongs on this TV or handheld, also where only the people who use it
+    /// there say so (see `works_with`).
+    pub fn suits_here(&self, device: &crate::platform::Platform) -> bool {
+        self.suits_tv() || crate::works_with::known().suits(&self.id, device)
+    }
+
     /// The kind of device it was made for, where that is not a TV: "For phones" for
     /// what Android's stores carry or its makers made for touch, "For desktop" where
     /// its makers say it needs a mouse or a keyboard (a TV's screen is large). `None`
@@ -801,15 +807,24 @@ impl AppSummary {
     /// Where nothing says, nothing is said: it has a touch screen, and most have
     /// something to move a pointer with, so an app is not beyond use there.
     pub fn fit_here(&self, device: &crate::platform::Platform) -> Option<Fit> {
+        // What people say of it counts where nobody else says it works, and never for more
+        // than "it can be used": what it was made for is its makers' to say. Only asked
+        // where it could change something, as this is asked of every tile.
+        let people = || crate::works_with::known().suits(&self.id, device);
         if !device.handheld {
-            return self.fit(device.form_factor);
+            let fit = self.fit(device.form_factor);
+            let on_tv = device.form_factor == crate::platform::FormFactor::Tv;
+            return match fit {
+                Some(Fit::NotChecked | Fit::Phone | Fit::Desk) if on_tv && people() => Some(Fit::TvWorkable),
+                fit => fit,
+            };
         }
         let controls = crate::merge::driven(self);
         // (Its own listing's word alone: Valve tests the copy Steam sells, and what
         // stops that one, an anti-cheat say, need not be in another shop's.)
         if self.controls.deck_unsupported {
             Some(Fit::DeckUnsupported)
-        } else if controls.gamepad || controls.remote || controls.deck_playable {
+        } else if controls.gamepad || controls.remote || controls.deck_playable || people() {
             Some(Fit::WorksOnHandhelds)
         } else if controls.needs_mouse {
             Some(Fit::Desk)
@@ -1567,6 +1582,27 @@ mod tests {
         let mut app = AppSummary::new(AppId::parse("flathub:org.example.TriedDesk").unwrap(), "Tried");
         app.controls = Controls { phone_tested: true, needs_big_screen: true, ..Default::default() };
         assert_eq!(app.fit(FormFactor::Mobile), Some(Fit::Desk), "so does their word that it needs a desk");
+    }
+
+    #[test]
+    fn people_can_say_it_works_on_a_tv_and_never_that_it_was_made_for_one() {
+        use crate::platform::Platform;
+        use crate::works_with::tests::{known_of, FOR_THIS_TEST};
+        let (tv, desk) = (Platform::preset("android-tv").unwrap(), Platform::preset("windows-x64").unwrap());
+        let mut app = AppSummary::new(AppId::parse("fdroid:org.example.sofa").unwrap(), "Sofa");
+        assert_eq!((app.fit_here(&tv), app.suits_here(&tv)), (Some(Fit::Phone), false), "Android's stores are phones'");
+        let say = |yes, no| {
+            let known = known_of("fdroid:org.example.sofa", &[("android-tv", "tv-remote", "1.0", yes, 0, no)]);
+            FOR_THIS_TEST.set(Some(std::sync::Arc::new(known)));
+        };
+        say(9, 1);
+        assert_eq!((app.fit_here(&tv), app.suits_here(&tv)), (Some(Fit::TvWorkable), true));
+        assert_eq!((app.fit_here(&desk), app.suits_here(&desk)), (None, false));
+        // That it does not is told on its page. It takes nothing away here.
+        say(1, 9);
+        assert_eq!((app.fit_here(&tv), app.suits_here(&tv)), (Some(Fit::Phone), false));
+        app.controls.remote = true;
+        assert_eq!((app.fit_here(&tv), app.suits_here(&tv)), (Some(Fit::TvReady), true), "its makers' word stands");
     }
 
     #[test]
