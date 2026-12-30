@@ -253,6 +253,19 @@ pub fn by_word(system: &str, word: &str) -> Option<Word> {
     Some(if facts.name.is_empty() { Word::Starts } else { Word::Game(facts) })
 }
 
+/// The same for a game that was found: by its name, or by the short word its file goes by
+/// where the system has those.
+pub fn of_game(game: &super::Found) -> Option<Facts> {
+    let by_its_word = || match by_word(game.system.key, &super::stem(&game.path)) {
+        Some(Word::Game(facts)) => Some(facts),
+        _ => None,
+    };
+    match game.system.key {
+        "arcade" | "scummvm" => by_its_word().or_else(|| of(game.system.key, &game.name)), // (not shown)
+        system => of(system, &game.name),
+    }
+}
+
 /// The systems something is known for, by their keys.
 pub fn systems() -> HashSet<&'static str> {
     parts().keys().copied().collect()

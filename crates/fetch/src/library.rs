@@ -378,6 +378,10 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
+    /// The itch.io account the person signed in to, and what it owns. (Its key is in the
+    /// system's keyring: see `secrets`.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub itch: Option<crate::account::ItchAccount>,
     /// An Amazon account the person signed in to once, until it is forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amazon: Option<crate::account::AmazonAccount>,
@@ -654,6 +658,7 @@ impl Library {
             steam: one(&was.steam, &mine.steam, &theirs.steam),
             gog: one(&was.gog, &mine.gog, &theirs.gog),
             epic: one(&was.epic, &mine.epic, &theirs.epic),
+            itch: one(&was.itch, &mine.itch, &theirs.itch),
             amazon: one(&was.amazon, &mine.amazon, &theirs.amazon),
             library: list(
                 &was.library,

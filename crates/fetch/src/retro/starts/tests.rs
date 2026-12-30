@@ -43,7 +43,11 @@ impl Device {
             root: &root,
         };
         let places = emulators::Places { usual, apps: &apps };
-        Here { retroarch: RetroArch::find_on(on, &places.usual), emulators: emulators::find_on(on, &places) }
+        Here {
+            retroarch: RetroArch::find_on(on, &places.usual),
+            emulators: emulators::find_on(on, &places),
+            ..Here::default()
+        }
     }
 
     fn start(&self, game: &Found) -> Result<Start, Missing> {

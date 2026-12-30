@@ -723,9 +723,14 @@ impl Catalog {
                 .leaving_out_protondb(catalog.no_protondb.clone()),
         ));
         // And a made-up Epic, with a game given away.
-        catalog
-            .sources
-            .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
+        catalog.sources.push(Arc::new(
+            crate::source::epic::Epic::new(shared.clone(), &platform).owned_by(catalog.epic_owned.clone()),
+        ));
+        // And a made-up itch.io and FreeToGame (see `demo::games`).
+        catalog.sources.push(Arc::new(
+            crate::source::itch::Itch::new(shared.clone(), &platform).for_account(catalog.itch.clone()),
+        ));
+        catalog.sources.push(Arc::new(crate::source::freetogame::FreeToGame::new(shared, &platform)));
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
         catalog.keep_theirs();
@@ -756,7 +761,7 @@ impl Catalog {
         self.http.clone()
     }
 
-    fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
+    pub(crate) fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
         self.sources.iter().find(|s| s.kind() == kind).filter(|s| s.available_on(&self.platform)).ok_or_else(|| {
             Error::Unsupported(format!("{} is not available on {}", kind.label(), self.platform.os_name))
         })
@@ -990,15 +995,58 @@ impl Catalog {
     }
 
     /// The games other programs on this device installed (see [`crate::elsewhere`]), for
-    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, in the
-    /// demo (whose pictures are shown to others), or on a device made up for a test. It is no store that a search asks, so it is
-    /// not among [`Catalog::available_sources`]: a client on a computer offers the switch
-    /// ([`crate::elsewhere::offered_on`]). Reads the disk each time.
+    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, or on a
+    /// device made up for a test, and made-up ones in the demo (whose pictures are shown to
+    /// others). It is no store that a search asks, so it is not among
+    /// [`Catalog::available_sources`] (see [`Catalog::sources_to_switch`]). Reads the disk each
+    /// time.
     pub fn games_elsewhere(&self, places: &crate::elsewhere::Places) -> crate::elsewhere::Found {
-        let off = self.disabled.contains(&SourceKind::Elsewhere);
-        match off || self.made_up || self.platform.os != places.os {
-            true => Default::default(),
+        let found = crate::elsewhere::Found::default;
+        match self.disabled.contains(&SourceKind::Elsewhere) {
+            true => found(),
+            false if self.made_up => {
+                crate::elsewhere::Found { copies: crate::demo::games::games_elsewhere(), ..found() }
+            }
+            false if self.platform.os != places.os => found(),
             false => crate::elsewhere::look(places),
+        }
+    }
+
+    /// Is all in it invented ([`Catalog::demo`])? Nothing of the person's own is shown then.
+    pub fn is_made_up(&self) -> bool {
+        self.made_up
+    }
+
+    /// Every source a client offers a switch for on this device: those a search asks
+    /// ([`Catalog::available_sources`]), the person's own console games, and on a computer the
+    /// games other launchers have, which are one source.
+    pub fn sources_to_switch(&self) -> Vec<SourceKind> {
+        let mut all = self.available_sources();
+        let elsewhere = crate::elsewhere::offered_on(self.platform.os).then_some(SourceKind::Elsewhere);
+        for kind in [SourceKind::Retro].into_iter().chain(elsewhere) {
+            if !all.contains(&kind) {
+                all.push(kind);
+            }
+        }
+        all
+    }
+
+    /// What this device has to play the person's own console games with
+    /// ([`retro::starts::Here::look`](crate::retro::starts::Here::look)); in the demo, what
+    /// the made-up device has. Reads the disk: not on the thread that draws.
+    pub fn players(&self, dirs: &crate::dirs::Dirs) -> crate::retro::starts::Here {
+        match self.made_up {
+            true => crate::retro::starts::Here::demo(),
+            false => crate::retro::starts::Here::look(dirs),
+        }
+    }
+
+    /// What is known of one of the person's own console games: its kind, maker, year and
+    /// players. The first of a system takes some milliseconds: not on the thread that draws.
+    pub fn facts_of(&self, game: &crate::retro::Found) -> Option<crate::retro::facts::Facts> {
+        match self.made_up {
+            true => crate::demo::games::facts_of(game),
+            false => crate::retro::facts::of_game(game),
         }
     }
 

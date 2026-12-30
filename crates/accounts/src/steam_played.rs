@@ -145,6 +145,11 @@ pub fn keep(file: &Path, played: &[(u32, u64, u64)]) -> crumpet_fetch::error::Re
     crumpet_fetch::library::write_private(file, serde_json::to_string(played).unwrap_or_default().as_bytes())
 }
 
+/// Where that is kept, in Crumpet's settings folder (`Dirs::config`): one file for every app.
+pub fn file(config: &Path) -> std::path::PathBuf {
+    config.join("steam-played.json")
+}
+
 /// What [`keep`] wrote, by game. Nothing where there is no such file, or it is not ours.
 pub fn kept(file: &Path) -> HashMap<u32, Played> {
     let played: Vec<(u32, u64, u64)> =

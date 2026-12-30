@@ -216,7 +216,9 @@ fn a_launcher_that_is_gone_shows_nothing() {
     let through = found["epic:0a1b"].through.as_ref().unwrap();
     let told = why_not(&device.places, through).unwrap();
     assert_eq!(told.summary, "Heroic was not found on this device.");
-    assert_eq!(told.action, Action::OpenPage(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl")));
+    let Action::InstallFirst(first) = &told.action else { panic!("{told:?}") };
+    assert_eq!((first.name.as_str(), first.any.len()), ("Heroic", 1));
+    assert_eq!(first.any[0].to_string(), "flathub:com.heroicgameslauncher.hgl");
     std::fs::remove_dir_all(device.root.join("games/orchard")).unwrap();
     let told = why_not(&device.places, through).unwrap().about("Orchard");
     assert_eq!(told.summary, "Orchard is not where it was installed any more.");
@@ -812,7 +814,8 @@ fn one_switch_turns_all_of_it_off() {
     let found = catalog.games_elsewhere(&device.places);
     assert!(found.copies.is_empty() && found.unread.is_empty());
     let found = crate::Catalog::demo(platform).games_elsewhere(&device.places);
-    assert!(found.copies.is_empty(), "the demo shows nothing of the person's own");
+    let ids: Vec<String> = found.copies.iter().map(|copy| copy.id.to_string()).collect();
+    assert_eq!(ids, ["elsewhere:heroic/windmill-line", "elsewhere:heroic/copperfin", "elsewhere:lutris/12"]);
 }
 
 /// Of a Windows whose administrator forbade `reg`: it is told, and what files say is shown.

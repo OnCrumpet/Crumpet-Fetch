@@ -373,11 +373,16 @@ impl Policy {
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
     pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
+        self.nobody_vouches_for(&app.id)
+    }
+
+    /// The same where no more than its id is known.
+    pub fn nobody_vouches_for(&self, id: &crate::model::AppId) -> bool {
         let by_age = self.family_mode && self.up_to_age.is_some();
-        let source = app.id.source;
+        let source = id.source;
         let told_elsewhere = source == crate::model::SourceKind::GooglePlay || source.lists_nothing();
         let anyones = source.is_forge() || source == crate::model::SourceKind::Itch;
-        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(&app.id))
+        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(id))
     }
 }
 
