@@ -745,7 +745,7 @@ fn in_list(path: &Path) -> Vec<PathBuf> {
 /// (An `.m3u` may name `.cue` files.) What lies outside of a list's own folder is left out:
 /// nothing is looked for there. Each list is read once, however often it is named, and of
 /// all of them no more than [`super::PARTS`] files.
-fn made_of(game: &Path) -> Vec<PathBuf> {
+pub(super) fn made_of(game: &Path) -> Vec<PathBuf> {
     fn look(list: &Path, deep: usize, read: &mut HashSet<PathBuf>, made: &mut Vec<PathBuf>) {
         if deep > 2 || !read.insert(list.to_path_buf()) {
             return;

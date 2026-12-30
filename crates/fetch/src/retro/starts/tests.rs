@@ -85,7 +85,10 @@ fn each_program_is_handed_a_game_in_its_own_words() {
         let whole = games.at(file).display().to_string();
         let words: Vec<String> = words.split(' ').map(|word| word.replace('_', " ").replace('@', &whole)).collect();
         let words = words.iter().map(|word| word.replace("-dvd path", "-dvd_path")).collect::<Vec<_>>();
-        assert_eq!((start.program, start.args), (program.clone(), words), "{file}");
+        // (Windows takes both lines between the parts of a path.)
+        let line = |words: Vec<String>| words.join(" ").replace('\\', "/");
+        assert_eq!((start.program, start.args.len()), (program.clone(), words.len()), "{file}");
+        assert_eq!(line(start.args), line(words), "{file}");
         std::fs::remove_file(program).unwrap();
         assert!(device.start(&game).is_err());
     }
@@ -205,8 +208,8 @@ fn a_disc_in_several_files_is_handed_over_as_each_program_opens_it() {
     assert_eq!(why, Missing::Parts(vec!["Kite 2.cue".into()]));
     assert_eq!(why.words(), "Files of this game are missing: Kite 2.cue.");
     games.put("dreamcast/.discs/Kite 2.cue", b"FILE \"Kite 1.bin\" BINARY");
-    let first = games.at("dreamcast/.discs/Kite 1.cue").display().to_string();
-    assert_eq!(device.start(&kite).unwrap().args.last(), Some(&first));
+    let first = games.at("dreamcast/.discs/Kite 1.cue");
+    assert_eq!(Path::new(device.start(&kite).unwrap().args.last().unwrap()), first);
     // A list never leads out of its folder: what is there is not handed over, nor said to
     // be missing, as it was not looked for. Flycast reads the list itself.
     games.put("Else.bin", b"");
@@ -232,7 +235,9 @@ fn a_list_that_names_itself_over_and_over_is_read_once() {
     let ring = Found { path: games.put("dreamcast/Ring.m3u", lines.as_bytes()), ..tide };
     let begun = std::time::Instant::now();
     assert!(device.start(&ring).is_err());
-    // (Read again for each line it would be hours.)
+    // (Read again for each line it would be hours; and there is an end to it.)
+    let made = |lines: String| emulators::made_of(&games.put("dreamcast/Ring.m3u", lines.as_bytes())).len();
+    assert_eq!((made("Ring.m3u\n".repeat(3)), made("Tide.gdi\n".repeat(5000))), (3, 2000));
     assert!(begun.elapsed() < std::time::Duration::from_secs(20), "{:?}", begun.elapsed());
 }
 
