@@ -229,7 +229,15 @@ fn a_recording_that_says_something_absurd_of_itself_is_not_played() {
     let bytes = one_a_second();
     let from = From::new(move |_| {
         let (whole, body) = (Some(bytes.len() as u64), Box::new(Cursor::new(bytes.clone())));
-        Ok(Sound { codec: Codec::Ogg, address: String::new(), whole, from: 0, playing: Arc::default(), body })
+        Ok(Sound {
+            codec: Codec::Ogg,
+            address: String::new(),
+            plain_within: false,
+            whole,
+            from: 0,
+            playing: Arc::default(),
+            body,
+        })
     });
     let mut out = Vec::new();
     let mut reading = Reading::open(&from, false).unwrap();
@@ -241,7 +249,15 @@ fn a_recording_that_says_something_absurd_of_itself_is_not_played() {
 fn noise() -> From {
     From::new(|_| {
         let body = Box::new(std::io::repeat(0));
-        Ok(Sound { codec: Codec::Mp3, address: String::new(), whole: None, from: 0, playing: Arc::default(), body })
+        Ok(Sound {
+            codec: Codec::Mp3,
+            address: String::new(),
+            plain_within: false,
+            whole: None,
+            from: 0,
+            playing: Arc::default(),
+            body,
+        })
     })
 }
 
@@ -274,7 +290,7 @@ fn where_the_sound_was_found_can_be_told() {
     assert_eq!((from.found(), from.may_be_plain()), (None, false));
     let same = from.clone();
     assert!(Reading::open(&from, true).is_ok());
-    assert_eq!(same.found().as_deref(), lands);
+    assert_eq!(same.found().map(|found| (found.address, found.plain_within)), lands.map(|at| (at.to_string(), false)));
     assert!(From::address(server, "http://sound.example/tones.mp3", true).may_be_plain());
 }
 
@@ -283,7 +299,15 @@ fn hour() -> From {
     let bytes = std::fs::read("tests/sounds/tones.aac").unwrap().repeat(80);
     From::new(move |_| {
         let body = Box::new(Cursor::new(bytes.clone()));
-        Ok(Sound { codec: Codec::Aac, address: String::new(), whole: None, from: 0, playing: Arc::default(), body })
+        Ok(Sound {
+            codec: Codec::Aac,
+            address: String::new(),
+            plain_within: false,
+            whole: None,
+            from: 0,
+            playing: Arc::default(),
+            body,
+        })
     })
 }
 
@@ -313,7 +337,15 @@ fn titles_without_an_end_are_not_waited_for() {
     let gives = read.clone();
     let from = From::new(move |_| {
         let body = Box::new(Counts(gives.clone()));
-        Ok(Sound { codec: Codec::Mp3, address: String::new(), whole: None, from: 0, playing: Arc::default(), body })
+        Ok(Sound {
+            codec: Codec::Mp3,
+            address: String::new(),
+            plain_within: false,
+            whole: None,
+            from: 0,
+            playing: Arc::default(),
+            body,
+        })
     });
     assert!(Reading::open(&from, true).is_err());
     assert!(read.load(Ordering::Relaxed) < 2 * NO_SOUND, "{read:?}");

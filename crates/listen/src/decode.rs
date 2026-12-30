@@ -36,8 +36,17 @@ type Opens = dyn Fn(u64) -> Result<Sound> + Send + Sync;
 pub struct From {
     opens: Arc<Opens>,
     /// Where the sound itself was found the last time.
-    found: Arc<Mutex<Option<String>>>,
+    found: Arc<Mutex<Option<Found>>>,
     plain: bool,
+}
+
+/// Where the sound itself is, behind playlists and redirects: what another player can be
+/// handed. (It may lead there for a short while only.)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub address: String,
+    /// Another player may fetch some of it over a connection that is not encrypted.
+    pub plain_within: bool,
 }
 
 impl From {
@@ -50,13 +59,12 @@ impl From {
 
     fn open(&self, from: u64) -> Result<Sound> {
         let sound = (self.opens)(from)?;
-        *self.found.lock().unwrap() = Some(sound.address.clone());
+        *self.found.lock().unwrap() = Some(Found { address: sound.address.clone(), plain_within: sound.plain_within });
         Ok(sound)
     }
 
-    /// Where the sound itself is, behind playlists and redirects, once it was found: what
-    /// another player can be handed. (It may lead there for a short while only.)
-    pub fn found(&self) -> Option<String> {
+    /// Where it was found the last time. `None` until it was.
+    pub fn found(&self) -> Option<Found> {
         self.found.lock().unwrap().clone()
     }
 
@@ -99,7 +107,15 @@ impl From {
             let whole = Some(file.metadata()?.len());
             file.seek(SeekFrom::Start(from))?;
             let address = path.display().to_string();
-            Ok(Sound { codec: Codec::Unknown, address, whole, from, playing: Arc::default(), body: Box::new(file) })
+            Ok(Sound {
+                codec: Codec::Unknown,
+                address,
+                plain_within: false,
+                whole,
+                from,
+                playing: Arc::default(),
+                body: Box::new(file),
+            })
         })
     }
 }

@@ -557,6 +557,23 @@ fn the_pieces_of_a_live_stream_are_put_together() {
     assert!(heard.chunks(220).all(|piece| piece[1..] == sound[1..]));
 }
 
+/// Its pieces are asked for over https here. Another player would take them as they are
+/// written: whoever hands it the list has to know.
+#[test]
+fn a_list_that_names_pieces_without_encryption_says_so() {
+    for (piece, plain_within) in [("1.ts", false), ("http://a.example/1.ts", true)] {
+        let list = format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{piece}\n#EXT-X-ENDLIST\n");
+        let air = Air::default().with("https://a.example/l", "application/x-mpegurl", list).with(
+            "https://a.example/1.ts",
+            "video/mp2t",
+            transport(&[7; 220]),
+        );
+        let http: Arc<dyn Http> = Arc::new(air);
+        let sound = stream::open(&http, "https://a.example/l", 0, false).unwrap();
+        assert_eq!((sound.address.as_str(), sound.plain_within), ("https://a.example/l", plain_within));
+    }
+}
+
 #[test]
 fn a_live_stream_that_cannot_be_read_says_so() {
     for line in ["#EXT-X-KEY:METHOD=AES-128,URI=\"k\"", "#EXT-X-MAP:URI=\"init.mp4\""] {

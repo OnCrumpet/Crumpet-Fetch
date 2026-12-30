@@ -21,7 +21,7 @@ mod decode;
 mod player;
 mod speakers;
 
-pub use decode::{From, Reading, RATE};
+pub use decode::{Found, From, Reading, RATE};
 pub use player::{Do, Is, Item, Now, Player};
 #[cfg(target_os = "android")]
 pub use speakers::on_java;

@@ -56,6 +56,9 @@ pub struct Sound {
     pub codec: Codec,
     /// Where it came from in the end: for a file, what to ask for a later part of.
     pub address: String,
+    /// It is a list of pieces, some of them named with addresses that are not encrypted. They
+    /// are asked for over https here; another player takes them as they are written.
+    pub plain_within: bool,
     /// The bytes there are in the whole file. `None` for a station.
     pub whole: Option<u64>,
     /// Where in the file this starts.
@@ -181,7 +184,7 @@ fn sound(heard: Heard, path: &str) -> Sound {
         _ => heard.body,
     };
     let whole = heard.length.map(|length| length.saturating_add(heard.from));
-    Sound { codec, address: heard.landed, whole, from: heard.from, playing, body }
+    Sound { codec, address: heard.landed, plain_within: false, whole, from: heard.from, playing, body }
 }
 
 /// The first address a playlist names: M3U, a line that is no remark, or PLS, `File1=`.
@@ -355,7 +358,8 @@ fn pieces(http: &Arc<dyn Http>, list: &str, text: &str, plain: bool) -> Result<S
     while joined.ready.is_empty() && joined.more().map_err(broke_off)? {}
     let codec = joined.demux.codec;
     let playing = Arc::default();
-    Ok(Sound { codec, address: list, whole: None, from: 0, playing, body: Box::new(joined) })
+    let plain_within = now.addresses.iter().any(|piece| over_https(piece) != *piece);
+    Ok(Sound { codec, address: list, plain_within, whole: None, from: 0, playing, body: Box::new(joined) })
 }
 
 /// The pieces of a stream as one, fetched as they are read.
