@@ -20,6 +20,7 @@ use crate::http::Http;
 use crate::told::Told;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Where the person's choices, what they mean to watch and what is known of their servers
@@ -156,8 +157,42 @@ impl Theirs {
         all.filter(|(_, item)| !ask.leaves_out(item.min_age))
     }
 
+    /// The same, a few of everything first: each server's movies and each one's shows in
+    /// turn, or whoever has sixty movies would never see a show, nor a second server.
+    fn in_turn<'a>(&'a self, ask: &'a Ask, only: Option<Kind>) -> Vec<(&'a Shelf, &'a Item)> {
+        let mut heaps: Vec<VecDeque<(&Shelf, &Item)>> = Vec::new();
+        for (shelf, item) in self.items(ask).filter(|(_, item)| only.is_none_or(|only| only == item.kind)) {
+            let of = |(other, one): &(&Shelf, &Item)| {
+                other.software == shelf.software && other.server == shelf.server && one.kind == item.kind
+            };
+            match heaps.iter_mut().find(|heap| heap.front().is_some_and(of)) {
+                Some(heap) => heap.push_back((shelf, item)),
+                None => heaps.push(VecDeque::from([(shelf, item)])),
+            }
+        }
+        let mut all = Vec::new();
+        while all.len() <= MOST && heaps.iter().any(|heap| !heap.is_empty()) {
+            all.extend(heaps.iter_mut().filter_map(VecDeque::pop_front));
+        }
+        all
+    }
+
     fn marked(&self, title: &Title) -> bool {
         self.watchlist.iter().any(|marked| marked.is(title))
+    }
+
+    fn has(&self, title: &Title) -> bool {
+        self.servers().any(|shelf| shelf.find(title).is_some())
+    }
+
+    /// The person's own server that an address is at, as a picture's is: it is theirs alone,
+    /// and goes when they sign out there.
+    pub fn at_home(&self, address: &str) -> Option<&Shelf> {
+        self.shelves.iter().find(|shelf| {
+            let after = address.strip_prefix(shelf.address.as_str());
+            !shelf.address.is_empty()
+                && after.is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
+        })
     }
 }
 
@@ -188,11 +223,15 @@ pub struct Card {
     pub min_age: Option<u8>,
     /// The person has it on their own server.
     pub own: bool,
+    /// It was read from their server.
+    pub(super) of_theirs: bool,
     /// They mean to watch it.
     pub marked: bool,
     /// What is new of a show, and where.
     pub episode: Option<Fresh>,
     pub opens: Opens,
+    /// What else it is known by, for finding it among what the person has.
+    pub ids: Ids,
     /// A picture may be had for it: [`open::picture`], asked as the card comes into view.
     pub without_picture: Option<Box<Title>>,
 }
@@ -220,10 +259,12 @@ impl Card {
             logo: title.logo.clone(),
             score: title.score,
             min_age: title.min_age,
-            own: theirs.servers().any(|shelf| shelf.find(&title).is_some()),
+            own: theirs.has(&title),
+            of_theirs: false,
             marked: theirs.marked(&title),
             episode: None,
             opens: Opens::Page(title.id),
+            ids: title.ids.clone(),
             // (Movies have none beyond what the list brought.)
             without_picture: (title.poster.is_none() && title.id.kind == Kind::Show).then(|| Box::new(title)),
         }
@@ -233,6 +274,13 @@ impl Card {
     /// one that only the person's own server knows.
     pub fn title(&self) -> Option<Title> {
         let Opens::Page(id) = self.opens else { return None };
+        // (Its own number is among them, whoever else knows it.)
+        let mut ids = self.ids.clone();
+        match id.place {
+            Place::Tmdb => ids.tmdb = Some(id.number),
+            Place::TvMaze => ids.tvmaze = Some(id.number),
+            Place::Wikidata => ids.wikidata = Some(format!("Q{}", id.number)), // (not shown)
+        }
         Some(Title {
             id,
             name: self.name.clone(),
@@ -243,13 +291,17 @@ impl Card {
             backdrop: self.wide.clone(),
             score: self.score,
             min_age: self.min_age,
-            ids: Ids {
-                tmdb: (id.place == Place::Tmdb).then_some(id.number),
-                tvmaze: (id.place == Place::TvMaze).then_some(id.number),
-                wikidata: (id.place == Place::Wikidata).then(|| format!("Q{}", id.number)), // (not shown)
-                ..Ids::default()
-            },
+            ids,
         })
+    }
+
+    /// Say again whether the person has it or means to watch it, after either changed: a card
+    /// on the screen is not to be asked for anew for that.
+    pub fn renew(&mut self, theirs: &Theirs) {
+        let Some(title) = self.title() else { return };
+        self.marked = theirs.marked(&title);
+        // (One of the person's own server's cards is there because they have it.)
+        self.own = self.of_theirs || theirs.has(&title);
     }
 
     fn own(shelf: &Shelf, item: &Item, theirs: &Theirs) -> Card {
@@ -269,9 +321,11 @@ impl Card {
             score: None,
             min_age: item.min_age,
             own: true,
+            of_theirs: true,
             marked,
             episode: None,
             opens: id.map_or_else(|| Opens::Own(shelf.link(item)), Opens::Page),
+            ids: item.ids.clone(),
             without_picture: None,
         }
     }
@@ -284,10 +338,10 @@ fn is(title: &Title, item: &Item) -> bool {
 /// One row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// What the person means to watch.
-    Marked,
-    /// On the person's own servers.
-    Own,
+    /// What the person means to watch, or of it only the movies or the shows.
+    Marked(Option<Kind>),
+    /// On the person's own servers; again all of it, or one kind.
+    Own(Option<Kind>),
     /// Shows with a new episode today.
     Today,
     /// What a service has.
@@ -320,21 +374,25 @@ const SERVICES: usize = 6;
 impl Row {
     /// What tells it apart from the others.
     pub fn key(&self) -> String {
+        let of = |what: &str, only: &Option<Kind>| match only {
+            Some(kind) => format!("{what}-{}", kind.word()), // (not shown)
+            None => what.to_string(),
+        };
         match self {
-            Row::Marked => "marked".into(),                                      // (not shown)
-            Row::Own => "own".into(),                                            // (not shown)
-            Row::Today => "today".into(),                                        // (not shown)
+            Row::Marked(only) => of("marked", only), // (not shown)
+            Row::Own(only) => of("own", only),       // (not shown)
+            Row::Today => "today".into(),            // (not shown)
             Row::On(service, kind) => format!("{}-{}", service.id, kind.word()), // (not shown)
-            Row::OwnFound(_) => "own-found".into(),                              // (not shown)
-            Row::Found(_) => "found".into(),                                     // (not shown)
+            Row::OwnFound(_) => "own-found".into(),  // (not shown)
+            Row::Found(_) => "found".into(),         // (not shown)
         }
     }
 
     /// Its heading. A service's row has the service's name beside it ([`Row::service`]).
     pub fn title(&self) -> &'static str {
         match self {
-            Row::Marked => "To watch",
-            Row::Own | Row::OwnFound(_) => "On your own server",
+            Row::Marked(_) => "To watch",
+            Row::Own(_) | Row::OwnFound(_) => "On your own server",
             Row::Today => "New episodes today",
             Row::On(_, kind) => kind.label(),
             Row::Found(_) => "Movies and TV shows",
@@ -359,12 +417,16 @@ impl Row {
         };
         let of_cards = |cards: Vec<Card>| Shown { cards, here: true, ..Shown::default() };
         let mut shown = match self {
-            Row::Marked => {
+            Row::Marked(only) => {
                 let titles = theirs.watchlist.iter().map(|marked| &marked.title);
+                let titles = titles.filter(|title| only.is_none_or(|only| only == title.id.kind));
                 let shown = titles.filter(|title| !ask.leaves_out(title.min_age));
                 of_cards(shown.map(|title| Card::of(title.clone(), theirs)).collect())
             }
-            Row::Own => of_cards(theirs.items(ask).map(|(shelf, item)| Card::own(shelf, item, theirs)).collect()),
+            Row::Own(only) => {
+                let items = theirs.in_turn(ask, *only).into_iter();
+                of_cards(items.map(|(shelf, item)| Card::own(shelf, item, theirs)).collect())
+            }
             Row::OwnFound(words) => {
                 let plain = |text: &str| crate::meta::plain_name(&crate::absent::folded(text));
                 let said: Vec<String> = words.split_whitespace().map(plain).collect();
@@ -410,13 +472,16 @@ pub fn rows(ask: &Ask, services: &[Service], theirs: &Theirs, only: Option<Kind>
     let wanted = |kind: Kind| only.is_none_or(|only| only == kind);
     let mut rows = Vec::new();
     if theirs.watchlist.iter().any(|marked| wanted(marked.title.id.kind) && !ask.leaves_out(marked.title.min_age)) {
-        rows.push(Row::Marked);
+        rows.push(Row::Marked(only));
     }
     if theirs.items(ask).any(|(_, item)| wanted(item.kind)) {
-        rows.push(Row::Own);
+        rows.push(Row::Own(only));
     }
-    // (Who a show is for is not known of these.)
-    if wanted(Kind::Show) && !ask.policy.family_mode {
+    let on = switched_on(services, &theirs.choices);
+    // (Who a show is for is not known of these. And nobody is asked where no service is on
+    // that a new episode could be at.)
+    let could_be = on.iter().any(|service| service.has(Kind::Show) && !service.is_free_for_everyone());
+    if wanted(Kind::Show) && !ask.policy.family_mode && could_be {
         rows.push(Row::Today);
     }
     // Without a key most movies have no picture, and shows do: they come first then.
@@ -424,7 +489,6 @@ pub fn rows(ask: &Ask, services: &[Service], theirs: &Theirs, only: Option<Kind>
         Guide::Open => [Kind::Show, Kind::Movie],
         Guide::Streaming => [Kind::Movie, Kind::Show],
     };
-    let on = switched_on(services, &theirs.choices);
     // (What is free for everyone has its row however many services there are.)
     let (free, paid): (Vec<Service>, Vec<Service>) = on.into_iter().partition(Service::is_free_for_everyone);
     for service in paid.into_iter().take(SERVICES).chain(free) {
@@ -467,6 +531,17 @@ pub struct TitlePage {
     /// The names of services that have it and are switched off. (They are not among the
     /// offers, but it is worth a line that they would have it.)
     pub switched_off: Vec<String>,
+    /// Everyone who has it, on or off, in the order they were told.
+    offers: Vec<Offer>,
+}
+
+impl TitlePage {
+    /// Say again who has it, after the person signed in or out somewhere, switched a service
+    /// on or off or marked it: nobody is asked anew for that.
+    pub fn renew(&mut self, theirs: &Theirs) {
+        let details = Details { offers: std::mem::take(&mut self.offers), ..self.details.clone() };
+        *self = beside(theirs, details);
+    }
 }
 
 /// A title's page, with where the person has it already. `None` where Family mode leaves it
@@ -477,11 +552,13 @@ pub fn page(http: &dyn Http, ask: &Ask, theirs: &Theirs, id: TitleId) -> Result<
 
 fn beside(theirs: &Theirs, mut details: Details) -> TitlePage {
     let has = |offer: &Offer| theirs.choices.has(&format!("{}{}", super::services::PLUGIN, offer.service));
-    let (on, off): (Vec<Offer>, Vec<Offer>) = std::mem::take(&mut details.offers).into_iter().partition(has);
+    let offers = std::mem::take(&mut details.offers);
+    let (on, off): (Vec<Offer>, Vec<Offer>) = offers.iter().cloned().partition(has);
     details.offers = on;
     let mut switched_off: Vec<String> = off.into_iter().map(|offer| offer.name).collect();
     switched_off.dedup();
-    TitlePage { own: own(theirs, &details.title), marked: theirs.marked(&details.title), switched_off, details }
+    let (own, marked) = (own(theirs, &details.title), theirs.marked(&details.title));
+    TitlePage { own, marked, switched_off, offers, details }
 }
 
 /// Where the person has a title already.

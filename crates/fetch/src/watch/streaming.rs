@@ -47,6 +47,9 @@ const LANGUAGES: [&str; 4] = ["en", "es", "fr", "tr"];
 /// Lists change by the day, and each costs one of the month's questions.
 const LISTS: Duration = Duration::from_secs(2 * 24 * 3600);
 
+/// Where one title is asked for by its number.
+const ONE: &str = "https://api.movieofthenight.com/v4/shows/"; // (not shown)
+
 /// The connection with the key, behind the cache.
 struct WithKey<'a> {
     http: &'a dyn Http,
@@ -55,7 +58,13 @@ struct WithKey<'a> {
 
 impl Http for WithKey<'_> {
     fn get(&self, url: &str) -> Result<String> {
-        super::whole(self.http.get_with_key(url, "X-API-Key", self.key)?) // (not shown)
+        match self.http.get_with_key(url, "X-API-Key", self.key) {
+            Ok(said) => super::whole(said),
+            // (That it does not know a title is an answer too, and kept as one: asked again each
+            // time the page is opened, it would cost one of the month's questions each time.)
+            Err(Error::NotFound(_) | Error::Status { code: 404, .. }) if url.starts_with(ONE) => Ok("null".into()),
+            Err(e) => Err(e),
+        }
     }
 
     fn download(&self, url: &str, _: &std::path::Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
@@ -477,11 +486,7 @@ pub(super) fn show(http: &dyn Http, ask: &Ask, kind: Kind, ids: &Ids) -> Result<
             country(ask),
             in_language(ask)
         );
-        let (show, old) = match ask_for::<Show>(http, ask, &url, LISTS) {
-            Ok(found) => found,
-            Err(Error::NotFound(_) | Error::Status { code: 404, .. }) => continue,
-            Err(e) => return Err(e),
-        };
+        let (Some(show), old) = ask_for::<Option<Show>>(http, ask, &url, LISTS)? else { continue };
         let another = by_imdb && ids.tmdb.zip(show.number()).is_some_and(|(one, other)| one != other);
         if show.kind() == Some(kind) && !another {
             return Ok(Some((show, old)));
