@@ -9,7 +9,16 @@
   itch.io has given the app a number: `itch_account::client` is `None` until then.
 - `Format::ItchGame` (`Action::ItchGame`, `install::itch`): a game's files are unpacked into a
   folder of their own and started as its maker's `.itch.toml` says, one for Windows through
-  Proton. `my_games::Places` has a new field, `itch`.
+  Proton. An update keeps what was saved beside the game and is refused while the game runs.
+  `my_games::Places` has a new field, `itch`.
+- A game from itch.io shares a card with another store's only where the person owns it and its
+  maker's address there is the other store's maker, and none in `games::joined`: anybody puts
+  anything up. For that `AppSummary` has a new field, `owned`.
+- The version of an itch.io file has the day it was put up in it, "1.2 (2026-02-02)", and
+  `version::offers_newer` goes by that day.
 - `Catalog::console_games` lists games people make today for old consoles.
 - `Http::signed_leads_to` says where an address leads for whoever shows a key, without
-  showing the key to that place. `handoff::start_with_link` puts a link on the phone's page.
+  showing the key to that place. `handoff::start_with_link` puts a link on the phone's page,
+  which says so when something else than the code was pasted, and `ran_out` says when the time
+  for a sign-in was over. `http::download_signed` names only the host in an error.
+- A game that is running is not replaced by its own update, one from GOG for Linux neither.

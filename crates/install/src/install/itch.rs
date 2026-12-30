@@ -17,9 +17,14 @@
 //! **What starts it** is what the maker says in the file itch.io has for that (`.itch.toml`,
 //! <https://itch.io/docs/itch/integrating/manifest.html>): a program in the game's own folder
 //! and the words it is told. Nothing else in it is followed: not an address, not a program
-//! elsewhere, not what it wants installed first. Where there is none, the program is the one
-//! that looks most like it (see `guess`); where nothing does, the folder is shown and
-//! nothing is said to be installed.
+//! elsewhere, not what it wants installed first. Where nothing in it is called "play", the
+//! program is the one that looks most like it (see `start_in`); where nothing does, the folder
+//! is shown and nothing is said to be installed, unless a version that can be started is here,
+//! which then stays.
+//!
+//! **A newer version** is put in place of the older one with what the person saved beside that
+//! moved into it (see `gog::put_in_place`), never while the game is running, and by one of
+//! Crumpet's apps at a time.
 //!
 //! itch.io's own app can run a game shut off from the person's files. That is that app's, not
 //! something a game brings: here a game runs as any program does.
@@ -240,6 +245,8 @@ impl Setting<'_> {
         progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     ) -> Result<PathBuf> {
         let (installer, url) = (fresh.join(&start.program), &self.asset.url);
+        let started = crate::winrun::launcher_of(self.home);
+        let was = std::fs::read(&started).ok();
         let launcher =
             crate::winrun::install_in(self.home, self.http, self.dirs, url, &installer, self.accepted, progress)?;
         // Where nothing was installed it was the game itself, with an installer's marks. A copy of
@@ -249,7 +256,14 @@ impl Setting<'_> {
             return Ok(launcher);
         }
         let words: Vec<String> = crate::winrun::launcher_words(self.home).into_iter().skip(2).collect();
-        super::gog::put_in_place(fresh, into)?;
+        if let Err(e) = super::gog::put_in_place(fresh, into) {
+            // The one from before is there still, and is what is started again.
+            if let Some(was) = was {
+                std::fs::write(&started, was)?;
+                let _ = std::fs::remove_file(alone);
+            }
+            return Err(e);
+        }
         let program = into.join(&start.program);
         let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &words, program.parent())?;
         let _ = std::fs::remove_file(alone);

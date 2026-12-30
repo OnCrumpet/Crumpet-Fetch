@@ -703,6 +703,22 @@ fn what_looks_like_an_installer_and_is_the_game_is_started_beside_its_files() {
     assert!(home.join("game/g/save.dat").is_file());
 }
 
+/// Whatever is in its place is started: also where the game was begun while it was updated.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_begun_while_its_update_was_tried_stays_as_it_was() {
+    // (The stand-in has the game's folder open from its second start on.)
+    let begins = "cd \"$WINEPREFIX/../game\" 2>/dev/null && { sleep 5 >/dev/null 2>&1 & }\ntrue\n";
+    let shop = Shop::with_proton("itch-begun", begins);
+    let held = |data: &'static [u8]| zipped(&[("Tide.exe", 0o644, INSTALLER), ("data.pak", 0o644, data)]);
+    let program = shop.set_up("tide.zip", Os::Windows, held(b"one")).unwrap().file.unwrap();
+    let home = program.parent().unwrap();
+    assert!(shop.set_up("tide.zip", Os::Windows, held(b"two")).unwrap_err().to_string().contains("Close the game"));
+    assert_eq!(crate::winrun::started_by(home), Some(home.join("game/Tide.exe")));
+    assert_eq!(std::fs::read(home.join("game/data.pak")).unwrap(), b"one");
+    assert!(!home.join("Tide.exe").exists());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_newer_version_that_nothing_starts_leaves_the_one_that_works() {
