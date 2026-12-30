@@ -191,5 +191,7 @@ fn a_server_without_a_key_is_said_to_have_none() {
     let told = said(501);
     assert_eq!(told.summary, "This server has no key that works, so it cannot ask YouTube.");
     assert_eq!(told.action, crate::told::Action::None);
+    assert_eq!(said(404).summary, "This server gives no videos.");
+    assert_eq!(said(404).action, crate::told::Action::None);
     assert_eq!(said(503).action, crate::told::Action::TryAgain);
 }

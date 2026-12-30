@@ -60,7 +60,8 @@ make a project, switch **YouTube Data API v3** on for it, and under **Credential
 A key may ask 10,000 things a day, and two go into each channel. As an answer is kept a quarter
 of an hour, about 50 channels can be watched all day long, or 5,000 looked at once. (Fewer where
 people ask from all over the world: Cloudflare keeps the answers of each of its places apart.) One
-address can have 60 channels asked for in an hour, and everybody together about 30 a minute.
+address can have 60 channels asked for in an hour, and everybody together 30 a minute
+at each of those places.
 
 ## On Cloudflare
 
@@ -79,7 +80,9 @@ npx wrangler deploy
 ```
 
 The last one prints the server's address. `wrangler.toml` limits each network address to 30
-questions a minute, what is asked of Shopify and of YouTube by everybody together to 240 each at each of Cloudflare's places, and switches Cloudflare's logs off.
+questions a minute, what is
+asked by everybody together to 240 searches at Shopify and 30 channels at YouTube a minute, all at each of
+Cloudflare's places, and switches Cloudflare's logs off.
 
 ## On a machine of your own
 
