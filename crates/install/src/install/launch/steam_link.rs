@@ -222,22 +222,55 @@ pub fn wait_ready(homes: &[PathBuf], since: Option<std::time::SystemTime>, step:
 /// address, wait for it to be ready (a minute and a half at most), and hand it over
 /// again, without keeping the caller waiting.
 pub fn hand_over(address: &str, open: &(dyn Fn(&Path) -> Result<()> + Sync)) -> Result<()> {
-    let homes = homes();
+    let again = address.to_string();
+    ask_and_ask_again(homes(), &|| open(Path::new(address)), move || open_in_steam(Path::new(&again)))
+}
+
+/// The same for the Steam from Flathub asked by its own name, where another Steam is here
+/// that would get the address otherwise (`crumpet_fetch::elsewhere::start`). `homes` are
+/// the folders of that one's signs: that the other is running says nothing.
+pub(super) fn hand_to_flatpak(homes: Vec<PathBuf>, program: &Path, args: &[String]) -> Result<()> {
+    let (program, args) = (program.to_path_buf(), args.to_vec());
+    let ask = move || start(&program, &args, Duration::from_millis(2500));
+    ask_and_ask_again(homes, &ask.clone(), ask)
+}
+
+/// Is this the Steam from Flathub, asked by its name for an address?
+pub(super) fn asks_flatpak(args: &[String]) -> bool {
+    matches!(args, [run, id, address] if run == "run" && id == FLATPAK_ID && address.starts_with("steam://"))
+}
+
+/// Where the Steam from Flathub keeps its signs.
+pub(super) fn flatpak_home() -> Vec<PathBuf> {
+    homes().into_iter().filter(|home| home.to_string_lossy().contains("/.var/app/")).collect()
+}
+
+/// How often a Steam that is starting is looked at, and how long after its signs came it is
+/// asked again: its window is up a moment after its pipe. (Tests do not wait so long.)
+const PAUSES: (Duration, Duration) = match cfg!(test) {
+    true => (Duration::from_millis(10), Duration::from_millis(10)),
+    false => (Duration::from_secs(1), Duration::from_secs(3)),
+};
+
+/// What [`hand_over`] does: ask, and where that Steam was not running, ask again once it is.
+fn ask_and_ask_again(
+    homes: Vec<PathBuf>,
+    ask: &dyn Fn() -> Result<()>,
+    again: impl Fn() -> Result<()> + Send + 'static,
+) -> Result<()> {
     let unknown = homes.iter().all(|home| !home.exists());
     if !cfg!(target_os = "linux") || unknown || ready_in(&homes, None) {
-        return open(Path::new(address));
+        return ask();
     }
     let since = std::time::SystemTime::now();
-    open(Path::new(address))?;
+    ask()?;
     if WAITING.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
-    let address = address.to_string();
     std::thread::spawn(move || {
-        if wait_ready(&homes, Some(since), Duration::from_secs(1), Duration::from_secs(90)) {
-            // Its window is up a moment after its pipe: a little more, then again.
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = open_in_steam(Path::new(&address));
+        if wait_ready(&homes, Some(since), PAUSES.0, Duration::from_secs(90)) {
+            std::thread::sleep(PAUSES.1);
+            let _ = again();
         }
         WAITING.store(false, Ordering::SeqCst);
     });
