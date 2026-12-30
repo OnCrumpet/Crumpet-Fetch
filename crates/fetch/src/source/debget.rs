@@ -11,6 +11,8 @@
 //! What is installed is the maker's package, and from then on it is the system's (see
 //! `plan::PackageTool`).
 
+mod made_for;
+
 use super::hosts::{newest, only, Hosts};
 use super::kept_list::{best, each_file, KeptList, Part};
 use super::Source;
@@ -19,6 +21,7 @@ use crate::error::{Error, Result};
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Arch, LinuxFamily, Os, Platform};
+use made_for::MadeFor;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -62,12 +65,10 @@ fn set<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// What is known of a system without running an entry (see [`System::filled`]).
-const KNOWN: [&str; 3] = ["${UPSTREAM_CODENAME}", "${UPSTREAM_ID}", "${HOST_ARCH}"]; // (not shown)
-
-/// Is every variable in a text one that is known?
+/// Is every variable in a text one that is known (see [`System::filled`])?
 fn known(text: &str) -> bool {
-    let rest = KNOWN.iter().fold(text.to_string(), |rest, name| rest.replace(name, ""));
+    let named = ["${UPSTREAM_CODENAME}", "${UPSTREAM_ID}", "${HOST_ARCH}"]; // (not shown)
+    let rest = named.iter().fold(text.to_string(), |rest, name| rest.replace(name, ""));
     // (A part worked out by a command, "`" or "$(", is caught here too.)
     !rest.contains(['$', '`'])
 }
@@ -77,18 +78,19 @@ fn known(text: &str) -> bool {
 /// An entry may search once for each kind of processor. Any of them will do here: which
 /// of the files found is for this one is told from their names, as on a project's page.
 fn pattern(text: &str) -> String {
-    // A variable of the entry's own is anything at all.
-    let own = regex::Regex::new(r"\$\{[A-Za-z_]+[^}]*\}").expect("the pattern is a fixed one"); // (not shown)
+    // A variable that is not the processor is anything at all: which release of the system
+    // a file is for is told from its name as well (see [`made_for`]).
+    let other = regex::Regex::new(r"\$\{[A-Za-z_]+[^}]*\}").expect("the pattern is a fixed one"); // (not shown)
     let mut searched = Vec::new();
     for (_, after) in text.lines().filter_map(|line| line.split_once("browser_download_url.")) {
         let end = after.find("\\\"").or_else(|| after.find('"')).unwrap_or(after.len());
         let found = after[..end].trim_start_matches('*');
-        let found = own.replace_all(found, |held: &regex::Captures| match KNOWN.contains(&&held[0]) {
-            true => held[0].to_string(),
-            false => ".*".to_string(),
+        let found = other.replace_all(found, |held: &regex::Captures| match &held[0] {
+            "${HOST_ARCH}" => "${HOST_ARCH}".to_string(),
+            _ => ".*".to_string(),
         });
-        let plain = KNOWN.iter().fold(found.to_string(), |plain, name| plain.replace(name, "a")); // (not shown)
-        if regex::Regex::new(&plain).is_ok() && found.contains("deb") && known(&found) {
+        let plain = found.replace("${HOST_ARCH}", "amd64");
+        if regex::Regex::new(&plain).is_ok() && found.contains("deb") && !plain.contains('$') {
             searched.push(format!("(?:{found})")); // (not shown)
         }
     }
@@ -414,19 +416,23 @@ impl Source for DebGet {
                 let project = super::hosts::project_at(project)
                     .ok_or_else(|| Error::NotFound(format!("\"{project}\" is not a project")))?; // (not shown)
                 let releases = self.hosts.releases(&project)?;
-                let looked = regex::Regex::new(&format!("(?:{})$", self.system.filled(pattern, arch))).ok(); // (not shown)
-                                                                                                             // (It is looked for in the file's address, so a pattern may begin at the "/"
-                                                                                                             // before its name.)
+                let looked = regex::Regex::new(&format!("(?:{})$", pattern.replace("${HOST_ARCH}", arch))).ok(); // (not shown)
+                                                                                                                 // (It is looked for in the file's address, so a pattern may begin at the "/"
+                                                                                                                 // before its name.)
                 let named = |name: &str| {
                     looked.as_ref().is_some_and(|looked| !pattern.is_empty() && looked.is_match(&format!("/{name}")))
                 };
                 let mine = only(releases.clone(), |name| name.ends_with(".deb") && named(name));
                 // (The entry's own search did not find it: the project's packages, of
                 // which the one for this processor is chosen as on the project's page.)
-                Ok(match mine.is_empty() {
+                let mut mine = match mine.is_empty() {
                     true => only(releases, |name| name.ends_with(".deb")),
                     false => mine,
-                })
+                };
+                let this = MadeFor::system(self.system.id == "ubuntu", &self.system.codename); // (not shown)
+                mine.iter_mut().for_each(|release| this.choose(&mut release.assets));
+                mine.retain(|release| !release.assets.is_empty());
+                Ok(mine)
             }
             Place::Repository { base, suite, component } => {
                 let filled = |text: &str| self.system.filled(text, arch);
