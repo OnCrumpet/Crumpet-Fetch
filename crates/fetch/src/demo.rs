@@ -623,12 +623,14 @@ const AI_MODELS: [(&str, u64, u64, &str); 3] = [
     ("heronmark/Heron-3B-Instruct-GGUF", 3_000_000_000, 410_000, "other"),
 ];
 
+const MODELS_MADE: &str = "2026-06-14T09:00:00.000Z"; // (not shown)
+
 /// What a made-up Hugging Face says at this address.
 fn ai_models(rest: &str) -> Option<String> {
     let short = |id: &str| id.split_once('/').map(|(_, name)| name.trim_end_matches("-GGUF").to_string());
     let model = |&(id, numbers, downloads, licence): &(&str, u64, u64, &str)| {
         json!({
-            "id": id, "sha": "0123456789abcdef0123456789abcdef01234567", "createdAt": "2026-06-14T09:00:00.000Z",
+            "id": id, "sha": "0123456789abcdef0123456789abcdef01234567", "createdAt": MODELS_MADE,
             "downloads": downloads, "gated": false, "pipeline_tag": "text-generation",
             "tags": ["gguf", "conversational", format!("license:{licence}")],
             "gguf": { "total": numbers },
@@ -667,7 +669,7 @@ fn ai_models(rest: &str) -> Option<String> {
     let file = |ending: &str, bits: u64| {
         let name = format!("{}-{ending}.gguf", short(this.0).unwrap_or_default());
         let sum = hex(&Sha256::digest(payload_of(&name)));
-        json!({ "type": "file", "path": name, "size": this.1 * bits / 80, "lfs": { "oid": sum } })
+        json!({ "type": "file", "path": name, "size": this.1 * bits / 80, "lfs": { "oid": sum }, "lastCommit": { "date": MODELS_MADE } })
     };
     Some(Value::from(vec![file("Q4_K_M", 49), file("Q5_K_M", 57), file("Q8_0", 85)]).to_string())
 }
@@ -2040,6 +2042,10 @@ impl Http for DemoHttp {
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        // The days of the made-up models' files, asked for where Jan may be older than they are.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(&rest.replace("/paths-info/", "/tree/")).ok_or_else(|| Error::NotFound(url.into()));
+        }
         if url.starts_with("https://flathub.org/api/v2/search") {
             let query = serde_json::from_str::<Value>(body)
                 .ok()
