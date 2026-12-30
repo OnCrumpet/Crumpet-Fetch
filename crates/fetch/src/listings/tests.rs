@@ -144,6 +144,18 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest Run PS4",
         "New Example Quest - PlayStation 5",
         "New Example Quest: Deluxe Edition - PS5",
+        "Example Quest Master PS4",
+        "Example Quest Double PS4",
+        "Example Quest Open PS4",
+        "Example Quest - Edición Nightfall Seekers - PS5",
+        "[New Example Quest] Nintendo Switch",
+        "Nintendo Switch \"New Example Quest\"",
+        "NEW EXAMPLE QUEST PS4",
+        "Only Example Quest PS4",
+        "Example Quest 2中文版 - Nintendo Switch",
+        "Example Quest II中文版 - Nintendo Switch",
+        "Example Quest ナイトフォール通常版 PS5",
+        "Example Quest PS5 体験版",
         "Super Example Quest PS4",
         "Ultra Example Quest PS4",
         "Beyond Example Quest PS5",
@@ -185,6 +197,13 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest PS4 d'occasion",
         "Example Quest 20th Anniversary Edition PS4",
         "Brand New Example Quest PS5",
+        "NEW Example Quest PS5",
+        "Example Quest PS4 Same Day Shipping",
+        "Example Quest PS4 Japan Import",
+        "Example Quest PS4 Loose",
+        "Example Quest - PS4 - Rated 12 - UK Seller",
+        "Example Quest PS4 Open Box",
+        "Example Quest 中文版 PS5",
         "Example Quest - Limited Run #23 - PS4",
         "Example Quest - PS4 - Fast Shipping - In Stock",
         "Example Quest PS5 Asia English",
@@ -205,7 +224,21 @@ fn another_thing_of_the_same_name_is_left_out() {
         assert!(!kept(not, &film("Example Night")), "{not}");
     }
     assert!(kept("Example Quest: Nightfall Edition - PS5", &wanted));
-    assert!(!kept("Red Example Night 4K Ultra-HD", &film("Example Night")));
+    for not in [
+        "Red Example Night 4K Ultra-HD",
+        "Only Example Night Blu-ray",
+        "Run Example Night Run Blu-ray",
+        "Open Example Night (Blu-ray)",
+        "The Example Night Run (Blu-ray)",
+    ] {
+        assert!(!kept(not, &film("Example Night")), "{not}");
+    }
+    // (A box of films has them all in it, and names no other.)
+    for held in
+        ["Example Night Collection Blu-ray", "Example Night - 4K - Fast Shipping", "Example Night 4K Japan Import"]
+    {
+        assert!(kept(held, &film("Example Night")), "{held}");
+    }
     // A dash within the name is part of it.
     let dashed = game("Example-Hero");
     assert!(kept("Example-hero - Sony PlayStation 2 (PS2)", &dashed) && kept("PS5-Example Hero", &dashed));
@@ -519,6 +552,14 @@ fn a_copy_is_new_only_where_its_shop_says_so() {
         "Example Quest PS5 Occasion",
         "Example Quest PS5 (d'occasion)",
         "Example Quest PS5 (gebrauchte)",
+        "Example Quest PS5 (usagé)",
+        "Example Quest PS5 (usados)",
+        "Example Quest PS5 (Reconditionné)",
+        "Example Quest PS5 (Segunda Mano)",
+        "Example Quest PS5 (Pre-Played)",
+        "Example Quest PS5 Loose",
+        "Example Quest PS5 Disc Only",
+        "Example Quest PS5 Like New",
         "Example Quest PS5 (Open Box)",
         "Example Quest PS5 (中古品)",
         "Example Quest PS5 (Pre-owned)",
@@ -527,6 +568,12 @@ fn a_copy_is_new_only_where_its_shop_says_so() {
     ] {
         assert_eq!(state(title, ""), Condition::Used, "{title}");
         assert_eq!(state(title, "new"), Condition::Used, "{title}");
+    }
+    // Told of as one is that was handled, "new" is not believed.
+    for title in
+        ["Example Quest PS5 Tested", "Example Quest PS5 - Very Good Condition", "Example Quest PS5 Tested Working"]
+    {
+        assert_eq!(state(title, "new"), Condition::Unsaid, "{title}");
     }
 }
 
