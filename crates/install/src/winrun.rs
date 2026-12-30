@@ -1269,7 +1269,8 @@ pub fn install_in(
         });
     let mut recipe = picked.map(|offer| offer.recipe.clone());
     if let Some(theirs) = recipe.as_mut().filter(|recipe| only_ours && !owed_by(recipe, accepted).is_empty()) {
-        let followed = recipe_of(folder).as_deref() == Some(theirs.id.as_str());
+        // (Once set up: a first try that failed leaves the recipe's name behind too.)
+        let followed = is_set_up(folder) && recipe_of(folder).as_deref() == Some(theirs.id.as_str());
         let what = if followed { "pieces" } else { "run recipe" }; // (not shown)
         let note = format!("Left out {}'s {what}: licences not accepted", theirs.name); // (not shown)
         crate::install::journal::note(note);
@@ -2179,6 +2180,11 @@ mod tests {
         install(&NoNet, &dirs, url, &installer, &[one], &mut |_, _| true).unwrap();
         let told = std::fs::read_to_string(folder.join("told")).unwrap();
         assert!(told.contains("winetricks corefonts") && !told.contains("d3dcompiler"), "{told}");
+        // Nor is it one where the first try got no further than the recipe.
+        std::fs::remove_file(folder.join(RUN)).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap();
+        assert_eq!(recipe_of(&folder), None);
+        std::fs::write(recipe_file(&folder), &set).unwrap();
         // Not set up by it before, it is done without.
         std::fs::remove_file(recipe_file(&folder)).unwrap();
         std::fs::remove_file(folder.join("told")).unwrap();
