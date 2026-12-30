@@ -478,6 +478,26 @@ fn one_games_own_folder_may_be_chosen() {
     assert_eq!(ember.games[0].path, folder.at("dos/Ember"));
     assert_eq!(listed(&look_at_all(&[folder.at("dos/More")])), [("Kite", "dos")]);
     assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember"), folder.at("dos")])).len(), 2);
+    // (A folder of its own that is no game does not make it less one.)
+    folder.put("dos/Ember/DATA/EMBER.DAT", b"");
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember")])), [("Ember", "dos")]);
+}
+
+#[test]
+fn a_chosen_folder_of_several_games_is_not_taken_for_one() {
+    let folder = Folder::new("several");
+    folder.put("scummvm/English/Moss Row/MOSS.000", b"");
+    folder.put("scummvm/English/Salt/salt.scummvm", b"salt");
+    folder.put("scummvm/English/desktop.ini", b"");
+    let english = look_at_all(&[folder.at("scummvm/English")]);
+    assert_eq!(listed(&english), [("Moss Row", "scummvm"), ("Salt", "scummvm")]);
+    // A menu beside the games that starts them.
+    folder.put("pc/Old/MENU.BAT", b"");
+    folder.put("pc/Old/Ember/EMBER.EXE", b"");
+    folder.put("pc/Old/Kite/KITE.EXE", b"");
+    let old = look_at_all(&[folder.at("pc/Old")]);
+    let games: Vec<&str> = listed(&old).into_iter().map(|(name, _)| name).collect();
+    assert!(games.contains(&"Ember") && games.contains(&"Kite") && !games.contains(&"Old"), "{games:?}");
 }
 
 #[test]

@@ -333,9 +333,15 @@ fn gather(folders: &[PathBuf], asked: Asked) -> Shelf {
     let mut wholes: Vec<folders::Whole> = Vec::new();
     for folder in folders {
         match folder.is_dir() {
-            // (Someone may choose the folder of one game: "dos/Ember".)
+            // (Someone may choose the folder of one game: "dos/Ember". But "pc/Old" may as well
+            // hold several, with a menu beside them; and of ScummVM's games any file makes a
+            // folder one, so that it cannot be told there.)
             true => {
                 let holder = of_folder(folder, asked).is_none().then(|| start(folder)).flatten();
+                let holder = holder.filter(|system| {
+                    let several = || folders_in(folder).iter().any(|inner| folders::whole(inner, holder).is_some());
+                    system.key == "dos" && !several()
+                });
                 match asked.0.then(|| folders::whole(folder, holder)).flatten() {
                     Some(game) => wholes.push(game),
                     None => waiting.push((folder.clone(), start(folder), 0)),
