@@ -974,6 +974,11 @@ fn upgrade(
     if wanted.is_empty() && others > 0 {
         return Ok(());
     }
+    // Only games in the cloud: nothing was looked at, so nothing is said to be up to date.
+    if wanted.is_empty() && !state.library.is_empty() {
+        println!("There is nothing to update.");
+        return Ok(());
+    }
     let apps: Vec<_> = wanted.iter().filter_map(|a| Some((AppId::parse(&a.id)?, a.version.clone()))).collect();
     let statuses = catalog.check_updates(&apps);
     let (mut done, mut failed) = (0, 0);

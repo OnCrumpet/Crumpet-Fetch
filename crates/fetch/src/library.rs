@@ -117,6 +117,11 @@ pub struct Favourite {
     /// vets its source, since whoever wrote the list chose it, not the person.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub brought: bool,
+    /// Its source, or its entry in the library until that was removed, said it is for adults
+    /// (see [`InstalledApp::adult`]): of a game from a place that is no source any more,
+    /// nothing else says so (see `source::theirs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adult: bool,
 }
 
 impl Favourite {
@@ -127,6 +132,7 @@ impl Favourite {
             author: app.author.clone(),
             summary: app.summary.clone(),
             brought: false,
+            adult: app.adult,
         }
     }
 }
@@ -926,6 +932,10 @@ impl Library {
     pub fn remove(&mut self, id: &str) -> Option<InstalledApp> {
         let index = self.library.iter().position(|a| same_app(&a.id, id))?;
         let removed = self.library.remove(index);
+        // Still marked: that it is for adults is not forgotten with the entry.
+        for favourite in self.favourites.iter_mut().filter(|marked| removed.adult && same_app(&marked.id, id)) {
+            favourite.adult = true;
+        }
         // What was put into it went with it: no longer in the library either.
         self.library.retain(|a| a.inside.is_empty() || !a.inside.eq_ignore_ascii_case(id));
         Some(removed)
@@ -1380,6 +1390,7 @@ mod tests {
             author: "ann".into(),
             summary: String::new(),
             brought: false,
+            adult: false,
         }];
         let before = library.clone();
         assert!(library.follow_rename(&old, &new));

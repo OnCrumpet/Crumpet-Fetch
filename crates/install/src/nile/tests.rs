@@ -110,7 +110,7 @@ fn device(name: &str) -> Device {
     std::fs::write(program(&dirs), "").unwrap();
     std::fs::create_dir_all(dirs.config.join(WINDOW)).unwrap();
     let file = dirs.config.join("library.json");
-    // As version 0.12 wrote it.
+    // As version 0.13 wrote it.
     let library = serde_json::json!({
         "amazon": { "name": "Ada", "owned": [{ "key": "0a1b-2c", "title": "Tidewater" }] },
         "library": [{ "id": "amazon:0a1b-2c", "name": "Tidewater", "version": "latest" }],
@@ -405,7 +405,7 @@ fn a_new_library_does_not_take_the_parts_from_the_games_that_are_here() {
     assert!(!home(&device.dirs).exists() && other.is_dir());
 }
 
-/// As version 0.12 wrote it to a game's launcher.
+/// As version 0.13 wrote it to a game's launcher.
 const SDK_PATH: &str = "#!/bin/sh\nexport AMAZON_GAMES_SDK_PATH='/a/Amazon/.nile/data/SDK'\n";
 
 /// The way a game is kept on Windows, and what goes with the last one.
