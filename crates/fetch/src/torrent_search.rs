@@ -225,7 +225,7 @@ fn is_only_an_offer(program: &Path) -> bool {
 fn put_in_since() -> Option<PathBuf> {
     let own = std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("Programs").join("Python"));
     let all = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    let mut found: Vec<PathBuf> = own
+    let found: Vec<PathBuf> = own
         .into_iter()
         .chain(all)
         .filter_map(|folder| std::fs::read_dir(folder).ok())

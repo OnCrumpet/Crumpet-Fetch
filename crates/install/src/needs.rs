@@ -392,6 +392,7 @@ mod tests {
 
     /// What runs programs for Windows needs Python, and a client hears of it beforehand.
     #[test]
+    #[cfg(unix)]
     fn python_is_asked_for_before_what_cannot_be_set_up_without_it() {
         use crumpet_fetch::model::Asset;
         let root = std::env::temp_dir().join(format!("bilby-needs-python-{}", std::process::id()));
