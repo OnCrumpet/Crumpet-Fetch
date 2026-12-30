@@ -547,6 +547,7 @@ impl Machine for Remote {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use crate::test_program::a_program;
     use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
     use russh::{Channel, ChannelId};
     use std::os::fd::AsFd;
@@ -567,7 +568,9 @@ mod tests {
     }
 
     /// A computer with an SSH of its own, on this one: it lets in who has the password, or a
-    /// key on its list, and runs what it is told in its own home folder.
+    /// key on its list, and runs what it is told in its own home folder. It says that it is a
+    /// Linux, whatever the tests run on: everything on this side of the connection is tried on a
+    /// Mac too, and what is done on the other side to get in and out is plain `sh`.
     struct Cellar {
         home: PathBuf,
         address: String,
@@ -696,6 +699,7 @@ mod tests {
                 .arg("-c")
                 .arg(String::from_utf8(line.to_vec()).unwrap())
                 .env("HOME", &self.home)
+                .env("PATH", format!("{}:{}", self.home.join("bin").display(), std::env::var("PATH").unwrap()))
                 .process_group(0)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
@@ -739,10 +743,13 @@ mod tests {
         }
     }
 
+    const LINUX: &str = "#!/bin/sh\n[ \"$1\" = -n ] && echo cellar.home || echo Linux\n";
+
     fn cellar(name: &str, at: &str, seed: u8, only_asks: bool) -> Cellar {
         let home = std::env::temp_dir().join(format!("crumpet-cellar-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
-        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(home.join("bin")).unwrap();
+        a_program(&home.join("bin/uname"), LINUX);
         let mut config = server::Config::default();
         config.keys = vec![Key::of(&[seed; 32]).0];
         config.auth_rejection_time = Duration::ZERO;
@@ -792,7 +799,8 @@ mod tests {
             let wrong = Remote::add(&there.address, "ada", "a guess", key()).err().unwrap();
             assert!(wrong.to_string().contains("isn't right"), "{wrong}");
             let added = Remote::add(&there.address, "ada", "correct horse", key()).unwrap();
-            assert!(!added.known().name.is_empty() && added.known().key.starts_with("ssh-ed25519 "));
+            assert_eq!(added.known().name, "cellar");
+            assert!(added.known().key.starts_with("ssh-ed25519 "));
             let list = || std::fs::read_to_string(there.home.join(".ssh/authorized_keys")).unwrap();
             assert_eq!(list().lines().count(), 2, "{}", list());
             assert!(list().lines().nth(1).unwrap().starts_with("restrict,port-forwarding,"));
@@ -808,6 +816,16 @@ mod tests {
             let out = Remote::new(added.known().clone(), key()).ask(&["true"]).err().unwrap();
             assert!(out.to_string().contains("doesn't let this device in"), "{out}");
         }
+    }
+
+    /// Server apps run on Linux: anything else is told so, and keeps no key of this device's.
+    #[test]
+    fn a_computer_that_is_no_linux_is_not_added() {
+        let there = cellar("mac", "127.0.0.1:0", 1, false);
+        a_program(&there.home.join("bin/uname"), &LINUX.replace("Linux", "Darwin"));
+        let why = Remote::add(&there.address, "ada", "correct horse", key()).err().unwrap();
+        assert!(why.to_string().contains("can't run home server apps"), "{why}");
+        assert!(!there.home.join(".ssh").exists());
     }
 
     impl Remote {
@@ -853,7 +871,7 @@ mod tests {
         assert_eq!(far.ask(&["no-such-program"]).unwrap().code, 127);
         // Called off: stopped over there too.
         let file = there.home.join("still");
-        let script = format!("while :; do date +%s%N > '{}'; sleep 0.05; done", file.display());
+        let script = format!("n=0; while :; do n=$((n+1)); echo $n > '{}'; sleep 0.05; done", file.display());
         let started = std::time::Instant::now();
         let going = || started.elapsed() < Duration::from_millis(600);
         assert!(matches!(far.run(&["sh", "-c", &script], "", &going), Err(Error::Cancelled)));

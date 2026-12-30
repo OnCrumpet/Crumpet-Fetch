@@ -82,7 +82,11 @@ if [ -f "$STATE/left" ]; then
         if [ -d "$at" ]; then PATH="${PATH#*:}" rm -f "$at/library" "$at/version"; fi
       done; done
     fi
-    : > "$STATE/cut"; kill -9 "$PPID"; exit 1
+    : > "$STATE/cut"
+    # (Some `sh`, such as bash, run a script's last command in their own place. It is over then
+    # when this is, and what started this one is the tests.)
+    [ "$PPID" = "$TESTS" ] || kill -9 "$PPID"
+    exit 1
   fi
   echo $((left - 1)) > "$STATE/left"
 fi
@@ -162,6 +166,7 @@ impl Box_ {
         let mut command = Command::new(words[0]);
         let path = format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap());
         command.args(&words[1..]).env("PATH", path).env("STATE", self.root.join("state"));
+        command.env("TESTS", std::process::id().to_string());
         command.env("XDG_DATA_HOME", self.root.join("data")).env("XDG_CONFIG_HOME", self.root.join("config"));
         command
     }
