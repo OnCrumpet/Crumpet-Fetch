@@ -12,6 +12,7 @@
 //! Applications/Windows/.runner/umu-run      the launcher, checked against a pinned SHA-256
 //! Applications/Windows/<app>/prefix/        its own Windows: nothing is shared between apps
 //! Applications/Windows/<app>/run            what starts it; the app menu's entry runs this
+//! Applications/Windows/.protons/            Proton-CachyOS, where it was chosen (see `protons`)
 //! Applications/Windows/.settings            how Windows programs are run, in general
 //! Applications/Windows/<app>/settings       and what this one program does differently
 //! Applications/Windows/<app>/recipe         what its run recipe sets, where it has one
@@ -61,7 +62,14 @@ pub enum Proton {
     Standard,
     /// GE-Proton, a community build with newer fixes: some games need it.
     Ge,
+    /// Proton-CachyOS, tuned by the makers of CachyOS (see `protons`). Where it is not here,
+    /// a program runs on what it would without this.
+    Cachyos,
 }
+
+/// The line that chooses Proton-CachyOS: from beside the Windows folders, wherever they are.
+/// Only where it is there, or `umu-run` would start nothing.
+const CACHYOS_LINE: &str = "[ -r \"$WINEPREFIX/../../.protons/cachyos/toolmanifest.vdf\" ] && export PROTONPATH=\"$WINEPREFIX/../../.protons/cachyos\"";
 
 /// How Windows programs are run: in general, or what one program does differently.
 /// What a program does not say, it takes from the general choices.
@@ -93,6 +101,7 @@ impl Choices {
             Proton::Unset => {}
             Proton::Standard => text.push_str("unset PROTONPATH\n"), // (not shown)
             Proton::Ge => text.push_str("export PROTONPATH=GE-Proton\n"),
+            Proton::Cachyos => text.push_str(&format!("{CACHYOS_LINE}\n")),
         }
         match self.overlay {
             None => {}
@@ -114,6 +123,7 @@ impl Choices {
             match line.trim() {
                 "unset PROTONPATH" => choices.proton = Proton::Standard, // (not shown)
                 "export PROTONPATH=GE-Proton" => choices.proton = Proton::Ge,
+                CACHYOS_LINE => choices.proton = Proton::Cachyos,
                 "export MANGOHUD=1" => choices.overlay = Some(true),
                 "unset MANGOHUD" => choices.overlay = Some(false), // (not shown)
                 "CRUMPET_GAMEMODE=1" => choices.gamemode = Some(true),
@@ -782,6 +792,7 @@ pub fn write_recipe(folder: &Path, recipe: &crumpet_fetch::runrecipe::RunRecipe)
 pub fn proton_for(folder: &Path) -> Option<&'static str> {
     match proton_chosen(folder) {
         Proton::Ge => Some("GE-Proton"),
+        Proton::Cachyos => folder.parent().and_then(crate::protons::in_use).map(|_| crate::protons::CACHYOS),
         _ => None,
     }
 }
@@ -798,6 +809,11 @@ fn on_the_chosen_proton(command: &mut std::process::Command, folder: &Path) {
         Proton::Unset => {}
         Proton::Standard => drop(command.env_remove("PROTONPATH")),
         Proton::Ge => drop(command.env("PROTONPATH", "GE-Proton")),
+        Proton::Cachyos => {
+            if let Some(here) = folder.parent().and_then(crate::protons::in_use) {
+                command.env("PROTONPATH", here);
+            }
+        }
     }
 }
 
@@ -1180,6 +1196,20 @@ pub fn install_in(
     }
     crate::install::stage::on(Stage::GettingReady);
     let runner = runner_to_install_with(http, dirs, progress)?;
+    // The Proton the person chose, where `umu-run` does not fetch that one itself. Without
+    // it, the program is set up on the one it would have otherwise.
+    if proton_chosen(folder) == Proton::Cachyos {
+        let mut coming = |done: u64, total: Option<u64>| {
+            crate::install::stage::on(Stage::DownloadingProton(done));
+            progress(done, total)
+        };
+        match crate::protons::put_in(http, dirs, &mut coming) {
+            Ok(_) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => crate::install::journal::note(format!("{} could not be had: {e}", crate::protons::CACHYOS)),
+        }
+        crate::install::stage::on(Stage::GettingReady);
+    }
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
     let before = Before::of(folder);
