@@ -2505,8 +2505,9 @@ impl Catalog {
                 None => crate::servers::other_half(id),
             },
         };
-        let here = |id: &AppId| sources.contains(&id.source) && !(linux && borrows(id.source));
-        let mut app = candidates.iter().filter(|id| here(id)).find_map(|id| self.glance(id).ok())?.0;
+        let here = candidates.iter().filter(|id| sources.contains(&id.source));
+        let mut read = here.filter_map(|id| self.glance(id).ok()).map(|(app, _)| app);
+        let mut app = read.find(|app| !(linux && borrows(app)))?;
         self.name_as_listed(&mut app);
         self.for_anybody(&mut app);
         (!self.left_out(&app)).then_some(app)

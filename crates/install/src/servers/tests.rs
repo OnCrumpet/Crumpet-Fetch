@@ -429,7 +429,7 @@ fn a_connection_that_drops_once_throws_nothing_away() {
         podman.mend("jellyfin", &mut |_| true).unwrap();
         let found = podman.find("jellyfin").unwrap().unwrap();
         assert_eq!((found.state, found.unfinished), (State::Running, false), "after {after}");
-        assert!(here.kept().1 != "" && found.installed.app.version.starts_with(&here.kept().0), "after {after}");
+        assert!(!here.kept().1.is_empty() && found.installed.app.version.starts_with(&here.kept().0), "after {after}");
         if whole {
             assert!(after > 15, "{after}");
             break;

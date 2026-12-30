@@ -522,7 +522,7 @@ impl Machine for Remote {
                         }
                     });
                 }
-            })
+            });
         });
         ways.insert(port, here);
         Ok(format!("http://127.0.0.1:{here}")) // (not shown)
@@ -597,8 +597,11 @@ mod tests {
     struct Guard {
         home: PathBuf,
         only_asks: bool,
-        given: Arc<Mutex<BTreeMap<ChannelId, tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>>>,
+        given: Arc<Mutex<BTreeMap<ChannelId, Given>>>,
     }
+
+    /// Where what comes in for a program goes; nothing more, at its end.
+    type Given = tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>;
 
     impl server::Handler for Guard {
         type Error = russh::Error;
@@ -749,6 +752,7 @@ mod tests {
         let guard = Guard { home: home.clone(), only_asks, given: Arc::default() };
         let inside: Arc<Mutex<Vec<std::net::TcpStream>>> = Arc::default();
         let came = inside.clone();
+        #[allow(clippy::async_yields_async)] // (To be ended later, and not waited for.)
         let door = wait(async move {
             tokio::spawn(async move {
                 while let Ok((from, _)) = door.accept().await {

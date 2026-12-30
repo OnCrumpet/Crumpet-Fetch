@@ -245,7 +245,7 @@ impl Nas {
     fn said(&self, what: &str, with: Value) -> Result<Value> {
         let mut inside = hold(&self.0);
         // (Not reached is said in both ways: by the connection, and to the person.)
-        let told = inside.left == Some(0) && inside.asked.len() % 2 == 0;
+        let told = inside.left == Some(0) && inside.asked.len().is_multiple_of(2);
         let gone = || match told {
             true => Told::new("That TrueNAS doesn't answer.").into(),
             false => Error::Network("The power went.".into()),
