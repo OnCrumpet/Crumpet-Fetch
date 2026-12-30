@@ -440,6 +440,15 @@ mod planning_and_installing {
         }
         assert!(store_link_ok("macappstore://apps.apple.com/app/id6746662575"));
         assert_eq!(opened.borrow().len(), 1);
+        // A model handed to PocketPal AI where that is not installed: it is what goes in first.
+        let model =
+            link("pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf");
+        let nobody = |_: &Path| Err(Error::Unsupported("Nothing on this device can show that address.".to_string()));
+        let missing = execute(&made, &model, &Fake(b""), &dirs, &nobody, &mut |_, _| true).unwrap_err();
+        let Error::Told(told) = missing else { panic!("{missing}") };
+        assert!(matches!(&told.action, crumpet_fetch::told::Action::InstallFirst(app) if app.name == "PocketPal AI"));
+        let outcome = execute(&made, &model, &Fake(b""), &dirs, &open, &mut |_, _| true).unwrap();
+        assert!(outcome.message.starts_with("PocketPal AI is taking it"), "{}", outcome.message);
         let mac = link("macappstore://apps.apple.com/app/id1");
         assert_eq!(plan(&mac, mac.info.as_ref().unwrap(), &platform).verb, "Get on the App Store");
         // The Microsoft Store: its own scheme and a product id, nothing else after it.
@@ -458,6 +467,11 @@ mod planning_and_installing {
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));
         assert!(!store_link_ok("https://play.google.com/store/search?q=firefox"));
+        let model = "pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf";
+        assert!(store_link_ok(model));
+        assert!(!store_link_ok("pocketpal://hub/run?repo_id=ggml-org%2F..%2Fx&filename=a.gguf&source=hf"));
+        assert!(!store_link_ok(&model.replace("&source", "&token=x&source")));
+        assert!(!store_link_ok("pocketpal://hub/chat?repo_id=ggml-org%2Fa&filename=a.gguf&source=hf"));
         for bad in [
             "ms-windows-store://pdp/?ProductId=",
             "ms-windows-store://pdp/?ProductId=9NCBCSZSJRSB&mode=mini",
@@ -932,7 +946,23 @@ mod planning_and_installing {
         assert_eq!(plan_for("A-x86_64.AppImage", "linux-x64-fedora").action, Action::PlaceAppImage);
         assert_eq!(plan_for("a-arm64-v8a.apk", "android-arm64").action, Action::AndroidInstaller);
         assert_eq!(plan_for("a-x64.msi", "windows-x64").action, Action::OpenFile);
-        assert_eq!(plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian").verb, "Download");
+        // A program in an archive is installed on Linux, and only fetched elsewhere.
+        let archive = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        assert_eq!((archive.action, archive.verb.as_str()), (Action::PlaceArchive, "Install"));
+        assert_eq!(plan_for("a-linux-amd64", "linux-x64-debian").action, Action::PlaceArchive);
+        assert_eq!(plan_for("a-linux-x86_64.7z", "linux-x64-debian").action, Action::Reveal);
+        assert_eq!(plan_for("a-windows-x64.zip", "windows-x64").action, Action::Reveal);
+        assert_eq!(plan_for("a-macos-arm64.zip", "macos-arm64").verb, "Download");
+        use crumpet_fetch::platform::Os;
+        for (label, os, only) in [
+            ("Portable archive · x86_64", Os::Linux, false),
+            ("Standalone binary", Os::Linux, false),
+            ("Portable archive · x86_64", Os::Windows, true),
+            ("Torrent", Os::Linux, true),
+            ("AppImage", Os::Linux, false),
+        ] {
+            assert_eq!(only_downloaded(label, os), only, "{label}");
+        }
     }
 
     /// Each package file goes to its own system's package manager: zypper on
@@ -1118,11 +1148,84 @@ mod planning_and_installing {
         }
     }
 
+    /// A Windows program that was changed after its maker signed it is never opened, however
+    /// it would have been, unless its source says by a checksum that it is the right one.
+    #[test]
+    fn a_changed_windows_program_is_not_opened_unless_its_checksum_is_right() {
+        let dirs = temp_dirs("changed");
+        let body = b"MZ and more";
+        let opened = RefCell::new(Vec::new());
+        let open = |path: &Path| -> Result<()> {
+            opened.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        let right = format!("sha256:{}", hex(&Sha256::digest(body)));
+        let app = ForApp { id: "github:harbor/notes", here: None };
+        let run = |action: Action, digest: Option<&String>| {
+            let made = InstallPlan { action, ..plan_for("Setup.exe", "windows-x64") };
+            let file = asset("Setup.exe", digest.cloned());
+            let host = &crate::os::RealHost;
+            execute_for(Some(app), host, &made, &file, &Fake(body), &dirs, &open, &[], &mut |_, _| true)
+        };
+        assert_eq!(plan_for("Setup.exe", "windows-x64").action, Action::OpenFile);
+        signature::SAID.set(Some(crumpet_fetch::looked::Signature::Broken("VideoLAN".into())));
+        for action in [Action::OpenFile, Action::RunSilently, Action::Reveal] {
+            let said = run(action.clone(), None).expect_err("not opened").to_string();
+            assert!(said.contains("was changed after its maker signed it"), "{action:?}: {said}");
+            assert!(opened.borrow().is_empty(), "{action:?}");
+            assert_eq!(std::fs::read_dir(&dirs.downloads).unwrap().count(), 0, "{action:?}: it is not left there");
+        }
+        run(Action::OpenFile, Some(&right)).unwrap();
+        assert_eq!(opened.take(), [dirs.downloads.join("Setup.exe")]);
+        // One signed as it should be, or not at all, is opened.
+        for fine in [crumpet_fetch::looked::Signature::By("VideoLAN".into()), crumpet_fetch::looked::Signature::None] {
+            signature::SAID.set(Some(fine));
+            run(Action::OpenFile, None).unwrap();
+            assert_eq!(opened.take().len(), 1);
+        }
+        signature::SAID.set(None);
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
     /// The library's entry for an app the store put in place.
     fn placed(id: &str, path: &Path) -> crumpet_fetch::library::InstalledApp {
         let mut json = serde_json::json!({"id": id, "name": "An app", "version": "1", "store_managed": true});
         json["path"] = path.display().to_string().into();
         serde_json::from_value(json).unwrap()
+    }
+
+    /// An Android app is gone through once it is here, and what is in it kept for its page.
+    /// (`tracked.apk` holds three made-up classes, one of them named as Adjust's are, and
+    /// names one of Facebook's that is not in it.)
+    #[test]
+    fn the_trackers_in_a_fetched_app_are_kept_for_its_page() {
+        let dirs = temp_dirs("looked");
+        let made = plan_for("Notes.apk", "android-arm64");
+        assert_eq!(made.action, Action::AndroidInstaller);
+        let app = ForApp { id: "github:harbor/notes", here: None };
+        let open = |_: &Path| -> Result<()> { Ok(()) };
+        let (host, body) = (&crate::os::RealHost, include_bytes!("../../tests/fixtures/tracked.apk"));
+        // (Only Android itself installs it: here it is fetched and looked at, no more.)
+        let file = asset("Notes.apk", None);
+        let _ = execute_for(Some(app), host, &made, &file, &Fake(body), &dirs, &open, &[], &mut |_, _| true);
+        let summary = crumpet_fetch::model::AppSummary::new(
+            crumpet_fetch::model::AppId::parse("github:harbor/notes").unwrap(),
+            "Notes",
+        );
+        let known = crumpet_fetch::meta::Known::of(&summary);
+        let kept = crumpet_fetch::meta::kept(&crumpet_fetch::meta::folder(&dirs.cache), &known);
+        let looked = kept.and_then(|meta| meta.looked).expect("what was seen is kept");
+        assert_eq!((looked.file.as_str(), looked.url.as_str()), ("Notes.apk", file.url.as_str()));
+        assert_eq!(looked.size, body.len() as u64);
+        assert_eq!(looked.sha256, crumpet_fetch::http::hex(&<sha2::Sha256 as sha2::Digest>::digest(body)));
+        let trackers = looked.trackers.unwrap();
+        assert!(trackers.whole);
+        assert_eq!(trackers.found.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(), ["Adjust"]);
+        // The next one cannot be read: what was seen of the last is not said of it.
+        let _ = execute_for(Some(app), host, &made, &file, &Fake(b"no app"), &dirs, &open, &[], &mut |_, _| true);
+        let kept = crumpet_fetch::meta::kept(&crumpet_fetch::meta::folder(&dirs.cache), &known);
+        assert_eq!(kept.and_then(|meta| meta.looked), None);
+        let _ = std::fs::remove_dir_all(&dirs.cache);
     }
 
     /// What is in the Applications folder is replaced by a newer version of the same app
@@ -1207,15 +1310,23 @@ mod planning_and_installing {
         let dirs = temp_dirs("running");
         std::fs::create_dir_all(&dirs.applications).unwrap();
         let program = dirs.applications.join("sleeper");
-        std::fs::copy("/bin/sleep", &program).unwrap();
-        let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
+        // (The shell, waiting for a line, by its own name: some systems' `sleep` is one program
+        // with many others, and ends at once under another name.)
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let mut running = super::super::not_while_busy(|| {
+            use std::os::unix::process::CommandExt;
+            let mut waits = std::process::Command::new(&program);
+            waits.arg0("sh").args(["-c", "read line"]).stdin(std::process::Stdio::piped()).spawn()
+        })
+        .unwrap();
         let refused = std::fs::write(&program, b"x").is_err();
         let new = dirs.applications.join("new");
         std::fs::write(&new, b"new").unwrap();
         let copied = appimage::copy_into_place(&new, &program);
+        let still = running.try_wait().unwrap().is_none();
         let _ = running.kill();
         let _ = running.wait();
-        assert!(refused, "the test would show nothing");
+        assert!(refused && still, "the test would show nothing");
         copied.unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), b"new");
     }
@@ -1271,6 +1382,56 @@ mod planning_and_installing {
         let a = asset("a-linux-x86_64.tar.gz", Some(upper));
         let out = execute(&p, &a, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
         assert!(out.message.starts_with("Checksum verified."));
+    }
+
+    /// An archive with a program in it: fetched to the store's own folder, unpacked, and
+    /// kept in the library by what starts it. One without is the person's to look at.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_in_an_archive_is_installed_and_leaves_no_archive_behind() {
+        let dirs = temp_dirs("archive");
+        let (name, p) = ("say-linux-x86_64", plan_for("say-linux-x86_64", "linux-x64-debian"));
+        let run = |bytes: &'static [u8], here: Option<&crumpet_fetch::library::InstalledApp>| {
+            let app = Some(ForApp { id: "github:a/say", here });
+            let host = crate::os::RealHost;
+            let opened = RefCell::new(0);
+            let open = |_: &Path| {
+                *opened.borrow_mut() += 1;
+                Ok(())
+            };
+            let a = asset(name, None);
+            let out = execute_for(app, &host, &p, &a, &Fake(bytes), &dirs, &open, &[], &mut |_, _| true);
+            (out, opened.into_inner())
+        };
+        let downloads = || std::fs::read_dir(&dirs.downloads).map_or(0, |files| files.count());
+        let (nothing, opened) = run(b"only words", None);
+        let nothing = nothing.unwrap();
+        assert!(!nothing.store_managed && opened == 1 && downloads() == 1, "{nothing:?}");
+        assert_eq!(nothing.file, Some(dirs.downloads.join(name)));
+        // The next one is not fetched by itself, to be put beside it.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Archive", name, 0);
+        assert!(!unattended_update(&p, &entry));
+        entry.store_managed = true;
+        assert!(unattended_update(&p, &entry));
+        let (out, opened) = run(b"#!/bin/sh\necho hello\n", None);
+        let out = out.unwrap();
+        let program = out.file.clone().unwrap();
+        assert!(out.store_managed && opened == 0 && downloads() == 1, "{out:?}");
+        assert!(unpacked::is_launcher(&program) && unattended(&p));
+        assert_eq!(std::fs::read_dir(dirs.cache.join("archives")).unwrap().count(), 0);
+        // Installed, and the next version has nothing to start: the one there stays.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Standalone binary", name, 0);
+        entry.path = Some(program.display().to_string());
+        entry.store_managed = true;
+        let (refused, _) = run(b"only words", Some(&entry));
+        assert!(refused.is_err() && program.is_file() && downloads() == 1);
+        // Removed, it goes whole, whatever its entry in the library is started by now.
+        let library = crumpet_fetch::library::Library::default();
+        entry.path = Some(dirs.applications.join("Say.AppImage").display().to_string());
+        remove_app(&dirs, &library, &entry);
+        assert!(!program.parent().unwrap().exists());
     }
 
     /// OpenStore gives SHA-512 sums, and those are checked too.
@@ -1694,9 +1855,9 @@ mod launch_tests {
 
     #[test]
     fn a_program_that_closes_at_once_gives_its_reason() {
-        // Without FUSE: one line saying what to install, with the button to do it.
+        // Without FUSE: one line saying what is missing, for a client to put in.
         let fuse = closed("dlopen(): error loading libfuse.so.2\nAppImages require FUSE to run.").told("Pixel Tool");
-        assert_eq!(fuse.summary, "Install FUSE to run Pixel Tool.");
+        assert_eq!(fuse.summary, "Pixel Tool needs FUSE to run.");
         assert!(fuse.detail.contains("libfuse2"), "{fuse:?}");
         assert_eq!(fuse.action, crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Fuse));
         assert!(why_it_closed("FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured correctly.").contains("sandbox"));
@@ -1974,10 +2135,17 @@ fn a_program_that_closes_at_once_says_why_and_leaves_no_file() {
 fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     let dirs = planning_and_installing::temp_dirs("sweep");
     let (bundles, apks) = (dirs.cache.join("bundles"), dirs.cache.join("apks"));
-    for folder in [&bundles, &apks, &dirs.downloads, &dirs.cache.join("http")] {
+    let model = dirs.cache.join("models/.left.gguf.0123456789ab.download.part");
+    let archives = dirs.cache.join("archives");
+    for folder in [&bundles, &apks, &archives, model.parent().unwrap(), &dirs.downloads, &dirs.cache.join("http")] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::create(&model).unwrap().set_modified(week_ago).unwrap();
+    let lately = model.with_file_name(".lately.gguf.0123456789ab.download.part");
+    std::fs::write(&lately, "x").unwrap();
+    std::fs::write(archives.join("left.tar.gz"), "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -1998,6 +2166,9 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
     );
+    assert!(!model.exists(), "a model may be gigabytes");
+    assert!(lately.exists(), "and is carried on with where it was paused lately");
+    assert!(std::fs::read_dir(&archives).unwrap().next().is_none());
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.
@@ -2225,7 +2396,8 @@ mod gog_games {
         assert!(into.join("start.sh").is_file() && !into.with_extension("unpacking").exists());
     }
 
-    /// GOG, for a game numbered 7 with one installer for Linux.
+    /// GOG, for a game numbered 7 with one installer for Linux and one for Macs. (It gives
+    /// no sum for either.)
     struct Gog {
         installer: Vec<u8>,
         asked: Mutex<Vec<String>>,
@@ -2238,7 +2410,9 @@ mod gog_games {
                 let size = self.installer.len();
                 return Ok(format!(
                     r#"{{"id":7,"downloads":{{"installers":[{{"os":"linux","language":"en","version":"1.0","total_size":{size},
-                    "files":[{{"id":"en3installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en3installer0"}}]}}]}}}}"#
+                    "files":[{{"id":"en3installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en3installer0"}}]}},
+                    {{"os":"mac","language":"en","version":"1.0","total_size":{size},
+                    "files":[{{"id":"en2installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en2installer0"}}]}}]}}}}"#
                 ));
             }
             Err(Error::NotFound(url.to_string()))
@@ -2246,6 +2420,11 @@ mod gog_games {
         fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
             self.asked.lock().unwrap().push(format!("{url} as {authorization}"));
             match authorization {
+                // (A Mac's is no program for Windows; here it is named like one, to be opened
+                // on Linux too, as GOG's for Windows are on Windows.)
+                "Bearer LENT" if url.ends_with("en2installer0") => {
+                    Ok(r#"{"downlink":"https://cdn.example.net/a/setup_a_game.exe?token=t"}"#.to_string())
+                }
                 "Bearer LENT" => Ok(r#"{"downlink":"https://cdn.example.net/a/a_game_1_0.sh?token=t"}"#.to_string()),
                 _ => Err(Error::Status { code: 401, url: url.to_string() }),
             }
@@ -2447,9 +2626,39 @@ mod gog_games {
         for os in ["linux", "windows"] {
             let mut extra = game(os);
             extra.url = gog::name_of_add_on(9, os, 8);
-            let refused =
-                gog::carry_out(&gog, &dirs, &extra, &opened, &[], false, &mut |_, _| true).unwrap_err().to_string();
-            assert!(refused.contains("Install the game first"), "{os}: {refused}");
+            let refused = |dirs: &crate::install::Dirs| {
+                gog::carry_out(&gog, dirs, &extra, &opened, &[], false, &mut |_, _| true).unwrap_err().told("")
+            };
+            // What runs a game for Windows needs Python, and that comes before everything else.
+            let python = crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Python);
+            assert_eq!(refused(&dirs).action == python, os == "windows", "{os}");
+            let mut dirs = crate::install::Dirs { programs: vec![dirs.cache.join("bin")], ..dirs.clone() };
+            std::fs::create_dir_all(&dirs.programs[0]).unwrap();
+            std::fs::write(dirs.programs[0].join("python3"), "").unwrap();
+            // The game itself is named, in the build that this is for.
+            let first = crumpet_fetch::told::First {
+                name: String::new(),
+                any: vec![crumpet_fetch::model::AppId::new(crumpet_fetch::model::SourceKind::Gog, "8")],
+                build: os.to_string(),
+            };
+            assert_eq!(refused(&dirs).action, crumpet_fetch::told::Action::InstallFirst(first), "{os}");
+            // It is here in its other build: that one is not put in over it unasked.
+            dirs.applications = dirs.cache.join(format!("other-{os}"));
+            let other = match os {
+                "linux" => {
+                    let folder = crate::winrun::folder_for(&dirs, &gog::name_of(8, "windows"));
+                    std::fs::create_dir_all(folder.join("prefix/drive_c")).unwrap();
+                    crate::winrun::write_launcher(&folder, Path::new("/x/umu-run"), &folder.join("prefix/a.exe"))
+                        .unwrap();
+                    crate::winrun::is_set_up(&folder)
+                }
+                _ => {
+                    let folder = dirs.applications.join("GOG").join("8");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join("start.sh"), "").is_ok()
+                }
+            };
+            assert!(other && refused(&dirs) == crate::said::for_the_other_build(os == "windows").told(""), "{os}");
         }
         assert!(gog.asked.lock().unwrap().is_empty());
         let outcome = gog::carry_out(&gog, &dirs, &asset, &opened, &[], false, &mut |_, _| true);
@@ -2476,6 +2685,26 @@ mod gog_games {
         let saved = saved.unwrap();
         assert!(!saved.store_managed && saved.message.contains("Saved to"), "{}", saved.message);
         assert_eq!(saved.file.as_deref(), Some(dirs.downloads.join("GOG").join("7").join("a_game_1_0.sh").as_path()));
+        // An installer that is opened, changed after GOG signed it, and with no sum of
+        // GOG's to say it should be so: it is not opened.
+        crumpet_fetch_accounts::gog_account::lend("LENT");
+        let (times, broken) = (std::cell::Cell::new(0), crumpet_fetch::looked::Signature::Broken("GOG".into()));
+        let count = |_: &Path| -> Result<()> {
+            times.set(times.get() + 1);
+            Ok(())
+        };
+        let run = || gog::carry_out(&gog, &dirs, &game("mac"), &count, &[], false, &mut |_, _| true);
+        crate::install::signature::SAID.set(Some(broken));
+        let refused = run();
+        crate::install::signature::SAID.set(None);
+        let left = dirs.downloads.join("GOG").join("7").join("setup_a_game.exe").exists();
+        let fine = run();
+        crumpet_fetch_accounts::gog_account::take_back();
+        assert!(refused.unwrap_err().to_string().contains("was changed after its maker signed it"));
+        assert!(!left);
+        // (Nothing was there to check it by, so that is not said.)
+        assert!(fine.unwrap().message.starts_with("Opened "));
+        assert_eq!(times.get(), 1, "only the one that is as it was signed");
         // Its menu entry is made without the game being started: what starts it is a
         // script, and asked for an icon as an AppImage is, it would run. (This one
         // leaves a mark if it is ever run.) The game's own picture is used.
@@ -2717,4 +2946,190 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
     let refused = add_store(&dirs, &described("Teapot apps")).unwrap_err().told("");
     assert!(refused.detail.contains("told not to check"), "{refused:?}");
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
+}
+
+/// What the password is asked for once: the lists before a package, and Flathub after
+/// Flatpak, where a failure of the package itself is still the answer.
+#[test]
+#[cfg(unix)]
+fn one_password_fetches_the_lists_and_adds_flathub() {
+    assert_eq!(around_install(None, false), None);
+    let run = |lists: Option<&str>, flathub: bool, package: &str| {
+        let text = around_install(lists, flathub).unwrap().replace("flatpak remote-add", "echo added");
+        let text = format!("umask 077; {text}"); // (The person keeps what they make to themselves.)
+        let out = std::process::Command::new("sh").args(["-c", &text, "sh", "sh", "-c", package]).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert_eq!(run(Some("echo lists; "), false, "echo package"), (Some(0), "lists\npackage\n".into()));
+    let (code, said) = run(Some("false; "), true, "echo package");
+    assert!(code == Some(0) && said.starts_with("package\nadded") && said.contains(FLATHUB_REPO), "{said}");
+    assert_eq!(run(None, true, "exit 100"), (Some(100), String::new()));
+    // What is made for everyone can be read by everyone.
+    assert!(run(None, true, "umask").1.starts_with("0022\n"));
+    // Flathub could not be added: Flatpak is in all the same, and that is what was asked.
+    let text = around_install(None, true).unwrap().replace("flatpak remote-add", "false");
+    assert!(std::process::Command::new("sh").args(["-c", &text, "sh", "true"]).status().unwrap().success());
+}
+
+/// What the password prompt is asked to run, as an install of `package` does it.
+#[cfg(unix)]
+fn asked_as_administrator(tag: &str, host: &crate::os::FakeHost, command: &str, url: &str) -> String {
+    let mut dirs = planning_and_installing::temp_dirs(tag);
+    let root = dirs.cache.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    dirs.elevate = root.join("pkexec");
+    crate::test_program::a_program(&dirs.elevate, "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/asked\"\n");
+    let plan = InstallPlan {
+        action: Action::RunCommand,
+        verb: "Install".to_string(),
+        steps: Vec::new(),
+        command: Some(command.to_string()),
+    };
+    let asset = Asset { name: "it".to_string(), url: url.to_string(), ..Asset::default() };
+    let open = |_: &Path| -> Result<()> { Ok(()) };
+    execute_on(host, &plan, &asset, &crumpet_fetch::demo::DemoHttp, &dirs, &open, &[], &mut |_, _| true).unwrap();
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    asked
+}
+
+/// A package on a new system: its lists before it, its turn waited for, and Flathub with
+/// Flatpak, all in the one thing the password is asked for.
+#[test]
+#[cfg(unix)]
+fn a_package_is_installed_with_all_that_belongs_to_it() {
+    let host = crate::os::FakeHost::default();
+    let apt = "sudo apt-get install -y flatpak";
+    let asked = asked_as_administrator("with-lists", &host, apt, FLATHUB_REPO);
+    assert!(asked.contains("apt-get update"), "{asked}");
+    assert!(asked.contains("flatpak remote-add --if-not-exists flathub"), "{asked}");
+    assert!(asked.trim_end().ends_with("sh apt-get install -o DPkg::Lock::Timeout=120 -y flatpak"), "{asked}");
+    let asked = asked_as_administrator("with-lists-only", &host, apt, "https://packages.example.org/");
+    assert!(asked.contains("apt-get update") && !asked.contains("flathub"), "{asked}");
+    let asked = asked_as_administrator("with-apk", &host, "sudo apk add flatpak", FLATHUB_REPO);
+    assert!(asked.contains("apk update") && asked.trim_end().ends_with("sh apk add flatpak"), "{asked}");
+    // Lists that are new enough are left as they are.
+    let lists = "/var/lib/apt/lists";
+    let mut fresh = host.file(&format!("{lists}/x_Packages"), "Package: x");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    fresh.modified.insert(lists.to_string(), now);
+    let asked = asked_as_administrator("no-lists", &fresh, apt, "https://packages.example.org/");
+    assert_eq!(asked.trim_end(), "apt-get install -o DPkg::Lock::Timeout=120 -y flatpak");
+}
+
+/// Steam's Flatpak brings what controllers need the first time, not with an update, which
+/// nobody may be there for; and Cancel while the password is asked for holds.
+#[test]
+#[cfg(unix)]
+fn steam_from_flathub_brings_what_controllers_need_the_first_time() {
+    let install = |host: &crate::os::FakeHost, here: bool, goes_on: bool| {
+        let (dirs, log) = a_flatpak("steam-devices");
+        std::fs::write(log.with_file_name("flathub"), "").unwrap();
+        if here {
+            std::fs::create_dir_all(dirs.flatpak_roots[0].join("app/com.valvesoftware.Steam")).unwrap();
+        }
+        let plan =
+            InstallPlan { action: Action::Flatpak, verb: "Install".to_string(), steps: Vec::new(), command: None };
+        let asset = Asset { name: "com.valvesoftware.Steam".to_string(), ..Asset::default() };
+        let open = |_: &Path| -> Result<()> { Ok(()) };
+        if !goes_on {
+            // (With no Flatpak there, starting it all the same would say another thing.)
+            std::fs::remove_file(&dirs.flatpak).unwrap();
+        }
+        let done =
+            execute_on(host, &plan, &asset, &crumpet_fetch::demo::DemoHttp, &dirs, &open, &[], &mut |_, _| goes_on);
+        let installed = std::fs::read_to_string(&log).unwrap_or_default().contains("install ");
+        let _ = std::fs::remove_dir_all(dirs.cache.parent().unwrap());
+        (
+            done.map(|_| ()).map_err(|e| matches!(e, Error::Cancelled)),
+            installed,
+            host.streamed.lock().unwrap().join("\n"),
+        )
+    };
+    let new = || {
+        let check = "sh -c test -e /dev/uinput && ! { test -r /dev/uinput && test -w /dev/uinput; }";
+        crate::os::FakeHost::default().program("apt-get").command(check, 0, "").command(
+            "apt-cache show steam-devices",
+            0,
+            "Package: steam-devices",
+        )
+    };
+    let (done, installed, asked) = install(&new(), false, true);
+    assert!(
+        done.is_ok() && installed && asked.contains("apt-get update") && asked.contains("steam-devices"),
+        "{asked}"
+    );
+    assert_eq!(install(&new(), true, true), (Ok(()), true, String::new()), "an update");
+    let (done, installed, asked) = install(&new(), false, false);
+    assert!(done == Err(true) && !installed && asked.contains("steam-devices"), "{done:?} {asked}");
+}
+
+/// Fetching the lists before a package may fail in part (one maker's server is down) and says
+/// so: that is not what an install that then fails has failed of, unless the lists are what
+/// it lacked.
+#[test]
+#[cfg(unix)]
+fn a_list_that_could_not_be_fetched_is_not_blamed_for_everything() {
+    let lists = "echo 'W: Failed to fetch https://a.example: Temporary failure resolving' 2>&1; ";
+    let run = |says: &str| {
+        let text = around_install(Some(lists), false).unwrap();
+        let package = format!("echo '{says}' >&2; exit 100");
+        let args = ["-c", text.as_str(), "sh", "sh", "-c", package.as_str()];
+        run_program(Path::new("sh"), &args, "Flatpak", &mut |_, _| true).unwrap_err().told("Flatpak").detail
+    };
+    let cut_off = run("E: dpkg was interrupted, you must manually run dpkg --configure -a");
+    assert_eq!(cut_off, crate::said::cut_off().told("Flatpak").detail);
+    let offline = crate::said::offline("Flatpak", "E: Unable to locate package flatpak").told("Flatpak").detail;
+    assert_eq!(run("E: Unable to locate package flatpak"), offline);
+    assert_ne!(run("E: Unmet dependencies"), offline);
+}
+
+/// Another install at work is waited for, and one that changes the system is known as that
+/// with all that stands around it: Cancel must not stop it half way.
+#[test]
+fn a_package_waits_for_the_one_before_it_and_is_never_stopped_half_way() {
+    let command = waiting_its_turn(vec!["apt-get", "install", "-y", "flatpak"]);
+    assert_eq!(command.join(" "), "apt-get install -o DPkg::Lock::Timeout=120 -y flatpak");
+    assert_eq!(waiting_its_turn(vec!["pacman", "-S", "flatpak"]), ["pacman", "-S", "flatpak"]);
+    for lists in [None, Some("umask 022; apt-get update; ")] {
+        let text = around_install(lists, true).unwrap();
+        let args = [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat();
+        assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &args), "{args:?}");
+    }
+    assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &["apk", "add", "flatpak"]));
+}
+
+/// What Scoop and a Mac app's own updates could not do is said, and not taken for done.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_another_systems_tool_would_do_is_an_error_here() {
+    use crumpet_fetch::plan::{Action, InstallPlan};
+    let dirs = planning_and_installing::temp_dirs("own-tools");
+    let asset = Asset {
+        name: "extras/harbor".into(),
+        size: 0,
+        url: "https://example.org/harbor".into(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    let go = |id: &str, action: Action, command: Option<&str>| {
+        let plan =
+            InstallPlan { action, verb: "Install".into(), steps: Vec::new(), command: command.map(str::to_string) };
+        let app = Some(ForApp { id, here: None });
+        let http = crumpet_fetch::demo::DemoHttp;
+        let open = |_: &Path| -> Result<()> { panic!("nothing is opened") };
+        execute_for(app, &crate::os::RealHost, &plan, &asset, &http, &dirs, &open, &[], &mut |_, _| true)
+    };
+    let scoop = go("scoop:extras/harbor", Action::RunCommand, Some("scoop install extras/harbor"));
+    assert!(scoop.unwrap_err().to_string().contains("Scoop is only for Windows"));
+    for action in [Action::UpdateMacApp, Action::UpgradeMacApp] {
+        assert!(go("sparkle:com.example.Harbor", action.clone(), None).is_err());
+        let not_said = go("github:ann/harbor", action, None).unwrap_err().to_string();
+        assert!(not_said.contains("not said which app"), "{not_said}");
+    }
+    let id = crumpet_fetch::model::AppId::parse("scoop:extras/harbor").unwrap();
+    let removal = removal(&id, &crumpet_fetch::Platform::preset("windows-x64").unwrap()).unwrap();
+    assert!(remove_with(&removal, &dirs).unwrap_err().to_string().contains("Scoop is only for Windows"));
 }

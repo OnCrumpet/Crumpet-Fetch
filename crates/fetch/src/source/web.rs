@@ -35,12 +35,13 @@ pub struct Site {
     /// What it is for: watch, listen, play, read, social, shop, tools, adult.
     #[serde(default)]
     pub kind: String,
+    /// The category it is in (a key of `categories::ALL`), where that is not the usual one
+    /// for what it is for.
+    #[serde(default)]
+    pub category: String,
     /// For people of 18 or over.
     #[serde(default)]
     pub adult: bool,
-    /// Shown on the home page.
-    #[serde(default)]
-    pub featured: bool,
     /// Another address of the same service, whose picture is this service's own.
     /// For a site whose front page sends some visitors elsewhere: outside the United
     /// States hulu.com answers with Disney+, picture and all.
@@ -277,14 +278,19 @@ pub fn summary_of(host: &str) -> AppSummary {
         cloud_saves: false,
         through_proton: false,
         beside: None,
+        released: None,
+        to_come: false,
+        adds_to: None,
     }
 }
 
-/// Every listed website, for the one row that is only websites: the best known first,
-/// then the rest in the list's order. Nothing for adults.
-pub fn featured() -> Vec<AppSummary> {
-    let fit = || sites().iter().filter(|s| !s.adult);
-    fit().filter(|s| s.featured).chain(fit().filter(|s| !s.featured)).map(|s| summary_of(&s.host)).collect()
+/// Every listed website, for the one row that is only websites: the most used first, by
+/// what the stores count (`charts`), then the rest by name. Nothing for adults.
+pub fn featured(charts: &crate::charts::Charts) -> Vec<AppSummary> {
+    let mut fit: Vec<(f32, &Site)> =
+        sites().iter().filter(|site| !site.adult).map(|site| (charts.of_site(&site.host).score, site)).collect();
+    fit.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
+    fit.into_iter().map(|(_, site)| summary_of(&site.host)).collect()
 }
 
 impl Source for Websites {
@@ -514,6 +520,8 @@ mod tests {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+    use crate::charts::Charts;
+
     const ON_TV: Websites = Websites { tv: true, os: Os::Linux };
 
     #[test]
@@ -542,9 +550,9 @@ mod list_tests {
             "{:?}",
             sites().iter().find(|s| restricted_host(&s.host)).map(|s| &s.host)
         );
-        assert!(featured().iter().all(|app| !app.restricted && !app.adult));
-        // The ones people most expect are there to be promoted.
-        let home: Vec<String> = featured().into_iter().map(|app| app.name).collect();
+        assert!(featured(&Charts::bundled()).iter().all(|app| !app.restricted && !app.adult));
+        // The ones most used are there to be promoted.
+        let home: Vec<String> = featured(&Charts::bundled()).into_iter().map(|app| app.name).collect();
         for name in ["YouTube", "Netflix", "Twitch", "Spotify", "Disney+"] {
             assert!(home.contains(&name.to_string()), "{name}: {home:?}");
         }
@@ -603,11 +611,14 @@ mod list_tests {
         let found: Vec<String> = ON_TV.search(word, 20).unwrap().into_iter().map(|a| a.id.key).collect();
         assert!(found.iter().any(|h| h == only_there), "{word}: {found:?}");
         // The home page's row of websites comes only from the hand-written list: all
-        // of it that is fit to recommend, the best known first.
-        let row = featured();
+        // of it that is fit to recommend, the most used first and not the list's own order.
+        let row = featured(&Charts::bundled());
         assert_eq!(row.len(), sites().iter().filter(|s| !s.adult).count());
         assert!(row.iter().all(|site| !site.adult && listed(&site.id.key).is_some()));
-        assert_eq!(row[0].name, "YouTube");
+        let at = |name: &str| row.iter().position(|site| site.name == name).unwrap();
+        for used in ["YouTube", "Netflix", "Spotify"] {
+            assert!(at(used) < at("Lichess") && at("Lichess") < at("Vimeo"), "{used}: {}", at(used));
+        }
     }
 
     #[test]
@@ -621,12 +632,12 @@ mod list_tests {
         assert!(all.iter().all(|s| !s.summary.is_empty() && !s.kind.is_empty()));
         // Sites for adults are on the list so that they can be recognised, marked as such.
         let adult: Vec<&Site> = all.iter().filter(|s| s.adult).collect();
-        assert!(!adult.is_empty() && adult.iter().all(|s| s.kind == "adult" && !s.featured));
+        assert!(!adult.is_empty() && adult.iter().all(|s| s.kind == "adult"));
         assert!(ON_TV.summary(&adult[0].host).unwrap().adult);
         assert!(ON_TV.summary(&format!("www.{}", adult[0].host)).unwrap().adult, "with or without www");
         assert!(!ON_TV.summary("wikipedia.org").unwrap().adult);
-        // The home page's row is the featured ones, none of them adult.
-        let home = featured();
+        // None of them is in the home page's row.
+        let home = featured(&Charts::bundled());
         assert!(home.len() >= 8 && home.iter().all(|app| !app.adult));
         assert!(home.iter().any(|app| app.name == "YouTube"));
         // Found by what they are for, too.

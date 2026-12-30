@@ -61,6 +61,11 @@ pub enum Tell<'a> {
 
 /// The machine, as far as this module needs it.
 pub trait Host: Send + Sync {
+    /// Is this the computer the store is running on, and no made-up one? What has folders of
+    /// Is this the computer the store is running on, and no made-up one? What has folders of
+    /// its own to look in, as Homebrew has, is asked only there. (No answer of its own here:
+    /// see `link`.)
+    fn is_this_computer(&self) -> bool;
     fn read(&self, path: &str) -> Option<String>;
     fn exists(&self, path: &str) -> bool;
     /// When the file last changed, in seconds since 1970.
@@ -105,6 +110,9 @@ pub trait Host: Send + Sync {
 pub struct RealHost;
 
 impl Host for RealHost {
+    fn is_this_computer(&self) -> bool {
+        true
+    }
     fn read(&self, path: &str) -> Option<String> {
         std::fs::read(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
@@ -463,6 +471,9 @@ fn command_line(program: &str, args: &[&str]) -> String {
 }
 
 impl Host for FakeHost {
+    fn is_this_computer(&self) -> bool {
+        false
+    }
     fn read(&self, path: &str) -> Option<String> {
         self.files.get(path).filter(|_| !self.has_closed(path)).cloned()
     }
@@ -2131,6 +2142,41 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
 
 // (What is said instead of installing, then: `said::update_first`.)
 
+/// Installing one package with apt or apk goes by the lists on disk: with none (a fresh
+/// Ubuntu, Debian or postmarketOS) nothing is found, and with old ones the version they name
+/// may be gone from the server ("404 Not Found"). Where `command` is such an install and the
+/// lists are more than a day old, this is the shell text to run before it, which fetches them:
+/// as root, with the same password. A list that cannot be fetched stops nothing, for the
+/// install says itself what it misses; what the fetching says goes to standard output, so
+/// that it is not taken for what the install failed of. (dnf and zypper look for newer lists themselves;
+/// for Arch see [`lists_ahead`].)
+pub(crate) fn fresh_lists_first(host: &dyn Host, command: &[&str], now: u64) -> Option<&'static str> {
+    // (apt waits for others where it installs, not where it fetches the lists: a new Ubuntu
+    // fetches them by itself in its first minutes. So it is asked again for up to two
+    // minutes while the lists' own lock is held, by the kernel's list of locks: see
+    // `apt_lock_held`. Any other failure is not waited on.) [Tried with apt 2.8.]
+    const APT: &str = "i=0; until apt-get update 2>&1; do [ $i -lt 40 ] && \
+        grep -qs \":$(stat -c %i /var/lib/apt/lists/lock) 0 EOF\" /proc/locks || break; \
+        i=$((i+1)); sleep 3; done; "; // (not shown)
+    const APK: &str = "{ apk update && touch /var/cache/apk; } 2>&1; "; // (not shown)
+    let is_list: fn(&str) -> bool;
+    let (folder, stamp, text) = match command {
+        ["apt-get", "install", ..] => {
+            is_list = |file| file.ends_with("_Packages") || file.contains("_Packages.");
+            ("/var/lib/apt/lists", "/var/lib/apt/periodic/update-success-stamp", APT)
+            // (not shown)
+        }
+        ["apk", "add", ..] => {
+            is_list = |file| file.starts_with("APKINDEX.") && file.ends_with(".tar.gz");
+            ("/var/cache/apk", "/var/cache/apk", APK) // (not shown)
+        }
+        _ => return None,
+    };
+    let fetched = [folder, stamp].iter().filter_map(|path| host.modified(path)).max().unwrap_or(0);
+    let fresh = host.list(folder).iter().any(|file| is_list(file)) && now.saturating_sub(fetched) < 86_400;
+    (!fresh).then_some(text)
+}
+
 // ---- before an update ---------------------------------------------------------------
 
 /// Whether the device is running on its battery, and how full that is.
@@ -2984,8 +3030,10 @@ const PACMAN_FRESH_LISTS: &str = "db=\"${XDG_CACHE_HOME:-${HOME:?}/.cache}/crump
 pub const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
 
 /// pacman's updates could not be looked for: neither `checkupdates` nor `fakeroot`
-/// is here to fetch fresh lists without a password, or fetching them failed.
-const PACMAN_UNCHECKED: &str = "Install pacman-contrib so Crumpet Market can check for updates.";
+/// is here to fetch fresh lists without a password, or fetching them failed. An update
+/// fetches them itself, with the password, and needs neither.
+const PACMAN_UNCHECKED: &str =
+    "The list of updates could not be fetched. Update system fetches it and installs what is new.";
 
 /// Does `fwupdmgr get-devices --json` list a device whose new firmware is written
 /// and takes effect at the next restart or power-off? Its `UpdateState`, as a word
@@ -4695,7 +4743,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // No way to ask for the password: said, and nothing run. A closed prompt likewise.
         let bare = FakeHost::default();
         let error = update_one(&bare, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert_eq!(error, "Install polkit so this system can ask for your password.");
+        assert_eq!(error, "This system has no way to ask for your password.");
         let closed = FakeHost { install_code: 126, ..FakeHost::default() }.program("pkexec");
         let error = update_one(&closed, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
         assert_eq!(error, "Nothing was changed: the password wasn't given.");
@@ -4742,7 +4790,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         host.programs.retain(|p| p != "pkexec");
         host.streamed.lock().unwrap().clear();
         let none = update(&host, &report, &mut |_| {}).unwrap_err().told("");
-        assert_eq!(none.summary, "Install polkit so this system can ask for your password.");
+        assert_eq!(none.summary, "This system has no way to ask for your password.");
         assert!(none.detail.contains("pkexec"), "what is missing is said under it");
         assert!(host.streamed.lock().unwrap().is_empty());
     }
@@ -5104,6 +5152,9 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
     struct Noting(FakeHost, std::sync::Mutex<Vec<String>>);
 
     impl Host for Noting {
+        fn is_this_computer(&self) -> bool {
+            false
+        }
         fn link(&self, path: &str) -> Option<String> {
             self.0.link(path)
         }
@@ -6696,6 +6747,71 @@ esac
         assert_eq!(told.summary, "The repair could not finish.");
         assert!(told.detail.contains("dependency 'gone-lib' required by app"), "{}", told.detail);
         assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
+    }
+
+    /// A new Ubuntu has never fetched its lists, and Flatpak was not to be had there.
+    #[test]
+    fn an_install_fetches_the_lists_it_goes_by_where_there_are_none_or_old_ones() {
+        let install = ["apt-get", "install", "-y", "flatpak"];
+        let now = 1_800_000_000;
+        let lists = "/var/lib/apt/lists";
+        let mut host = FakeHost::default().file(lists, "");
+        host.modified.insert(lists.to_string(), now - 60);
+        let text = fresh_lists_first(&host, &install, now).expect("there are none, however new the folder");
+        assert!(text.contains("apt-get update 2>&1; "), "{text}");
+        let mut host = host.file(&format!("{lists}/archive.ubuntu.com_main_binary-amd64_Packages"), "Package: x");
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "fetched a minute ago");
+        host.modified.insert(lists.to_string(), now - 90_000);
+        assert!(fresh_lists_first(&host, &install, now).is_some(), "more than a day old");
+        host.modified.insert("/var/lib/apt/periodic/update-success-stamp".to_string(), now - 60);
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "looked at a minute ago, with nothing newer");
+        assert_eq!(fresh_lists_first(&host, &["apt-get", "remove", "-y", "flatpak"], now), None);
+        assert_eq!(fresh_lists_first(&host, &["pacman", "-S", "flatpak"], now), None);
+        // postmarketOS's, whose folder is there from the start.
+        let (apk, lists) = (["apk", "add", "flatpak"], "/var/cache/apk");
+        let mut host = FakeHost::default().file(lists, "");
+        host.modified.insert(lists.to_string(), now - 60);
+        assert!(fresh_lists_first(&host, &apk, now).unwrap().contains("apk update"), "there are none");
+        let mut host = host.file(&format!("{lists}/APKINDEX.b7dd6be9.tar.gz"), "x");
+        assert_eq!(fresh_lists_first(&host, &apk, now), None, "fetched a minute ago");
+        host.modified.insert(lists.to_string(), now - 90_000);
+        assert!(fresh_lists_first(&host, &apk, now).is_some(), "more than a day old");
+    }
+
+    /// A new Ubuntu fetches its lists by itself in its first minutes, and apt gives up at once
+    /// where another holds them. Waited for that alone: not for a source that is broken.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_lists_are_waited_for_while_another_fetches_them() {
+        let dir = std::env::temp_dir().join(format!("bilby-lists-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let here = |name: &str| dir.join(name).display().to_string();
+        // It fails, and as it fails the third time the other one lets go; then it ends well.
+        let apt = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\n[ -e free ] && exit 0\necho x >> tried\n\
+            [ $(wc -l < tried) -lt 3 ] || touch free\nexit 100\n";
+        crate::test_program::a_program(&dir.join("apt-get"), apt);
+        std::fs::write(dir.join("lock"), "").unwrap();
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(dir.join("lock")).unwrap());
+        let text = fresh_lists_first(&FakeHost::default(), &["apt-get", "install", "-y", "flatpak"], 0).unwrap();
+        let text = text
+            .replace("/var/lib/apt/lists/lock", &here("lock"))
+            .replace("/proc/locks", &here("locks"))
+            .replace("sleep 3", ":")
+            .replace("apt-get", &here("apt-get"));
+        let tries = |locks: String| {
+            let _ = std::fs::remove_file(dir.join("tried"));
+            let _ = std::fs::remove_file(dir.join("free"));
+            std::fs::write(dir.join("locks"), locks).unwrap();
+            let run = std::process::Command::new("sh").args(["-c", &format!("{text}echo on")]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "on\n", "it goes on whatever came of it");
+            std::fs::read_to_string(dir.join("tried")).unwrap().lines().count()
+        };
+        assert_eq!(tries(format!("1: POSIX  ADVISORY  WRITE 812 fd:01:{inode} 0 EOF\n")), 3);
+        assert_eq!(tries(format!("1: POSIX  ADVISORY  WRITE 812 fd:01:{inode}7 0 EOF\n")), 1, "another file's");
+        std::fs::remove_file(dir.join("lock")).unwrap();
+        assert_eq!(tries("1: POSIX  ADVISORY  WRITE 812 fd:01:9 0 EOF\n".to_string()), 1, "there is no lock");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// apt ends well when it reached no server; and openSUSE's and Alpine's lists have an

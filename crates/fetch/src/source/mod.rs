@@ -1,29 +1,42 @@
 //! Where apps come from. Adding a store (GitLab, Codeberg/Forgejo, F-Droid, Flathub,
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
+pub mod addons;
 pub mod amazon;
+pub mod appimagehub;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod debget;
 pub mod epic;
+pub mod extensions;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
+pub mod fonts;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod hosts;
+pub mod huggingface;
+pub mod kept_list;
 pub mod launchers;
+pub mod linuxbrew;
 pub mod live;
 pub mod msstore;
+pub mod obtainium;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod scoop;
+pub mod servers;
 pub mod signed;
 pub mod snap;
+pub mod sparkle;
 pub mod steam;
 pub mod system;
 pub mod torrent;
@@ -75,7 +88,7 @@ pub struct OnDevice {
 }
 
 /// Several lists taken in turn, one from each until all are used up: a source's two
-/// lists of one kind ("ENTERTAINMENT" and "VIDEO_PLAYERS") read as one.
+/// lists of one kind ("Multimedia" and "Local Media Player") read as one.
 pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator<Item = T> {
     let mut at = 0;
     std::iter::from_fn(move || {
@@ -94,9 +107,8 @@ pub(crate) fn in_turn<T>(mut lists: Vec<std::vec::IntoIter<T>>) -> impl Iterator
 pub(crate) const LISTS_AT_ONCE: usize = 6;
 
 /// Read several lists of one source, a few at a time, and give them back in the order of
-/// their names. One after another, the 17 lists of games on Google Play (nearly 3 MB each)
-/// or F-Droid's (whose site can take ten seconds over one) kept the person waiting for
-/// more than a minute.
+/// their names. One after another, F-Droid's (whose site can take ten seconds over one)
+/// kept the person waiting for more than a minute.
 pub(crate) fn read_lists(
     names: &[&str],
     read: impl Fn(&str) -> Vec<AppSummary> + Sync,
@@ -213,6 +225,12 @@ pub trait Source: Send + Sync {
         self.search(query, limit).map(|hits| (hits, true))
     }
 
+    /// The same, by which nothing may be asked of the sources that the person has switched
+    /// `off`: World of Warcraft's add-ons are projects on GitHub.
+    fn search_without(&self, query: &str, limit: usize, _off: &[SourceKind]) -> Result<(Vec<AppSummary>, bool)> {
+        self.search_in_full(query, limit)
+    }
+
     /// What its build script downloads from and runs, for a package that is built
     /// on this computer (see `guard`). `None` for everything else.
     fn build(&self, _key: &str) -> Option<crate::guard::Build> {
@@ -292,6 +310,13 @@ pub trait Source: Send + Sync {
     /// them already, or that names none.
     fn addresses(&self, _key: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What a project calls each of its releases, beside the release's version: a list that
+    /// points at the project may tell the releases of its app by that. As many as it was
+    /// `among`, at least. Empty where none has a name.
+    fn release_titles(&self, _key: &str, _among: usize) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
 
     /// What each of these costs now, for a watch on prices: the key, the price as the
@@ -393,6 +418,45 @@ pub trait Source: Send + Sync {
         None
     }
 
+    /// What other players made for this game and published here, most used first: each an
+    /// add-on of its own, with a page; and whether that is all there is, by what the site
+    /// answered and not by what was left out of that here. (What the game's own makers add is
+    /// [`Source::add_ons`].)
+    fn community_add_ons(&self, _game: &crate::model::AppId, limit: usize) -> Result<crate::addons::Community> {
+        Ok(crate::addons::Community::first_of(Vec::new(), limit))
+    }
+
+    /// The other source that those of this game are had from, where that is one: they are not
+    /// asked for where the person has switched it off.
+    fn made_at(&self, _game: &crate::model::AppId) -> Option<SourceKind> {
+        None
+    }
+
+    /// The file of one of those to install, of this version or the newest, and where in
+    /// the game it goes.
+    fn add_on_package(&self, _key: &str, _version: Option<&str>) -> Result<crate::addons::Package> {
+        Err(crate::error::Error::Unsupported(format!("{} has no add-ons for games", self.kind().label())))
+        // (not shown)
+    }
+
+    /// The same for an add-on of an app: what to hand to the app, which puts it in itself.
+    fn extension(&self, _key: &str, _version: Option<&str>) -> Result<crate::addons::apps::Extension> {
+        Err(crate::error::Error::Unsupported(format!("{} has no add-ons for apps", self.kind().label())))
+        // (not shown)
+    }
+
+    /// What the store ticks off on its page besides what the summary says (see `marks`),
+    /// from the answer the summary is made of. Empty where it ticks nothing off.
+    fn marks(&self, _key: &str) -> Vec<crate::marks::Mark> {
+        Vec::new()
+    }
+
+    /// What the app asks of a computer with this system, where its store says. `None`
+    /// where it says nothing, or the app is not for that system.
+    fn needs(&self, _key: &str, _os: crate::platform::Os) -> Option<crate::needs::Needs> {
+        None
+    }
+
     /// Videos the source publishes for the app (Steam's trailers).
     fn videos(&self, _key: &str) -> Vec<crate::model::Video> {
         Vec::new()
@@ -403,6 +467,13 @@ pub trait Source: Send + Sync {
     /// can be brought up to date is, first, which may take seconds.
     fn up_to_date(&self, _key: &str) -> Result<()> {
         Ok(())
+    }
+
+    /// The other packages this source may have of the same app, packaged another way
+    /// ("brave" and "brave-bin"): asked for by name, and not yet known to be the same app
+    /// (see `merge::same_app`). Empty for a source that has one package of each app.
+    fn packagings(&self, _key: &str) -> Vec<AppSummary> {
+        Vec::new()
     }
 
     /// The newest version the source has of each of these, for the ones it knows.
@@ -434,6 +505,13 @@ pub trait Source: Send + Sync {
     /// Ready-made lists the source keeps (most popular, trending, ...), each with a title.
     /// Fetched over the network; a source without any returns nothing.
     fn collections(&self, _limit: usize) -> Vec<(String, Vec<AppSummary>)> {
+        Vec::new()
+    }
+
+    /// The games this store gives away for a while (see [`crate::giveaways`]), what it puts
+    /// first being first. Not what the person's account there has already, where that is
+    /// known. Fetched over the network; nothing where the store does not answer.
+    fn giveaways(&self, _limit: usize) -> Vec<crate::giveaways::Giveaway> {
         Vec::new()
     }
 
@@ -591,5 +669,32 @@ mod each_tests {
         assert_eq!(found.items.iter().map(|item| item.size).sum::<u64>(), 4);
         // Not a list at all is still an answer that cannot be read.
         assert!(serde_json::from_str::<Found>(r#"{"items": "nothing"}"#).is_err());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AppId;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    /// F-Droid's games are 17 lists: several are asked for at once, and still
+    /// come in their order.
+    #[test]
+    fn the_lists_of_one_kind_are_read_together_and_kept_in_order() {
+        let names: Vec<String> = (0..20).map(|n| format!("list {n}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let lists = read_lists(&names, |name| {
+            most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+            // The first asked for is the last to answer.
+            std::thread::sleep(std::time::Duration::from_millis(if name == names[0] { 200 } else { 20 }));
+            now.fetch_sub(1, SeqCst);
+            vec![AppSummary::new(AppId::new(SourceKind::FDroid, name), name)]
+        });
+        let read: Vec<String> = in_turn(lists).map(|app| app.name).collect();
+        assert_eq!(read, names);
+        let most = most.into_inner();
+        assert!((2..=LISTS_AT_ONCE).contains(&most), "{most} at once");
     }
 }

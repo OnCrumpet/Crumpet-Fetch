@@ -175,6 +175,11 @@ fn looks_like_a_screenshot(c: &Candidate) -> bool {
     c.size.is_none_or(|s| s >= 200)
 }
 
+/// A picture at an address of its own, where that is at GitHub.
+pub(crate) fn at_github(url: &str) -> Option<String> {
+    url.starts_with("https://").then(|| resolve(url, ""))?
+}
+
 /// Where the image can be fetched from, or `None` when it is not on a GitHub host.
 fn resolve(url: &str, key: &str) -> Option<String> {
     let url = url.trim();

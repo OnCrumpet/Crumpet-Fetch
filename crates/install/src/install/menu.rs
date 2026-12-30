@@ -109,6 +109,7 @@ fn wants_terminal(dirs: &Dirs, id: &str, appimage: &Path) -> bool {
     if !is_appimage
         || crate::winrun::folder_of(dirs, appimage).is_some()
         || super::gog::folder_of(dirs, appimage).is_some()
+        || super::unpacked::folder_of(dirs, appimage).is_some()
     {
         return false;
     }
@@ -137,7 +138,19 @@ fn wants_terminal(dirs: &Dirs, id: &str, appimage: &Path) -> bool {
 /// The format is the freedesktop.org Desktop Entry Specification; values are escaped as
 /// it requires, because names and paths come from release authors.
 pub fn add_menu_entry(dirs: &Dirs, id: &str, name: &str, appimage: &Path) -> Result<PathBuf> {
-    let path = write_menu_entry(dirs, id, name, appimage, &[], "Utility;")?;
+    let brought = super::unpacked::menu_of(dirs, appimage);
+    let categories = brought.as_ref().map(|menu| menu.categories.as_str()).filter(|said| !said.is_empty());
+    let path = write_menu_entry(dirs, id, name, appimage, &[], categories.unwrap_or("Utility;"))?;
+    // An unpacked program says what its window is called, and may have no picture of its
+    // own: the one the store shows for it, then.
+    if let Some(menu) = &brought {
+        if let (false, Ok(entry)) = (menu.window.is_empty(), std::fs::read_to_string(&path)) {
+            let _ = std::fs::write(&path, format!("{entry}StartupWMClass={}\n", menu.window.replace('\\', "\\\\")));
+        }
+        if super::unpacked::icon_of(dirs, appimage).is_none() {
+            give_entry_its_picture(dirs, id, &path);
+        }
+    }
     // The app's own picture, so the entry is not a blank tile. Without one the entry
     // still works.
     if let Some(icon) = appimage_icon(dirs, id, appimage) {
@@ -163,6 +176,16 @@ pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<Pa
     // (So is what starts an Android app.)
     if crate::winrun::folder_of(dirs, appimage).is_some() || crate::teacake::folder_of(dirs, appimage).is_some() {
         return None;
+    }
+    // Nor is what starts a program unpacked from an archive: its picture is among its files.
+    if super::unpacked::folder_of(dirs, appimage).is_some() {
+        let icon = super::unpacked::icon_of(dirs, appimage)?;
+        let ending = icon.extension()?.to_string_lossy().to_ascii_lowercase();
+        let kept = dirs.applications.join(".icons");
+        std::fs::create_dir_all(&kept).ok()?;
+        let to = kept.join(format!("{}.{ending}", name_of_entry(dirs, id)));
+        std::fs::copy(&icon, &to).ok()?;
+        return Some(to);
     }
     // Nor is what starts a game unpacked from one of GOG's installers: asked for its
     // icon, it starts the game, and the install waits for the game to be closed.
@@ -703,19 +726,35 @@ pub fn clear_left_behind(
     library: &crumpet_fetch::library::Library,
     running: Option<&Path>,
 ) -> Vec<String> {
-    let named =
-        |left: &str| library.library.iter().any(|app| app.path.as_deref() == Some(left) || app.found_at == left);
+    // (Also where that entry has another path to the same file, and where Jan has its model
+    // now: a model left behind may have the same folder's name there.)
+    let named = |left: &Path| {
+        let paths = library.library.iter().flat_map(|app| [app.path.as_deref(), Some(app.found_at.as_str())]);
+        paths.flatten().map(Path::new).any(|path| {
+            use crate::ai_models::{places, same_file};
+            same_file(path, left) || places(dirs, path).iter().any(|place| same_file(place, left))
+        })
+    };
     let mut done = Vec::new();
     for app in library.library.iter().filter(|app| !app.left_behind.is_empty()) {
         let there = app.path.as_deref().is_some_and(|path| Path::new(path).is_file()) && app.file_is_whole();
         for left in &app.left_behind {
             let file = Path::new(left);
+            // An AI model may be in more than one place, and is dealt with once it is in none.
+            if crate::ai_models::is_model(file) {
+                let mut places = crate::ai_models::places(dirs, file);
+                places.retain(|place| !(there && !named(place) && super::remove_placed(dirs, place)));
+                if places.is_empty() {
+                    done.push(left.clone());
+                }
+                continue;
+            }
             let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
             // (A Windows program's own Windows holds what the person saved in it: it
             // goes only when they remove the app, see `remove_app`.)
-            let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);
+            let spare = there && running != Some(file) && !named(file) && !crate::winrun::is_launcher(file);
             // (Nor is an Android app's, for the same reason.)
-            let spare = spare && !crate::teacake::is_launcher(file);
+            let spare = spare && !crate::teacake::is_launcher(file) && !super::unpacked::is_launcher(file);
             if not_ours || (spare && super::remove_placed(dirs, file)) {
                 done.push(left.clone());
             }
