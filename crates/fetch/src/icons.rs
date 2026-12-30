@@ -109,7 +109,7 @@ pub fn own_logo_url(id: &AppId) -> Option<String> {
 
 /// Where the picture of an app is whose source gives none that may be shown: the same
 /// software's entry on Flathub, or its makers' own website. For the apps of Google Play
-/// on this library's lists (`data/play-pictures.txt`): Google's own pages are not read.
+/// on this library's lists (`data/play-pictures.txt`), which takes nothing from Google Play.
 /// A Flathub id is fetched by its [`own_logo_url`], a website by [`fetch_site`].
 pub fn pictured_by(id: &AppId) -> Option<AppId> {
     static KNOWN: OnceLock<HashMap<&'static str, AppId>> = OnceLock::new();
@@ -797,19 +797,16 @@ pub fn forget_small(dir: &Path) {
     let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&note, b""));
 }
 
-/// Pictures kept from when Google Play's own pages were read are dropped, once: its terms
-/// do not allow them here, and the same apps have others now (see `pictured_by`).
+/// Pictures kept from Google Play's own pages are dropped: its terms do not allow them
+/// here, and the same apps have others now (see `pictured_by`). At every start, not once:
+/// nothing else is kept under these names, so there is nothing to lose, and one that
+/// could not be deleted, or came later, goes the next time.
 pub fn forget_google_plays(dir: &Path) {
-    let note = dir.join("without-google-play");
-    if note.is_file() {
-        return;
-    }
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with("app-play-") {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&note, b""));
 }
 
 /// Pictures kept from before a site was given another address to ask for its picture
@@ -868,6 +865,12 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
     // A site often answers from another address (plex.tv from watch.plex.tv): what
     // the page names is relative to where it came from, not to what was asked for.
     let mut refused = None;
+    // Whether any of it failed other than by the network or on this device: the site said
+    // no, or leads to an address that is not used.
+    let mut said_no = false;
+    let no = |e: &Error| !matches!(e, Error::Network(_) | Error::Io(_));
+    // Where the network failed, once for each time.
+    let mut silent: Vec<String> = Vec::new();
     let (mut candidates, base) = match http.get_landed(&asked) {
         Ok((html, landed)) => {
             let base = origin_of(&landed).unwrap_or_else(|| asked.clone());
@@ -900,6 +903,10 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
         // robots refuses some visitors some of the time): not an answer to remember.
         Err(e) => {
             if !matches!(e, Error::NotFound(_)) {
+                said_no |= no(&e);
+                if matches!(e, Error::Network(_)) {
+                    silent.extend(origin_of(&asked));
+                }
                 refused = Some(e);
             }
             (Vec::new(), asked.clone())
@@ -922,15 +929,26 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
     let download = dir.join(format!("{key}.download"));
     let mut unreachable = refused;
     for url in candidates.iter().take(12) {
+        // A server that twice gave no answer is not asked for the rest, which would each
+        // wait as long for the same. Another one still is.
+        let server = origin_of(url);
+        if server.as_ref().is_some_and(|server| silent.iter().filter(|s| *s == server).count() >= 2) {
+            continue;
+        }
         match http.download_for_cache(url, &download, &mut |done, _| done < 2 * 1024 * 1024) {
             Ok(_) => {}
             // "Not allowed", "too many requests", "try later": the same as no answer.
             Err(e @ Error::Status { code: 401 | 403 | 429 | 500..=599, .. }) => {
+                said_no = true;
                 unreachable = Some(e);
                 continue;
             }
             Err(Error::NotFound(_)) | Err(Error::Cancelled) | Err(Error::Status { .. }) => continue,
             Err(e) => {
+                said_no |= no(&e);
+                if matches!(e, Error::Network(_)) {
+                    silent.extend(server);
+                }
                 unreachable = Some(e);
                 continue;
             }
@@ -953,8 +971,8 @@ pub fn fetch_site(http: &dyn Http, dir: &Path, key: &str, host: &str) -> Result<
     // be the one that did not answer. Everything answered, with nothing usable: remember.
     match unreachable {
         Some(e) => {
-            // (Only where the site itself said no: being offline for a moment is not that.)
-            if matches!(e, Error::Status { .. }) {
+            // (Not where only the network failed, or the disk is full: that is no answer.)
+            if said_no {
                 let _ = std::fs::write(dir.join(format!("{key}.refused")), b"");
             }
             Err(e)
@@ -1062,14 +1080,15 @@ pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
             .as_str()
             .and_then(|sizes| sizes.split_whitespace().filter_map(|s| s.split(['x', 'X']).next()?.parse().ok()).max())
             .unwrap_or(0);
-        let purpose = icon["purpose"].as_str().unwrap_or("any");
-        let any = purpose.split_whitespace().any(|w| w == "any");
+        let purpose = icon["purpose"].as_str().unwrap_or("any").to_ascii_lowercase();
+        let is_for = |what: &str| purpose.split_whitespace().any(|word| word == what);
+        let any = is_for("any");
         // One in a single colour is a stencil for the system to fill in, not the site's
         // picture (YouTube's largest is a white shape). [Seen December 2026.]
-        if !any && !purpose.contains("maskable") && purpose.contains("monochrome") {
+        if !any && !is_for("maskable") && is_for("monochrome") {
             continue;
         }
-        let maskable = !any && purpose.contains("maskable");
+        let maskable = !any && is_for("maskable");
         if let Some(url) = whole(src, base) {
             if !found.iter().any(|(_, _, seen)| *seen == url) {
                 found.push((maskable, size, url));
@@ -1294,6 +1313,7 @@ mod site_tests {
             assert_eq!(from.to_string(), by);
             assert!(crate::model::valid_key(from.source, &from.key), "{line}");
             assert!(from.source == SourceKind::Web || own_logo_url(&from).is_some(), "{line}");
+            assert!(!by.contains("play.google") && !by.contains("googleusercontent"), "{line}");
         }
         assert_eq!(pictured_by(&play("org.nowhere.nothing")), None);
         assert_eq!(pictured_by(&AppId::new(SourceKind::Flathub, "org.mozilla.firefox")), None);
@@ -1336,6 +1356,67 @@ mod site_tests {
         let refused = No(|| Error::Status { code: 403, url: String::new() });
         assert!(fetch_site(&refused, &dir, "site", "example.org").is_err());
         assert!(dir.join("site.refused").exists());
+    }
+
+    /// A site that turned its page away is left alone for a day whatever came of the
+    /// pictures after it. One where nothing answers is not asked for all of them in turn.
+    #[test]
+    fn a_refusal_counts_whatever_fails_after_it_and_silence_is_not_asked_six_times() {
+        struct Page(fn() -> Error, Mutex<usize>);
+        impl Http for Page {
+            fn get(&self, _: &str) -> Result<String> {
+                Err((self.0)())
+            }
+            fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                *self.1.lock().unwrap() += 1;
+                Err(Error::Network("timed out".into()))
+            }
+        }
+        let status = || Error::Status { code: 403, url: String::new() };
+        let plain = || Error::PlainHttp { url: String::new(), host: String::new() };
+        for (name, error) in [("status", status as fn() -> Error), ("plain", plain)] {
+            let dir = folder(&format!("said-no-{name}"));
+            assert!(fetch_site(&Page(error, Mutex::new(0)), &dir, "site", "example.org").is_err());
+            assert!(dir.join("site.refused").exists(), "{name}");
+        }
+        let dir = folder("silent");
+        let silent = Page(|| Error::Network("timed out".into()), Mutex::new(0));
+        assert!(fetch_site(&silent, &dir, "site", "example.org").is_err());
+        assert!(!dir.join("site.refused").exists());
+        assert_eq!(*silent.1.lock().unwrap(), 1, "the page and one picture");
+    }
+
+    /// Where the pictures a page names are on a server that does not answer (one that is
+    /// blocked, say), the site's own are still asked for, since the site does.
+    #[test]
+    fn a_silent_server_of_pictures_does_not_hide_the_sites_own() {
+        struct Elsewhere(Mutex<Vec<String>>);
+        impl Http for Elsewhere {
+            fn get(&self, url: &str) -> Result<String> {
+                match url {
+                    "https://example.org/" => Ok(r#"<link rel="apple-touch-icon" href="https://cdn.example.net/a.png">
+                        <link rel="icon" sizes="96x96" href="https://cdn.example.net/b.png">
+                        <link rel="icon" sizes="48x48" href="https://cdn.example.net/c.png">"#
+                        .into()),
+                    _ => Err(Error::NotFound(url.into())),
+                }
+            }
+            fn download(&self, url: &str, dest: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                self.0.lock().unwrap().push(url.to_string());
+                match url {
+                    "https://example.org/favicon.ico" => {
+                        std::fs::write(dest, PNG)?;
+                        Ok(String::new())
+                    }
+                    _ if url.contains("cdn.example.net") => Err(Error::Network("timed out".into())),
+                    _ => Err(Error::NotFound(url.into())),
+                }
+            }
+        }
+        let web = Elsewhere(Mutex::default());
+        assert!(fetch_site(&web, &folder("elsewhere"), "site", "example.org").unwrap().is_some());
+        let asked = web.0.lock().unwrap();
+        assert_eq!(asked.iter().filter(|url| url.contains("cdn.example.net")).count(), 2, "{asked:?}");
     }
 
     /// A made-up web: each address answers with what the test gave it.
@@ -1477,7 +1558,7 @@ mod site_tests {
             {"src":"/pwa/192.png","sizes":"192x192","type":"image/png"},
             {"src":"https://cdn.example.org/512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"},
             {"src":"https://cdn.example.org/512.png","sizes":"512x512","type":"image/png","purpose":"any"},
-            {"src":"https://cdn.example.org/stencil.png","sizes":"1024x1024","type":"image/png","purpose":"monochrome"},
+            {"src":"https://cdn.example.org/stencil.png","sizes":"1024x1024","type":"image/png","purpose":"Monochrome"},
             {"src":"/logo.svg","sizes":"any","type":"image/svg+xml"}]}"#;
         assert_eq!(
             manifest_icons(manifest, "https://example.org/"),
@@ -2266,6 +2347,10 @@ mod tests {
         forget_google_plays(&d);
         assert!(play.iter().all(|name| !d.join(name).exists()));
         assert!(staying.iter().all(|name| d.join(name).exists()));
+        // One that comes later goes at the next start.
+        std::fs::write(d.join(play[0]), b"x").unwrap();
+        forget_google_plays(&d);
+        assert!(!d.join(play[0]).exists());
     }
 
     #[test]

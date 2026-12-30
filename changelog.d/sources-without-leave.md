@@ -14,6 +14,9 @@
     `Catalog::set_amazon_owned`, `Format::AmazonGame`, `Action::AmazonGame`,
     `told::Account::Amazon`, `my_games::Places::amazon`, `phone::What::Amazon`, the sign-in
     window's `amazon`, and most of `amazon_account` and `nile`.
+  - What earlier versions kept of these places in the cache is deleted when `Catalog::live_for`
+    makes a catalog: Google Play's pages and screenshots, and Microsoft's lists for Game Pass.
+    A client has nothing to do for it, if it keeps screenshots in the cache's `screenshots`.
 - New, for a client to call:
   - `nile::forget_amazon`, at every start: ends a sign-in to Amazon that was kept, and says
     what came of it. Only Amazon's own answer counts as taken off the account. It does
