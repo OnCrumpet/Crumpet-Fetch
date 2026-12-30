@@ -157,6 +157,8 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest ナイトフォール通常版 PS5",
         "Example Quest PS5 体験版",
         "Example Quest 2版 PS5",
+        "Example Quest PC版",
+        "Example Quest PC中文版",
         "Super Example Quest PS4",
         "Ultra Example Quest PS4",
         "Beyond Example Quest PS5",
