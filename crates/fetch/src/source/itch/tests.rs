@@ -347,19 +347,51 @@ fn what_is_owned_is_found_by_name_and_keeps_its_page_when_itch_has_none() {
     assert!(found[0].adult, "nothing says that it is not");
     assert!(source.search("brushes", 5).unwrap()[0].categories.is_empty(), "not a game");
     assert_eq!(source.releases("glasswing/reef").unwrap()[0].version, "latest");
+    // And opened, which an update of it needs.
+    let (shop, id) = (catalog(Site::default()), AppId::new(SourceKind::Itch, "glasswing/reef"));
+    let files = Arc::new(Signed(vec![file(81, "reef.zip", "linux", "1.3", "2026-02-02")], Default::default()));
+    shop.set_itch(vec![own("glasswing/reef", "Reef™ Tides", "game")], Some(files));
+    let shown = shop.details(&id).unwrap();
+    assert!(shown.summary.adult && shown.summary.name.starts_with("Reef"), "{:?}", shown.summary);
+    assert!(matches!(shop.check_update(&id, "1.2"), crate::catalog::UpdateStatus::Available { .. }));
+    assert!(shop.details(&AppId::new(SourceKind::Itch, "glasswing/none")).is_err(), "not theirs, and not there");
 }
 
+/// Anybody puts anything up on itch.io, and calls themselves anything beside it.
 #[test]
-fn a_strangers_game_does_not_join_a_known_one_of_its_name() {
+fn a_strangers_upload_does_not_stand_on_a_known_games_card() {
     let at = |kind, key: &str, maker: &str| {
         let mut app = AppSummary::new(AppId::new(kind, key), "Tidewater");
         app.author = maker.into();
+        app.categories = vec!["games"];
         app
     };
-    let steam = at(SourceKind::Steam, "123", "Glasswing Studio");
-    assert!(crate::merge::same_app(&steam, &at(SourceKind::Itch, "glasswing/tidewater", "Glasswing Studio")));
-    assert!(!crate::merge::same_app(&steam, &at(SourceKind::Itch, "stranger/tidewater", "Stranger")));
-    assert!(!crate::merge::same_app(&steam, &at(SourceKind::Itch, "stranger/tidewater", "")));
+    let theirs = |key: &str, maker: &str, owned: bool| {
+        let mut app = at(SourceKind::Itch, key, maker);
+        app.homepage = page(key).unwrap();
+        AppSummary { owned, ..app }
+    };
+    // One store that names its maker by a page on itch.io, and a catalog of programs.
+    let mut steam = at(SourceKind::Steam, "123", "Glasswing Studio");
+    steam.homepage = "https://glasswing.itch.io/other".into();
+    for known in [steam, at(SourceKind::Flathub, "org.glasswing.Tidewater", "Glasswing Studio")] {
+        for (key, maker, owned, one) in [
+            ("glasswing/tidewater", "Whoever", true, true),
+            ("glasswing/tidewater", "Glasswing Studio", false, false),
+            ("stranger/tidewater", "Glasswing Studio", true, false),
+            ("stranger/tidewater", "Stranger", true, false),
+            ("studio/tidewater", "Glasswing Studio", true, false),
+        ] {
+            let itch = theirs(key, maker, owned);
+            let cards = if one { 1 } else { 2 };
+            for both in [vec![itch.clone(), known.clone()], vec![known.clone(), itch.clone()]] {
+                let first = both[0].id.to_string();
+                assert_eq!(crate::merge::same_app(&both[0], &both[1]), one, "{key} {maker} {owned}, first {first}");
+                assert_eq!(crate::merge::group_on(both, false).len(), cards, "{key} {maker} {owned}, first {first}");
+            }
+        }
+    }
+    assert_eq!(crate::merge::game_key(&theirs("glasswing/tidewater", "Glasswing", true)), None, "nor by name alone");
 }
 
 fn catalog(site: Site) -> crate::catalog::Catalog {
@@ -448,4 +480,102 @@ fn a_games_tags_are_asked_for_a_few_at_a_time() {
     let rows = Itch::new(slow.clone(), &linux()).collections(30);
     assert!(rows.iter().all(|(_, apps)| apps.len() == ROW), "a row is short, whatever is asked for");
     assert!(slow.1.load(Ordering::SeqCst) <= super::super::LISTS_AT_ONCE);
+}
+
+#[test]
+fn signed_out_nothing_is_offered_with_the_old_sign_in() {
+    let shop = catalog(Site::default().game("glasswing/tidewater", data(7, "Tidewater", None, &[])));
+    let id = AppId::new(SourceKind::Itch, "glasswing/tidewater");
+    let files = Arc::new(Signed(vec![file(81, "t-linux.zip", "linux", "1.2", "2026-02-02")], Default::default()));
+    let own = ItchGame { key: "glasswing/reef".into(), id: 9, title: "Reef".into(), ..Default::default() };
+    shop.set_itch(vec![own], Some(files.clone()));
+    assert_eq!(shop.check_update(&id, "1.2"), crate::catalog::UpdateStatus::UpToDate);
+    let asked = files.1.lock().unwrap().len();
+    shop.set_itch(Vec::new(), None);
+    assert!(matches!(shop.check_update(&id, "1.2"), crate::catalog::UpdateStatus::Unknown(_)));
+    assert_eq!(files.1.lock().unwrap().len(), asked);
+    assert_eq!(shop.searches(SourceKind::Itch), Searches::NothingSignedOut);
+}
+
+#[test]
+fn each_word_makers_tag_games_for_adults_with_counts_and_so_does_the_games_line() {
+    let tags = [
+        "adult",
+        "nsfw",
+        "18",
+        "18-plus",
+        "r18",
+        "erotic",
+        "erotica",
+        "eroge",
+        "hentai",
+        "porn",
+        "lewd",
+        "sex",
+        "sexual-content",
+        "sexual",
+        "ecchi",
+        "bdsm",
+        "fetish", // (not shown)
+    ];
+    for tag in tags {
+        assert!(for_adults(&["puzzle".into(), tag.to_uppercase()], &["Tide"]), "{tag}");
+    }
+    assert!(for_adults(&[], &["Tide", "A hentai story"]));
+    // The line is the feed's, and reaches the list.
+    let listed =
+        item("glasswing/tide", "Tide", "$0.00", "", &on("linux")).replace("Boats &amp; tides.", "A hentai story");
+    let site = Site::default()
+        .with("https://itch.io/games/top-sellers.xml", feed(&[listed]))
+        .game("glasswing/tide", data(7, "Tide", None, &["puzzle"]));
+    assert!(itch(site, &linux()).0.browse("games", None, 5).unwrap().apps[0].adult);
+}
+
+#[test]
+fn where_a_file_lies_is_asked_through_the_cache_too() {
+    struct Leads;
+    impl Http for Leads {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(Error::NotFound(url.into()))
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+        fn signed_leads_to(&self, _: &str, by: &str) -> Result<String> {
+            Ok(by.to_string())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("crumpet-itch-cache-{}", std::process::id()));
+    let http = crate::http::CachedHttp::new(Leads, dir.clone(), std::time::Duration::from_secs(1));
+    assert_eq!(http.signed_leads_to("https://api.itch.io/x", "k").unwrap(), "k");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A whole price taken off: what a list of giveaways needs of each game. [Made up in the shape
+/// of the smaller cuts seen on 2026-12-29.]
+#[test]
+fn a_game_given_away_for_a_while_has_its_usual_price_and_its_end() {
+    let sale = |ends: &str| {
+        let more = format!("<discountpercent>100</discountpercent><fullPrice>$4.99</fullPrice>{ends}{}", on("linux"));
+        read_feed(&feed(&[item("glasswing/tidewater", "Tidewater", "$0.00", "[100% Off]", &more)])).remove(0)
+    };
+    let given = sale("<saleends>Tue, 05 Jan 2027 18:00:00 GMT</saleends>");
+    let whole = Some(Discount { percent: 100, was: "$4.99".into() });
+    assert_eq!((given.price.as_deref(), &given.discount), (Some("Free"), &whole));
+    assert_eq!((given.sale_ends, sale("").sale_ends), (Some(1_799_172_000), None));
+    let mut said = data(7, "Tidewater", Some("$0.00"), &[]);
+    said["original_price"] = "$4.99".into();
+    said["sale"] = serde_json::json!({ "id": 5, "rate": 100, "end_date": "2027-01-05 18:00:00" });
+    let site = Site::default().game("glasswing/tidewater", said);
+    let (source, _) = itch(site, &linux());
+    let app = source.summary("glasswing/tidewater").unwrap();
+    assert_eq!((app.price.as_deref(), app.discount), (Some("Free"), whole));
+    assert_eq!(source.standing("glasswing/tidewater", "en").sale_ends, Some(1_799_172_000));
+    // One that never costs anything is not on sale.
+    assert_eq!(read_feed(&feed(&[item("glasswing/reef", "Reef", "$0.00", "", "")]))[0].discount, None);
 }

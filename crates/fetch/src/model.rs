@@ -870,6 +870,7 @@ impl AppSummary {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            owned: false,
             beside: None,
         }
     }
@@ -1131,6 +1132,10 @@ pub struct AppSummary {
     /// Steam's word of the systems it is for. What players report of how it runs is
     /// ProtonDB's (see `meta::protondb`).
     pub through_proton: bool,
+    /// The person's account at itch.io has it, by itch.io's word. Anybody puts anything up
+    /// there: only what they have got themselves is joined with another store's game (see
+    /// `merge`). `false` for every other source, which has no need of it.
+    pub owned: bool,
     /// What it is where its store says that it is not a game itself: a search at Steam
     /// finds a game's soundtrack and add-ons beside it. `None` for a game, and where
     /// nothing is said, which is every other store.

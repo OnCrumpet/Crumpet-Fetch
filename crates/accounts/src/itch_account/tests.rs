@@ -215,7 +215,7 @@ fn a_games_files_are_what_can_be_installed_with_their_versions() {
     assert_eq!(
         said,
         [
-            (81, "glasswing-win.zip", "1.4.2", false),
+            (81, "glasswing-win.zip", "1.4.2 (2021-05-06)", false),
             (82, "glasswing-linux.zip", "build 12", false),
             (83, "glasswing-demo.apk", "2020-01-02", true),
         ]

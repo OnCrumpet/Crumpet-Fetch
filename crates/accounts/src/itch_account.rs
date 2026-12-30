@@ -468,11 +468,13 @@ fn upload(said: &Value) -> Option<ItchUpload> {
     let build = &said["build"];
     let published = [&build["created_at"], &said["created_at"]].into_iter().map(day).find(|day| !day.is_empty());
     let published = published.unwrap_or_default();
-    let version = match (text(&build["user_version"], 60), build["version"].as_u64()) {
+    // (With the day, by which an update is told: see `version::offers_newer`.)
+    let called = match (text(&build["user_version"], 60), build["version"].as_u64()) {
         (own, _) if !own.is_empty() => own,
         (_, Some(number)) => format!("build {number}"),
-        _ => published.clone(),
+        _ => String::new(),
     };
+    let version = crumpet_fetch::version::of_upload(&called, &published);
     let found = ItchUpload {
         id: said["id"].as_u64().filter(|id| *id > 0)?,
         file: text(&said["filename"], 200),
