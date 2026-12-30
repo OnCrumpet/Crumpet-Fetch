@@ -19,6 +19,10 @@ export class Trouble extends Error {
   }
 }
 
+// What an app is told where there is no key, or one that was refused: trying again does not
+// help, unlike where nobody answers (503).
+export const NO_KEY = 501;
+
 // ---- answers, kept in memory (Cloudflare has a cache of its own beside it) ----
 
 const answers = new Map();
@@ -54,35 +58,26 @@ export async function answered({ about, wanted, seconds, ctx }, make) {
   });
 }
 
-// Whose question it is, as far as it is counted: the address, and of a newer one (IPv6) its
-// first half, as each line has all of the other half to itself.
-export function whose(request) {
-  const from = request.headers.get("cf-connecting-ip") ?? "";
-  if (!from.includes(":") || from.includes(".")) return from;
-  const [before, after] = from.toLowerCase().split("::").map((part) => part.split(":").filter(Boolean));
-  const between = after ? Array(Math.max(0, 8 - before.length - after.length)).fill("0") : [];
-  const whole = [...before, ...between, ...(after ?? [])];
-  return `${whole.slice(0, 4).map((group) => group.replace(/^0+(?=.)/, "")).join(":")}::/64`;
-}
-
 // Nobody may use up everybody's share. (Cloudflare counts, in its memory, by address;
 // without it there is one person's own network to serve.)
 export async function fairly(request, env) {
   forgetOld();
   const from = whose(request);
-  if (from) await within(env.LIMITER, household(from));
+  if (from) await within(env.LIMITER, from);
 }
 
 // All that is asked of one service in everybody's name, together (at each of Cloudflare's
-// places, which count for themselves): `within(env.TOGETHER, "x")`.
+// places, which count for themselves): `within(env.TOGETHER, "x")`, or a limit
+// of its own in wrangler.toml for who counts by the day.
 export async function within(limiter, key) {
   if (limiter && !(await limiter.limit({ key })).success) throw new Trouble(429, "Too many questions.", 60);
 }
 
 // Who counts as one: an address, and of the newer kind its first 56 bits, since a home has all
 // the addresses behind those to itself and could ask from another one each time. (Some have
-// more: `within` holds for them too.)
-function household(address) {
+// more, and count as several.)
+export function whose(request) {
+  const address = request.headers.get("cf-connecting-ip") ?? "";
   if (!address.includes(":") || address.includes(".")) return address;
   const [front, back = []] = address.split("::").map((half) => half.split(":").filter(Boolean));
   const parts = [...front, ...Array(Math.max(8 - front.length - back.length, 0)).fill("0"), ...back];

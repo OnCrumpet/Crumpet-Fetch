@@ -21,7 +21,7 @@
 //!
 //! Live pictures are nobody's to check beforehand. A client in Family mode asks for none
 //! of this ([`allowed`]), and streams their makers marked for adults are left out for
-//! everybody ([`KEPT_LABELS`]).
+//! everybody (`KEPT_LABELS`).
 //!
 //! [Written from the published descriptions of both, and never run against Twitch or Kick
 //! themselves: that takes a key of each, which only the maintainer can ask for.]

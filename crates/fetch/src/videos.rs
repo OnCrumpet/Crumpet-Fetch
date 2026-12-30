@@ -17,8 +17,8 @@
 //! each leads to its page there, whose own player is the only one that may play it; nothing
 //! of an answer is written to disk.
 //!
-//! [Written from YouTube's published description of its interface, and never run against
-//! YouTube itself: that takes a key, which only the maintainer can ask for.]
+//! [Written from YouTube's published description of its interface, and never run with
+//! videos from YouTube itself: that takes a key, which only the maintainer can ask for.]
 
 use crate::absent::{squash, words};
 use crate::agreements::{not_yet, Accepted, Agreement};
@@ -135,7 +135,25 @@ pub fn newest(http: &dyn Http, server: &str, channels: &[Channel], names: &[&str
             Err(e) => trouble = trouble.or(Some(e)),
         }
     }
-    trouble.map_or(Ok(Found::default()), Err)
+    trouble.map_or(Ok(Found::default()), |error| Err(said(error)))
+}
+
+/// What to say when the server gave no videos.
+fn said(error: Error) -> Error {
+    use crate::told::Told;
+    match error {
+        // (Its own words for "not possible here": it has no key, or one that was refused.
+        // Asking again does not help, so nobody is told to.)
+        Error::Status { code: 501, .. } => {
+            Told::new("This server has no key that works, so it cannot ask YouTube.").into()
+        }
+        Error::Status { code: 429 | 500..=599, .. } => error,
+        // (One that is older than this, or is not Crumpet's.)
+        Error::Status { .. } | Error::NotFound(_) => {
+            Told::new("This server gives no videos.").detail(error.to_string()).into()
+        }
+        other => other,
+    }
 }
 
 fn one_channel(http: &dyn Http, server: &str, channel: &Channel, names: &[&str]) -> Result<Found> {

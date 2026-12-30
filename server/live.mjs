@@ -4,7 +4,7 @@
 // [Written from Twitch's reference, https://dev.twitch.tv/docs/api/reference/, as it was on
 // 2026-12-29. It was never run against Twitch itself: that takes a key.]
 
-import { answered, ask, fairly, forgetAlso, Trouble } from "./common.mjs";
+import { answered, ask, fairly, forgetAlso, NO_KEY, Trouble } from "./common.mjs";
 import { onKick } from "./kick.mjs";
 
 const API = "https://api.twitch.tv/helix";
@@ -41,10 +41,11 @@ async function signedIn(env) {
       grant_type: "client_credentials",
     }).toString(),
   }, "Twitch");
+  if ([400, 401, 403].includes(response.status)) throw new Trouble(NO_KEY, "Twitch did not take the key.");
   const said = response.ok ? await response.json().catch(() => ({})) : {};
   // (Nothing of what was said goes on to the app: it may name the key.)
   if (typeof said?.access_token !== "string" || !said.access_token) {
-    throw new Trouble(503, "Twitch did not take the key.");
+    throw new Trouble(503, "Twitch did not answer.");
   }
   // It lasts about two months. A new one a day is no trouble, and less if it lasts less.
   const lasts = Number(said.expires_in) > 0 ? Number(said.expires_in) * 900 : HOUR;
@@ -100,7 +101,7 @@ async function known(igdb, env) {
 }
 
 async function streaming({ igdb, language }, env) {
-  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new Trouble(503, "This server has no key yet.");
+  if (!env.TWITCH_CLIENT_ID || !env.TWITCH_CLIENT_SECRET) throw new Trouble(NO_KEY, "This server has no key yet.");
   const games = await known(igdb, env);
   if (!games.length) return [];
   const [twitchs, kicks] = await Promise.all([
