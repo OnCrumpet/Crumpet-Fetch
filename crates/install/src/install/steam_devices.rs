@@ -20,14 +20,17 @@ const PACKAGE: &str = "steam-devices"; // (not shown)
 /// runs without it: where it cannot be had, or the password is not given, that is noted and
 /// the install goes on.
 pub(super) fn put_in(host: &dyn Host, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) {
-    let Some(command) = missing(host) else { return };
+    let Some(command) = missing(host).map(super::waiting_its_turn) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let lists_first = super::around_install(crate::os::fresh_lists_first(host, &command, now), false);
     let args = match &lists_first {
         Some(text) => [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat(),
         None => command.clone(),
     };
-    if let Err(e) = package::run_as_administrator(host, command[0], &args, progress) {
+    // (It is no step of Steam's own install, which begins after it: told as one, the bar stood
+    // near its end while all of Steam was still to come.)
+    let done = super::stage::telling(|_| {}, || package::run_as_administrator(host, command[0], &args, progress));
+    if let Err(e) = done {
         let what = format!("Going on without {PACKAGE}, which controllers may need: {e}"); // (not shown)
         journal::note(what);
     }
@@ -85,10 +88,23 @@ mod tests {
     #[test]
     fn steam_gets_what_controllers_need_and_goes_in_without_it_too() {
         let said = asked(&ubuntu(0));
-        assert!(said.starts_with("pkexec ") && said.ends_with("apt-get install -y steam-devices"), "{said}");
+        assert!(
+            said.starts_with("pkexec ")
+                && said.ends_with("apt-get install -o DPkg::Lock::Timeout=120 -y steam-devices"),
+            "{said}"
+        );
         // Refused, or failed: Steam is installed all the same.
         assert!(asked(&ubuntu(126)).contains("steam-devices"));
         assert!(asked(&ubuntu(100)).contains("steam-devices"));
+    }
+
+    #[test]
+    fn it_is_not_told_as_a_step_of_steams_own_install() {
+        let told = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hears = told.clone();
+        let host = ubuntu(0);
+        super::super::stage::telling(move |_| hears.set(true), || asked(&host));
+        assert!(!told.get() && !host.streamed.lock().unwrap().is_empty());
     }
 
     #[test]
