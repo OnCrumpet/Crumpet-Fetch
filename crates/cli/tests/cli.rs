@@ -990,3 +990,52 @@ fn an_android_game_that_teacake_could_not_remove_stays_in_the_library() {
     assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
     assert!(String::from_utf8_lossy(&removed.stdout).contains("may still be in its folder") && !run.exists());
 }
+
+/// An AI model goes into Jan, once its maker's own terms were accepted, and out of it again;
+/// one that would not go stays in the library.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ai_model_goes_into_jan_and_out_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    let programs = home.join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    let jan = programs.join("Jan-Desktop");
+    std::fs::write(&jan, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&jan, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str], typed: &str| {
+        use std::io::Write;
+        let mut command = command_in(&home, &[&["--demo", "--as", "linux-x64-debian"], args].concat());
+        command.env("PATH", &programs).env("XDG_DATA_HOME", home.join("data"));
+        let pipe = std::process::Stdio::piped;
+        let mut child = command.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    const MODEL: &str = "hf:heronmark/Heron-3B-Instruct-GGUF";
+    let (done, said) = run(&["install", MODEL], "\n");
+    assert!(!done && said.contains("Heron Community License") && said.contains("not accepted"), "{said}");
+    assert!(find(&home, "model.gguf").is_none());
+
+    let (done, said) = run(&["install", MODEL], "y\n");
+    assert!(done, "{said}");
+    let model = find(&home, "model.gguf").expect("in Jan");
+    assert!(model.starts_with(home.join("data/Jan/data/llamacpp/models/heronmark")));
+
+    // (One that would not go, as Windows keeps an open file: here a folder in its place.)
+    std::fs::rename(&model, home.join("aside")).unwrap();
+    std::fs::create_dir(&model).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(!done && said.contains("could not be removed"), "{said}");
+    assert!(run(&["library"], "").1.contains("Heron"), "nothing else says what fills the disk");
+    std::fs::remove_dir(&model).unwrap();
+    std::fs::rename(home.join("aside"), &model).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(done && said.contains("Removed"), "{said}");
+    assert!(!model.exists());
+    assert!(run(&["library"], "").1.contains("Nothing here yet"));
+}

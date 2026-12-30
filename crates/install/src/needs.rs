@@ -231,8 +231,31 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
         }
         Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
         Action::EpicGame => python(),
+        Action::AiModel if crate::ai_models::Jan::here(dirs).is_none() => Some(jan(platform.os)),
+        // (Whether PocketPal AI is on an Android is known once it is asked to open.)
         _ => None,
     }
+}
+
+/// Jan, the app that runs AI models on a computer, and what it can be had as here.
+pub fn jan(os: Os) -> First {
+    let any = match os {
+        Os::Linux => vec![AppId::new(SourceKind::Flathub, crumpet_fetch::jan::FLATPAK)],
+        Os::Windows => vec![AppId::new(SourceKind::Winget, "Jan.Jan")], // (not shown)
+        Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "jan")],     // (not shown)
+        _ => Vec::new(),
+    };
+    First { name: "Jan".to_string(), any, ..First::default() }
+}
+
+/// PocketPal AI, which runs them on an Android phone or tablet: its makers' own file, which
+/// is put in from here, else from Google Play.
+pub fn pocketpal() -> First {
+    let any = vec![
+        AppId::new(SourceKind::GitHub, "a-ghorbani/pocketpal-ai"),
+        AppId::new(SourceKind::GooglePlay, "com.pocketpalai"), // (not shown)
+    ];
+    First { name: "PocketPal AI".to_string(), any, ..First::default() }
 }
 
 /// Is this Ubuntu, or one of its official flavours, by the name the system gives?
@@ -386,6 +409,18 @@ mod tests {
         let linux = mint.linux.as_mut().unwrap();
         (linux.snap, linux.distro) = (false, "Linux Mint 22".to_string());
         assert!(to_install(&mint, Helper::Snapd).is_empty());
+    }
+
+    #[test]
+    fn what_runs_ai_models_can_be_had_on_every_system_that_offers_them() {
+        let had = |os| jan(os).any.iter().map(AppId::to_string).collect::<Vec<String>>().join(" ");
+        assert_eq!(had(Os::Linux), "flathub:ai.jan.Jan");
+        assert_eq!(had(Os::Windows), "winget:Jan.Jan");
+        assert_eq!(had(Os::MacOs), "brew:jan");
+        for id in jan(Os::MacOs).any.iter().chain(&jan(Os::Windows).any).chain(&pocketpal().any) {
+            assert!(crumpet_fetch::model::valid_key(id.source, &id.key), "{id}");
+        }
+        assert!(jan(Os::Android).any.is_empty());
     }
 
     #[test]

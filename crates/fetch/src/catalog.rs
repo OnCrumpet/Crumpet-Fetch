@@ -681,7 +681,8 @@ impl Catalog {
         catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone()).kept_in(&cache_dir)));
         let extensions = crate::source::extensions::Extensions::new(shared.clone(), &platform, dirs);
         catalog.sources.push(Arc::new(extensions));
-        catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared).in_country(country)));
+        catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared.clone()).in_country(country)));
+        catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared, &platform)));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
         let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
@@ -752,6 +753,7 @@ impl Catalog {
         let servers = Arc::new(servers);
         catalog.servers = Some(servers.clone());
         catalog.sources.push(servers);
+        catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -1950,6 +1952,9 @@ impl Catalog {
                         _ => verdict,
                     }
                 }
+                None if matches!(info.format, crate::asset::Format::AiModel | crate::asset::Format::NewerAiModel) => {
+                    crate::compat::model(asset, platform)
+                }
                 None => evaluate(&info, platform),
             };
             if platform.linux.is_some() && verdict.usable() {
@@ -2145,10 +2150,18 @@ impl Catalog {
         // person sees other Windows programs set up here and wonders about this one.
         let only_msix =
             !newest.hidden.is_empty() && newest.hidden.iter().all(|file| file.reason == crate::compat::MSIX_NOT_HERE);
-        let reason = match fixable {
-            Some(said) => said,
-            None if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
-            None => format!("None of the files in recent releases work on {}.", self.platform.title()),
+        // Of an AI model, what keeps its smallest file from running here: every file is for
+        // every system, and what the device lacks is the memory.
+        let model = |file: &&crate::model::HiddenAsset| {
+            use crate::asset::Format::{AiModel, NewerAiModel};
+            file.asset.info.as_ref().is_some_and(|info| matches!(info.format, AiModel | NewerAiModel))
+        };
+        let smallest = newest.hidden.iter().filter(model).min_by_key(|file| file.asset.size);
+        let reason = match (fixable, smallest) {
+            (Some(said), _) => said,
+            (None, Some(file)) => file.reason.clone(),
+            (None, None) if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
+            (None, None) => format!("None of the files in recent releases work on {}.", self.platform.title()),
         };
         (Some(newest), Some(reason))
     }
@@ -2346,6 +2359,7 @@ impl Catalog {
             | SourceKind::AddOns
             | SourceKind::Extensions
             | SourceKind::Server
+            | SourceKind::HuggingFace
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2500,9 +2514,20 @@ impl Catalog {
     /// it gives for the home page), as one list, for browsing that source alone.
     /// Empty for a source that has no such lists: it can only be searched.
     pub fn browse(&self, kind: SourceKind, limit: usize) -> Vec<AppSummary> {
+        self.browse_or_why(kind, limit).unwrap_or_default()
+    }
+
+    /// The same, or why there is nothing, in the words a search says it in: a source that did
+    /// not answer is not one that has no lists. [Only Hugging Face's says so yet.]
+    pub fn browse_or_why(&self, kind: SourceKind, limit: usize) -> std::result::Result<Vec<AppSummary>, String> {
         let Some(source) = self.sources.iter().find(|source| source.kind() == kind && self.uses(source.as_ref()))
         else {
-            return Vec::new();
+            return Ok(Vec::new());
+        };
+        // (Hugging Face's list is not for the home page: only for who goes there.)
+        let models = match kind {
+            SourceKind::HuggingFace => source.search("ai", limit).map_err(|e| reported(&[(kind, &e)]).join("\n"))?, // (not shown)
+            _ => Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
         let mut listed: Vec<AppSummary> = source
@@ -2518,6 +2543,7 @@ impl Catalog {
                     .into_iter()
                     .flat_map(|b| b.apps),
             )
+            .chain(models)
             .filter(|app| seen.insert(app.id.clone()))
             .collect();
         self.look_up_ages(&mut listed);
@@ -2535,7 +2561,7 @@ impl Catalog {
         for app in &mut apps {
             app.rating = app.rating.or_else(|| self.rating_for(&app.id));
         }
-        apps
+        Ok(apps)
     }
 
     /// What there is to add to a game or an app, at the store its page is from. (Family

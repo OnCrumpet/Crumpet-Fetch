@@ -32,7 +32,7 @@ pub(super) fn place_of_program(folder: &Path, name: &str, mine: Option<&Path>) -
 /// Copy a program to where it is started from, in one step: written beside it under
 /// another name and moved there whole. A copy that fails (the disk is full) leaves the
 /// version that was there, and one that is running is replaced all the same.
-pub(super) fn copy_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn copy_into_place(from: &Path, to: &Path) -> std::io::Result<()> {
     let name = to.file_name().unwrap_or_default().to_string_lossy();
     let beside = to.with_file_name(format!(".{name}.{}.coming", std::process::id())); // (not shown)
     let copied = std::fs::copy(from, &beside).and_then(|_| {
@@ -116,7 +116,10 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         }
     }
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
-    let gone = own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    // (An AI model may be in more than one place: see `ai_models::placed_for`.)
+    let models = crate::ai_models::placed_for(dirs, entry).into_iter().filter(|path| !anothers(path));
+    let models = models.filter(|path| remove_placed(dirs, path)).count();
+    let gone = models > 0 || own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
     let windows = match AppId::parse(&entry.id) {
         Some(app) if app.source == SourceKind::Gog => {
             crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
@@ -146,9 +149,24 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
     !started_by_another(library, id, old) && remove_placed(dirs, old)
 }
 
+/// The same, and where an AI model would not go (Windows keeps a file that a program has
+/// open), `entry`, the app's new one, keeps where it is: it is tried again later (see
+/// [`clear_left_behind`](super::clear_left_behind)), and goes when the app does.
+pub fn replace_old(dirs: &Dirs, library: &Library, entry: &mut InstalledApp, old: &Path) {
+    let gone = remove_replaced(dirs, library, &entry.id, old);
+    if !gone && crate::ai_models::is_ours(old) && !started_by_another(library, &entry.id, old) {
+        entry.left_behind.push(old.display().to_string());
+    }
+}
+
 /// Remove what the store placed for an app: the file, or the whole folder of an app
-/// that was unpacked. Only ever inside the store's own Applications folder.
+/// that was unpacked. Only ever inside the store's own Applications folder,
+/// but for an AI model the store put in Jan's (see `ai_models`).
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
+    // An AI model: among those of the app that runs it, not in the Applications folder.
+    if crate::ai_models::is_model(program) {
+        return crate::ai_models::remove(program);
+    }
     if !program.starts_with(&dirs.applications) {
         return false;
     }

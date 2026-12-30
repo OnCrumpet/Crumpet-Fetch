@@ -1673,6 +1673,10 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     if from_an_added_store(&a.id) || from_an_added_store(&b.id) {
         return Likeness::No;
     }
+    // An AI model is no program either, whatever is called the same: Phoenix, Falcon.
+    if a.id.source == SourceKind::HuggingFace || b.id.source == SourceKind::HuggingFace {
+        return Likeness::No;
+    }
     // A website is not a program: Plex's site and Plex's desktop app are two things to
     // choose between, not one app from two places.
     if a.id.source == SourceKind::Web || b.id.source == SourceKind::Web {

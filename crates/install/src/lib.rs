@@ -5,6 +5,7 @@
 //! a store asks for one.
 
 pub mod addons;
+pub mod ai_models;
 pub mod community;
 pub mod extensions;
 pub mod first;

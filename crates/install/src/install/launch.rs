@@ -3,6 +3,7 @@
 
 use super::journal;
 use crumpet_fetch::error::{Error, Result};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// What an AppImage tells the program inside it about itself: where its file is and
@@ -627,6 +628,15 @@ pub fn launch_timed_with(path: &Path, args: &[String], mut played: Box<dyn FnMut
     Ok(true)
 }
 
+/// The program that opens this, and what it is told: an AI model starts nothing itself, the
+/// app that runs it does.
+fn started_with(dirs: &crate::install::Dirs, path: &Path, args: &[String]) -> Result<(PathBuf, Vec<OsString>)> {
+    match crate::ai_models::is_model(path) {
+        true => crate::ai_models::opener(dirs),
+        false => Ok((path.to_path_buf(), args.iter().map(OsString::from).collect())),
+    }
+}
+
 /// Start a program and watch its first moments (see [`launch_watched`]). Hands back
 /// the program where it is still running when the watching is over.
 fn start_watched(
@@ -636,10 +646,11 @@ fn start_watched(
 ) -> Result<Option<(std::process::Child, std::time::Instant)>> {
     use std::io::Read;
     use std::process::{Command, Stdio};
+    let (path, args) = started_with(&crate::install::Dirs::for_current_user(), path, args)?;
     let mut child = not_while_busy(|| {
-        let mut command = Command::new(path);
+        let mut command = Command::new(&path);
         not_ours(&mut command);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+        command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
     })?;
     // What it prints as errors is read through a pipe, not a file in a shared place:
     // the start of it kept for the reason, the rest let go, for as long as it runs,

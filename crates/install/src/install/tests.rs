@@ -440,6 +440,15 @@ mod planning_and_installing {
         }
         assert!(store_link_ok("macappstore://apps.apple.com/app/id6746662575"));
         assert_eq!(opened.borrow().len(), 1);
+        // A model handed to PocketPal AI where that is not installed: it is what goes in first.
+        let model =
+            link("pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf");
+        let nobody = |_: &Path| Err(Error::Unsupported("Nothing on this device can show that address.".to_string()));
+        let missing = execute(&made, &model, &Fake(b""), &dirs, &nobody, &mut |_, _| true).unwrap_err();
+        let Error::Told(told) = missing else { panic!("{missing}") };
+        assert!(matches!(&told.action, crumpet_fetch::told::Action::InstallFirst(app) if app.name == "PocketPal AI"));
+        let outcome = execute(&made, &model, &Fake(b""), &dirs, &open, &mut |_, _| true).unwrap();
+        assert!(outcome.message.starts_with("PocketPal AI is taking it"), "{}", outcome.message);
         let mac = link("macappstore://apps.apple.com/app/id1");
         assert_eq!(plan(&mac, mac.info.as_ref().unwrap(), &platform).verb, "Get on the App Store");
         // The Microsoft Store: its own scheme and a product id, nothing else after it.
@@ -458,6 +467,11 @@ mod planning_and_installing {
         assert!(store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox"));
         assert!(!store_link_ok("https://play.google.com/store/apps/details?id=org.mozilla.firefox&referrer=x"));
         assert!(!store_link_ok("https://play.google.com/store/search?q=firefox"));
+        let model = "pocketpal://hub/run?repo_id=ggml-org%2FQwen3.5-4B-GGUF&filename=Qwen3.5-4B-Q4_K_M.gguf&source=hf";
+        assert!(store_link_ok(model));
+        assert!(!store_link_ok("pocketpal://hub/run?repo_id=ggml-org%2F..%2Fx&filename=a.gguf&source=hf"));
+        assert!(!store_link_ok(&model.replace("&source", "&token=x&source")));
+        assert!(!store_link_ok("pocketpal://hub/chat?repo_id=ggml-org%2Fa&filename=a.gguf&source=hf"));
         for bad in [
             "ms-windows-store://pdp/?ProductId=",
             "ms-windows-store://pdp/?ProductId=9NCBCSZSJRSB&mode=mini",
@@ -2008,10 +2022,15 @@ fn a_program_that_closes_at_once_says_why_and_leaves_no_file() {
 fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     let dirs = planning_and_installing::temp_dirs("sweep");
     let (bundles, apks) = (dirs.cache.join("bundles"), dirs.cache.join("apks"));
-    for folder in [&bundles, &apks, &dirs.downloads, &dirs.cache.join("http")] {
+    let model = dirs.cache.join("models/.left.gguf.0123456789ab.download.part");
+    for folder in [&bundles, &apks, model.parent().unwrap(), &dirs.downloads, &dirs.cache.join("http")] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
+    let week_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    std::fs::File::create(&model).unwrap().set_modified(week_ago).unwrap();
+    let lately = model.with_file_name(".lately.gguf.0123456789ab.download.part");
+    std::fs::write(&lately, "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -2032,6 +2051,8 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     assert!(
         std::fs::read_dir(&bundles).unwrap().next().is_none() && std::fs::read_dir(&apks).unwrap().next().is_none()
     );
+    assert!(!model.exists(), "a model may be gigabytes");
+    assert!(lately.exists(), "and is carried on with where it was paused lately");
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.

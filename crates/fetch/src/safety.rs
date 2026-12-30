@@ -57,7 +57,7 @@ pub struct Permission {
 
 const LOOSE: &str = "Not sandboxed. It can access your files and anything else you can.";
 
-fn fact(mark: Mark, text: &str) -> Fact {
+pub(crate) fn fact(mark: Mark, text: &str) -> Fact {
     Fact { mark, about: About::Other, text: text.to_string(), permissions: Vec::new() }
 }
 
@@ -330,6 +330,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
         S::Web | S::Retro => (Note, "Nobody reviews it. It is a website like any other."),
+        S::HuggingFace => (Note, "Anyone can publish a model there. Hugging Face scans the smaller files for malware."),
         S::GitHub | S::GitLab | S::Codeberg => (Risk, unreviewed.as_str()),
         S::Aur => (Risk, "The AUR has no review process. Other users can report bad packages."),
         S::Own => (Risk, "This list has no review process. Whoever runs it decides what is on it."),
@@ -358,6 +359,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
         S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
+        S::HuggingFace => (Note, "Its maker trained it. Whoever published it here made the file you get."),
         S::GitHub | S::GitLab | S::Codeberg => (Note, unbuilt.as_str()),
         S::AddOns => (Note, "Whoever made the add-on builds it, not the maker of the game."),
         S::Extensions => (Note, "Whoever made the add-on builds it, not the maker of the app."),
@@ -367,7 +369,10 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
-        S::Homebrew | S::Winget | S::OpenStore => {
+        S::HuggingFace if on_android(system) => {
+            (Note, "PocketPal AI downloads it. Crumpet Market does not see the file.")
+        }
+        S::Homebrew | S::Winget | S::OpenStore | S::HuggingFace => {
             (Good, "Crumpet Market checks that the download matches its listing.")
         }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
@@ -390,6 +395,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let reach = match kind {
         S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
+        S::HuggingFace => (Note, "A model holds no program. What it may do is up to the app that runs it."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
         S::Server => {
             (Good, "Kept apart from the rest of the computer it runs on. It can only access the folders you give it.")
@@ -435,6 +441,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
         ),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
+        S::HuggingFace => (Note, "It stays as it is. A newer model is another one to install."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
         S::Snap => (Good, "Updates by itself in the background. You do not need to do anything."),
         _ => (Good, "Crumpet Market updates it, based on your settings."),
@@ -1078,6 +1085,9 @@ mod tests {
         );
         let reach = &of_source(SourceKind::GitHub, "Android")[3];
         assert!(reach.text.starts_with("Sandboxed by Android"), "{}", reach.text);
+        // A model on Android is fetched by the app that runs it: not said to be checked here.
+        let model = |system| of_source(SourceKind::HuggingFace, system)[2].mark;
+        assert_eq!((model("Arch Linux"), model("Android")), (Mark::Good, Mark::Note));
     }
 
     #[test]

@@ -82,6 +82,8 @@ pub enum SourceKind {
     /// Apps for a home server, which run by themselves and are used from other devices,
     /// from a list kept by hand (see [`crate::servers`]).
     Server,
+    /// Hugging Face: AI models that run on the person's own device.
+    HuggingFace,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -111,7 +113,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 34] = {
+    pub const ALL: [SourceKind; 35] = {
         use SourceKind::*;
         [
             GitHub,
@@ -148,6 +150,7 @@ impl SourceKind {
             AddOns,
             Extensions,
             Server,
+            HuggingFace,
         ]
     };
 
@@ -216,6 +219,7 @@ impl SourceKind {
             SourceKind::AddOns => "Game add-ons",
             SourceKind::Extensions => "App add-ons",
             SourceKind::Server => "Home server apps",
+            SourceKind::HuggingFace => "Hugging Face",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -259,6 +263,7 @@ impl SourceKind {
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
             SourceKind::Server => "Apps that run at home and are used from every device in the house",
+            SourceKind::HuggingFace => "AI models that run on your own device",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -297,6 +302,7 @@ impl SourceKind {
             SourceKind::AddOns => "addon",
             SourceKind::Extensions => "ext",
             SourceKind::Server => "server",
+            SourceKind::HuggingFace => "hf",
         }
     }
 }
@@ -350,6 +356,7 @@ impl AppId {
             "addon" => SourceKind::AddOns,
             "ext" => SourceKind::Extensions,
             "server" => SourceKind::Server,
+            "hf" => SourceKind::HuggingFace,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -486,6 +493,16 @@ impl AppId {
             let key = format!("{}/{}", parts.next()?, parts.next()?.trim_end_matches(".git"));
             return valid_key(SourceKind::Codeberg, &key).then(|| AppId::new(SourceKind::Codeberg, key));
         }
+        if let Some(rest) = stripped.strip_prefix("huggingface.co/").or_else(|| stripped.strip_prefix("hf.co/")) {
+            // huggingface.co/owner/model, and any page inside it. (Its data sets, its small
+            // websites and its own pages are no models.)
+            let mut parts = rest.split(['?', '#']).next().unwrap_or("").split('/').filter(|p| !p.is_empty());
+            let (owner, model) = (parts.next()?, parts.next()?);
+            let other = ["datasets", "spaces", "docs", "blog", "api", "collections", "papers", "models", "learn"]; // (not shown)
+            let key = format!("{owner}/{model}");
+            return (!other.contains(&owner) && valid_key(SourceKind::HuggingFace, &key))
+                .then(|| AppId::new(SourceKind::HuggingFace, key));
+        }
         // One of a project's several apps, as an id has it. (After a web address a `#` is
         // a place on the page, and before a number an issue.)
         let app = |(_, program): (&str, &str)| program.starts_with(|c: char| c.is_ascii_alphabetic());
@@ -519,6 +536,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::GitHub => format!("https://github.com/{key}"),
         SourceKind::Codeberg => format!("https://codeberg.org/{key}"),
         SourceKind::GitLab => format!("https://gitlab.com/{key}"),
+        SourceKind::HuggingFace => format!("https://huggingface.co/{key}"),
         SourceKind::Flathub => format!("https://flathub.org/apps/{key}"),
         SourceKind::Aur => format!("https://aur.archlinux.org/packages/{key}"),
         SourceKind::Snap => format!("https://snapcraft.io/{key}"),
@@ -635,7 +653,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::GitHub if key.contains('#') => key
             .split_once('#')
             .is_some_and(|(project, program)| valid_key(source, project) && crate::several::valid_word(program)),
-        SourceKind::GitHub | SourceKind::Codeberg => {
+        SourceKind::GitHub | SourceKind::Codeberg | SourceKind::HuggingFace => {
             matches!(key.split_once('/'), Some((owner, repo)) if ok(owner, &[]) && ok(repo, &[]))
         }
         SourceKind::Recipe => crate::recipe::valid_id(key),
@@ -1344,7 +1362,7 @@ pub fn date_from_unix(secs: i64) -> String {
 }
 
 /// Days since the Unix epoch for a `YYYY-MM-DD` date (Howard Hinnant's days-from-civil).
-fn days_from_date(date: &str) -> Option<i64> {
+pub(crate) fn days_from_date(date: &str) -> Option<i64> {
     let mut parts = date.get(..10)?.split('-').map(|p| p.parse::<i64>().ok());
     let (y, m, d) = (parts.next()??, parts.next()??, parts.next()??);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) {

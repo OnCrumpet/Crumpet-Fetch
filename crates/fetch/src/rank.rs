@@ -269,6 +269,7 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         SourceKind::Torrent => app.verified,
         // (Many an add-on is called by an everyday word: Cell, Details, Quartz.)
         SourceKind::Own | SourceKind::Retro | SourceKind::AddOns | SourceKind::Extensions => false,
+        SourceKind::HuggingFace => used_by(10_000),
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
@@ -458,6 +459,8 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::AddOns => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
+        // Downloads from Hugging Face in the last month.
+        SourceKind::HuggingFace => 1_000_000.0,
         // Epic, Amazon, makers' launchers and distribution repositories publish no such number.
         SourceKind::Epic
         | SourceKind::Amazon

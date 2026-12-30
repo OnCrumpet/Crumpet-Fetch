@@ -571,7 +571,7 @@ pub struct Spent {
 /// The name of the store behind an address, where it is one the store knows.
 pub(crate) fn store_at(url: &str) -> String {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':', '?']).next().unwrap_or_default();
-    const KNOWN: [(&str, &str); 10] = [
+    const KNOWN: [(&str, &str); 11] = [
         ("flathub.org", "Flathub"),
         ("steampowered.com", "Steam"),
         ("gog.com", "GOG"),
@@ -581,6 +581,7 @@ pub(crate) fn store_at(url: &str) -> String {
         ("codeberg.org", "Codeberg"),
         ("gitlab.com", "GitLab"),
         ("protondb.com", "ProtonDB"),
+        ("huggingface.co", "Hugging Face"),
         ("githubusercontent.com", "GitHub"),
     ];
     KNOWN

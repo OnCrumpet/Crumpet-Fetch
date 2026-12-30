@@ -13,6 +13,7 @@
 //! * [`addons`]   – what is added to a game, and where a list shows it
 //! * [`categories`] – the kinds of app there are: video, music, games, office, ...
 //! * [`icons`]    – app pictures, fetched from the source and cached
+//! * [`memory`]   – how much memory there is, and whether an AI model fits in it
 //! * [`plan`]     – what installing a given file would mean on this machine
 //! * [`retro`]    – the person's own files of games for older consoles, and RetroArch
 //! * [`reviewing`] – writing a review, and the places that take one
@@ -68,6 +69,7 @@ pub mod http;
 pub mod icons;
 pub mod index;
 pub mod indexers;
+pub mod jan;
 pub mod launchers;
 pub mod library;
 pub mod listen;
@@ -75,6 +77,7 @@ pub mod looked;
 pub mod made;
 pub mod makers;
 pub mod marks;
+pub mod memory;
 pub mod merge;
 pub mod meta;
 pub mod model;

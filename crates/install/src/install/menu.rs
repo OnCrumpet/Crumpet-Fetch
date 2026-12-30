@@ -710,7 +710,10 @@ pub fn clear_left_behind(
         let there = app.path.as_deref().is_some_and(|path| Path::new(path).is_file()) && app.file_is_whole();
         for left in &app.left_behind {
             let file = Path::new(left);
-            let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
+            let not_ours = match crate::ai_models::is_model(file) {
+                true => !crate::ai_models::is_ours(file),
+                false => !file.exists() || !file.starts_with(&dirs.applications),
+            };
             // (A Windows program's own Windows holds what the person saved in it: it
             // goes only when they remove the app, see `remove_app`.)
             let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);

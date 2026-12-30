@@ -859,6 +859,9 @@ fn install_cmd(
     for step in &option.plan.steps {
         println!("- {step}");
     }
+    if option.plan.action == crumpet_fetch::plan::Action::AiModel {
+        terms_accepted(&details.summary)?;
+    }
     let http = catalog.http();
     let mut last = 0;
     // (Under the name its project had before, too: it is the same app.)
@@ -898,6 +901,19 @@ fn install_cmd(
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
     record(dirs, state_path, &known, &details, &release.version, option, &outcome, seen)
+}
+
+/// An AI model with terms of its maker's own is fetched once the person has said yes to them.
+fn terms_accepted(app: &crumpet_fetch::model::AppSummary) -> Result<(), String> {
+    for terms in &app.agreements {
+        eprint!("{}\n  {}\nDo you accept this? [y/N] ", terms.name, terms.url);
+        let mut said = String::new();
+        let _ = std::io::stdin().read_line(&mut said);
+        if !matches!(said.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Err("Not installed: its terms were not accepted.".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// What is no longer as it was when the person installed this app (see `guard`).
@@ -983,7 +999,7 @@ fn record(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_replaced(dirs, &state, &id, old);
+                install::replace_old(dirs, &state, &mut finished.entry, old);
             }
             Step::BecomeStore(file) => {
                 install::repoint_self(dirs, file);
@@ -1142,6 +1158,12 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     if !removed && crumpet_fetch_install::teacake::is_still_here(dirs, &state, &entry) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
     }
+    // Nor is a model of many gigabytes forgotten while it is here.
+    let anothers = state.library.iter().any(|other| other.path == entry.path);
+    if !anothers && crumpet_fetch_install::ai_models::still_here(dirs, &entry) {
+        let said = crumpet_fetch_install::said::model_stays(&entry.name);
+        return Err(format!("{} {}", said.summary, said.detail));
+    }
     if let Some(stays) = stays.filter(|_| removed) {
         println!("{stays}");
     }
@@ -1168,6 +1190,9 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
         use crumpet_fetch::model::SourceKind::*;
         matches!(id.source, Pacman | Apt | Dnf | Zypper | Apk | Aur | Snap | Winget | Homebrew)
     });
+    if path.is_some_and(crumpet_fetch_install::ai_models::is_model) && !entry.store_managed {
+        println!("It is still in Jan: you got it there yourself, and can delete it there.");
+    }
     // (A winget app set up here through Proton was the store's own, and is gone.)
     if systems && !entry.store_managed {
         println!("It is still installed: your system's own package manager put it there, and removes it.");

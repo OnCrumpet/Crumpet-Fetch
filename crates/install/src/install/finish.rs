@@ -136,13 +136,19 @@ pub fn finish(done: Done) -> Finished {
         }
         (None, Some(file)) if done.outcome.store_managed => {
             // (Teacake puts an Android app in the menu itself, with the app's own icon.)
-            if !crate::teacake::is_launcher(file) {
+            // (An AI model is opened in the app that runs it, which has its own entry.)
+            if !crate::teacake::is_launcher(file) && !crate::ai_models::is_model(file) {
                 steps.push(Step::MenuEntry { id: entry.id.clone(), name: entry.name.clone(), file: file.clone() });
             }
             // (The install's message ends in where the file is, with no full stop.)
-            message = Some(format!("{}. It is in your app menu.", done.outcome.message.trim_end_matches('.')));
+            if !crate::ai_models::is_model(file) {
+                message = Some(format!("{}. It is in your app menu.", done.outcome.message.trim_end_matches('.')));
+            }
             steps.extend(old(file).map(Step::RemoveOld));
         }
+        // An AI model the person got in Jan themselves takes the place of the one put there
+        // from here.
+        (None, Some(file)) if crate::ai_models::is_model(file) => steps.extend(old(file).map(Step::RemoveOld)),
         _ => {}
     }
     // Where nothing could be found out this time, the last word stands: a change of

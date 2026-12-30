@@ -68,6 +68,11 @@ pub enum Format {
     Extension,
     /// An app for a home server, which is set up to run by itself (see `servers`).
     ServerApp,
+    /// An AI model (`.gguf`): numbers that an app on the device reads and runs (see
+    /// `source::huggingface`). No program itself.
+    AiModel,
+    /// One made after the app that would open it here, which may not read it yet.
+    NewerAiModel,
 }
 
 impl Format {
@@ -105,6 +110,7 @@ impl Format {
             Format::AddOn => "Game add-on",
             Format::Extension => "App add-on",
             Format::ServerApp => "Server app",
+            Format::AiModel | Format::NewerAiModel => "AI model",
         }
     }
 
@@ -137,7 +143,9 @@ impl Format {
             | Format::AmazonGame
             | Format::LauncherGame
             | Format::AddOn
-            | Format::Extension => return None,
+            | Format::Extension
+            | Format::AiModel
+            | Format::NewerAiModel => return None,
         })
     }
 }
@@ -209,7 +217,9 @@ impl AssetInfo {
         let mut label = self.format.label().to_string();
         let arch = self.arch_label();
         // A website has no processor to be built for, and Flatpak picks the right build itself.
-        if !arch.is_empty() && !matches!(self.format, Format::WebApp | Format::FlathubApp) {
+        if !arch.is_empty()
+            && !matches!(self.format, Format::WebApp | Format::FlathubApp | Format::AiModel | Format::NewerAiModel)
+        {
             label.push_str(" · ");
             label.push_str(&arch);
         }

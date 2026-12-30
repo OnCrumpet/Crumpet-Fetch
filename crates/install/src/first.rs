@@ -171,8 +171,12 @@ fn licences(
     }
 }
 
-/// The licences this plan tells winget to accept that the person has not accepted yet.
+/// The licences this plan tells winget to accept that the person has not accepted yet, or
+/// the terms an AI model's maker has for it.
 pub fn owed_by_plan(app: &AppSummary, plan: &InstallPlan, accepted: &[Accepted]) -> Vec<Agreement> {
+    if app.id.source == SourceKind::HuggingFace {
+        return agreements::not_yet(&app.agreements, accepted).into_iter().cloned().collect();
+    }
     if plan.action != Action::RunCommand || app.id.source != SourceKind::Winget {
         return Vec::new();
     }
@@ -457,5 +461,16 @@ mod tests {
         let python = line.of_page(other).unwrap().id.clone();
         assert_eq!(line.done(&python).len(), 1);
         assert_eq!(line.done("winget:Blizzard.BattleNet")[0].then, "the other game");
+    }
+
+    #[test]
+    fn a_models_own_terms_are_owed_until_they_are_accepted() {
+        let mut app = AppSummary::new(AppId::new(SourceKind::HuggingFace, "heronmark/Heron-3B"), "Heron");
+        let terms = Agreement { key: "heron".into(), name: "Heron's terms".into(), url: "https://example.com".into() };
+        app.agreements = vec![terms.clone()];
+        let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
+        assert_eq!(owed_by_plan(&app, &plan, &[]), std::slice::from_ref(&terms));
+        let accepted = Accepted { agreement: terms, on: "2026-12-29".into() };
+        assert_eq!(owed_by_plan(&app, &plan, &[accepted]), []);
     }
 }

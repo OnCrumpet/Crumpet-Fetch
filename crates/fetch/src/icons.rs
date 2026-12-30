@@ -59,6 +59,7 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::AddOns
         | SourceKind::Extensions
         | SourceKind::Server
+        | SourceKind::HuggingFace
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo
