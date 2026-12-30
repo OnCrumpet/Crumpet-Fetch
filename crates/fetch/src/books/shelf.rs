@@ -428,14 +428,16 @@ fn feed(http: &dyn Http, root: &str, url: &str, signed: &str) -> Result<opds::Fe
     // A server behind another that adds the encryption may name its own pages without it.
     let host = |url: &str| origin(url).split_once("://").map_or(String::new(), |(_, host)| host.to_string());
     let (from, own) = (host(root), origin(root).to_string());
-    let same_way = |to: &mut Option<String>| {
-        if let Some(there) = to.as_mut().filter(|there| host(there) == from && origin(there) != own) {
+    let same_way = |there: &mut String| {
+        if host(there) == from && origin(there) != own {
             *there = format!("{own}{}", &there[origin(there).len()..]);
         }
     };
-    same_way(&mut read.next);
-    same_way(&mut read.newest);
-    read.entries.iter_mut().for_each(|entry| same_way(&mut entry.inside));
+    read.next.iter_mut().chain(&mut read.newest).for_each(same_way);
+    for entry in &mut read.entries {
+        entry.inside.iter_mut().chain(&mut entry.page).chain(&mut entry.cover).for_each(same_way);
+        entry.files.iter_mut().for_each(|file| same_way(&mut file.url));
+    }
     Ok(read)
 }
 
@@ -640,8 +642,7 @@ pub(super) struct Name {
 /// What stands before it, and it, without an "or" at its start.
 struct Subtitle {
     before: String,
-    itself: String,
-    words: usize,
+    words: Vec<String>,
 }
 
 impl Name {
@@ -654,9 +655,10 @@ impl Name {
             let words: Vec<&str> = after.split_whitespace().collect();
             let or = words.first().is_some_and(|word| ["or", "or,"].contains(&word.to_lowercase().as_str()));
             let words = &words[usize::from(or)..];
-            Subtitle { before: plain(before), itself: plain(&words.join(" ")), words: words.len() }
+            let words = words.iter().map(|word| plain(word)).filter(|word| !word.is_empty());
+            Subtitle { before: plain(before), words: words.collect() }
         });
-        let subtitle = subtitle.filter(|cut| !cut.before.is_empty() && !cut.itself.is_empty());
+        let subtitle = subtitle.filter(|cut| !cut.before.is_empty() && !cut.words.is_empty());
         Name { whole: plain(bare), one_word: bare.split_whitespace().count() < 2, subtitle }
     }
 
@@ -673,10 +675,10 @@ impl Name {
             return true;
         }
         let (Some(one), Some(other)) = (&self.subtitle, &other.subtitle) else { return false };
-        let (short, long) = if one.words <= other.words { (one, other) } else { (other, one) };
+        let (short, long) = if one.words.len() <= other.words.len() { (one, other) } else { (other, one) };
         // ("Thrawn" is not "Thrawn Ascendancy"; "A Brief History" says enough.)
-        short.before == long.before
-            && (short.itself == long.itself || (short.words >= 3 && long.itself.starts_with(&short.itself)))
+        let starts = long.words.starts_with(&short.words) && short.words.len() >= 3;
+        short.before == long.before && (starts || short.words.concat() == long.words.concat())
     }
 }
 

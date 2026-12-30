@@ -736,12 +736,17 @@ fn a_series_nobody_is_known_to_have_leads_to_what_is_said_of_it() {
 #[test]
 fn a_catalogue_behind_encryption_may_forget_to_say_so() {
     let next = "<link rel=\"next\" href=\"http://books.example.org/opds?page=2\"/>";
+    let page = "<link rel=\"alternate\" type=\"text/html\" href=\"http://books.example.org/book/2\"/></entry>";
+    let last = book(2, "Persuasion").replace("</entry>", page);
     let web = Web::with(vec![
-        ("https://books.example.org/opds?page=2", format!("<feed>{}</feed>", book(2, "Persuasion"))),
+        ("https://books.example.org/opds?page=2", format!("<feed>{last}</feed>")),
         ("https://books.example.org/opds", format!("<feed>{next}{}</feed>", book(1, "Emma"))),
     ]);
     let there = server(Software::Catalogue, "https://books.example.org/opds", "Basic x");
-    assert_eq!(shelf::read(&web, &there, "Basic x").unwrap().items.len(), 2);
+    let shelf = shelf::read(&web, &there, "Basic x").unwrap();
+    assert_eq!(shelf.items.len(), 2);
+    assert_eq!(shelf.items[1].page, "https://books.example.org/book/2");
+    assert!(shelf.has_page(&shelf.items[1].page));
 }
 
 #[test]
@@ -886,6 +891,7 @@ fn two_titles_are_not_one_for_a_part_of_their_name() {
     assert!(book("Mistborn", "Mistborn: The Final Empire (Tenth Anniversary)"));
     assert!(book("Les Misérables", "Les Miserables"));
     assert!(!book("Star Wars: Thrawn", "Star Wars: Thrawn Ascendancy"));
+    assert!(!book("Bookworm: Part 1 Volume 1", "Bookworm: Part 1 Volume 10"));
     assert!(book("Sapiens: A Brief History of Humankind", "Sapiens: A Brief History"));
     assert!(book("Frankenstein; Or, The Modern Prometheus", "Frankenstein: The Modern Prometheus"));
     // Pen names, and names written together: few comics share a name of several words.

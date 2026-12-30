@@ -519,7 +519,8 @@ pub fn page(
     id: BookId,
 ) -> Result<Option<TitlePage>> {
     let Some(mut details) = details(http, ask, id)? else { return Ok(None) };
-    details.ways.sort_by_key(|way| super::official::nearness(&way.language, &ask.language));
+    // (Only this: which of the others comes first is for the place that names them.)
+    details.ways.sort_by_key(|way| super::official::nearness(&way.language, &ask.language) == 2);
     let own = shelves.iter().flat_map(|shelf| {
         let there = shelf.find(&details.title, &details.also);
         there.into_iter().filter(|item| !ask.leaves_out(item.min_age)).map(|item| OwnWay {
