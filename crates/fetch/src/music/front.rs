@@ -34,6 +34,12 @@ impl Theirs {
         self.shelves.iter().filter(|shelf| self.choices.has(&shelf.software.plugin()))
     }
 
+    /// The person's own server that an address is at, as a cover's is
+    /// ([`crate::watch::front::Theirs::at_home`]).
+    pub fn at_home(&self, address: &str) -> Option<&Shelf> {
+        self.shelves.iter().find(|shelf| crate::watch::front::is_at(&shelf.address, address))
+    }
+
     /// Is this left out in Family mode? Nobody rates music for its age, so it goes by the
     /// words in its name and its artist's. (Nothing is played here: the service that does
     /// has its own mark for explicit songs, and its own switch.)
