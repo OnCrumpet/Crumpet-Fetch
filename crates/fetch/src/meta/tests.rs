@@ -229,6 +229,14 @@ fn a_makers_channel_that_did_not_come_is_asked_for_again_soon() {
     let soon = well();
     assert_eq!((channels(&soon, now + 60), soon.asked("wbget")), (0, 0), "not at every page opened");
     assert_eq!(channels(&well(), now + 3600), 1);
+    // Another question does not wait: the person says that it is another game.
+    let other = dir.join("other.json");
+    choose(&other, &known.app, Some(Choice::None)).unwrap();
+    let asked = Ask { choices: other, ..ask.clone() };
+    let again = temp("channels-chosen");
+    assert!(gather_at(&ill(), &again, &known, &ask, now, &|_| {}).identity.is_some());
+    assert!(gather_at(&ill(), &again, &known, &asked, now + 60, &|_| {}).identity.is_none());
+    let _ = std::fs::remove_dir_all(&again);
     // It is known now, for as long as the rest is, and stays where asking again fails.
     let later = well();
     assert_eq!((channels(&later, now + 3 * 3600), later.asked("wbget")), (1, 0));

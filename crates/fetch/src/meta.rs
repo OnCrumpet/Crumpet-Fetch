@@ -491,7 +491,7 @@ pub struct Candidate {
 
 /// The parts of [`Meta`], each fetched and kept by itself, and each asked of one place:
 /// Wikidata, Wikipedia, OSV.dev, OpenSSF Scorecard, F-Droid's records, endoflife.date,
-/// Repology, ProtonDB, SteamGridDB and IsThereAnyDeal, in this order.
+/// Repology, ProtonDB, SteamGridDB, IsThereAnyDeal and others (`data/SOURCES.md` has them all).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Section {
     Identity,
@@ -635,8 +635,9 @@ impl Record {
     /// It was answered, but not all of it: asked again as though it had failed, not only
     /// when it has grown old.
     fn soon_again(&mut self, section: Section, now: u64) {
-        self.checked.remove(section.key());
-        self.failed(section, now);
+        // (Not as failed: another question, as after the person said which app it is, does not
+        // wait.)
+        self.checked.insert(section.key().to_string(), (now + AFTER_FAILING).saturating_sub(section.every()));
     }
 
     fn failed(&mut self, section: Section, now: u64) {

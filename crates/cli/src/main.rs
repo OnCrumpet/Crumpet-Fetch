@@ -119,7 +119,8 @@ COMMANDS:
                            Put a folder of tests together as the one published list
     meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
                            OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
-                           ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
+                           ProtonDB, SteamGridDB, IsThereAnyDeal and others),
+                           with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
     copies <game|film|album> <name>

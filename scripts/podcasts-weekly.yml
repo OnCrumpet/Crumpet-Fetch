@@ -19,13 +19,12 @@ jobs:
       # (The index asks for a name that says who asks, and refuses curl's own.)
       WHO: CrumpetPodcastList/1.0 (+https://github.com/OnCrumpet)
     steps:
-      # Only the script that makes it, from a release that was looked at: what runs here can
-      # write to the lists. (Release tags of Crumpet Fetch can't be moved.) When the script
-      # changes, the release that has it is named here.
+      # Only the script that makes it, from a commit that was looked at: what runs here can
+      # write to the lists. When the script changes, its new commit is named here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OnCrumpet/Crumpet-Fetch
-          ref: v0.14.0
+          ref: 0f04ae390d0b00859ceebb644f4ee7366d0dedc2
           sparse-checkout: scripts/podcasts.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
