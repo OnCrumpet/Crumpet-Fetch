@@ -118,7 +118,8 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 ```
 
 On Linux the sign-in window needs WebKitGTK's development files
-(`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian or Ubuntu). Recipes are described in
+(`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian or Ubuntu), and the player ALSA's
+(`libasound2-dev`). Recipes are described in
 [docs/RECIPES.md](docs/RECIPES.md), run recipes in [docs/RUN-RECIPES.md](docs/RUN-RECIPES.md),
 a source of one's own in [docs/OWN-SOURCES.md](docs/OWN-SOURCES.md), and sharing one as a plugin in
 [docs/PLUGINS.md](docs/PLUGINS.md). The recipes
