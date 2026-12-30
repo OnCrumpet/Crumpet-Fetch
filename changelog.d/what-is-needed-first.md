@@ -12,6 +12,10 @@
 - Steam comes through Flathub where a system's own cannot be had (Ubuntu's asks for another
   kind of processor to be switched on). Where Flatpak is missing too, `first::look_up` says
   so with the action to put that in, and is asked again after it.
+- What controllers need for Steam's Flatpak (the package "steam-devices") goes in with it
+  on Debian, Ubuntu, Fedora, openSUSE and Arch. Steam told people to install it themselves.
+  Where it cannot be had, or the password is not given, Steam goes in without it.
+- Flatpak that goes in because an app needs it brings Flathub, for the same password.
 - A Steam game on a device without Steam is offered as "Install with Steam", with its page on
   Steam's website second (first, where it costs money and is not known to be owned). The page
   on the web was all there was, so nothing went on in Steam once Steam was put in.

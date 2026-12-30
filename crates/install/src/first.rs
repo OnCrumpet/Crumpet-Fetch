@@ -137,7 +137,8 @@ pub fn look_up(
             let built_for = crumpet_fetch::gog_titles::parts_of(&option.asset.url).map(|(_, system)| system);
             first.build.is_empty() || built_for == Some(first.build.as_str())
         };
-        let Some(option) = release.options.iter().find(fits).cloned() else { continue };
+        let Some(mut option) = release.options.iter().find(fits).cloned() else { continue };
+        bring_flathub(id, &mut option);
         let name = match first.name.is_empty() {
             true => details.summary.name.clone(),
             false => first.name.clone(),
@@ -315,6 +316,15 @@ impl<T> Line<T> {
     }
 }
 
+/// Flatpak has nowhere to take apps from on most systems: where it goes in for an app, Flathub
+/// goes in with it, for the one password. Its address says so to `install::execute`. (Someone
+/// who installs Flatpak from its own page gets Flatpak alone.)
+fn bring_flathub(id: &AppId, option: &mut InstallOption) {
+    if id.key == "flatpak" && option.plan.action == Action::RunCommand {
+        option.asset.url = crate::install::FLATHUB_REPO.to_string();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -394,7 +404,7 @@ mod tests {
         assert_eq!(told.action, told::Action::Install(Helper::Flatpak));
         // Installing a game needs it; its page on the web, where it is bought, does not.
         let (game, dirs) = (AppId::new(SourceKind::Steam, "440"), Dirs::for_current_user());
-        let needs = |url: &str| {
+        let option = |url: &str| {
             let info = crumpet_fetch::asset::AssetInfo {
                 format: crumpet_fetch::asset::Format::StoreApp,
                 os: crumpet_fetch::asset::TargetOs::Known(crumpet_fetch::platform::Os::Linux),
@@ -415,10 +425,19 @@ mod tests {
             };
             let plan = crumpet_fetch::plan::plan(&asset, &info, &ubuntu);
             let verdict = crumpet_fetch::compat::evaluate(&info, &ubuntu);
-            let option = InstallOption { asset, info, verdict, plan };
-            missing(&game, &option, &ubuntu, &dirs, &[SourceKind::Apt], true).is_some()
+            InstallOption { asset, info, verdict, plan }
         };
+        let needs = |url: &str| missing(&game, &option(url), &ubuntu, &dirs, &[SourceKind::Apt], true).is_some();
         assert!(needs("steam://install/440") && !needs("https://store.steampowered.com/app/440"));
+        // Flathub goes in with Flatpak, and with nothing else.
+        let after = |app: &str, action: Action| {
+            let mut option = option("https://packages.example.org/");
+            option.plan.action = action;
+            bring_flathub(&AppId::new(SourceKind::Apt, app), &mut option);
+            option.asset.url == crate::install::FLATHUB_REPO
+        };
+        assert!(after("flatpak", Action::RunCommand));
+        assert!(!after("python3", Action::RunCommand) && !after("flatpak", Action::ShowCommand));
     }
 
     /// Two pages need Battle.net, which itself waits for Python. Cancelled on one of them,

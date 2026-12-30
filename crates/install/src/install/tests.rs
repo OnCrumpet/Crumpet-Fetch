@@ -2705,3 +2705,20 @@ fn a_flatpak_store_is_added_for_this_person_alone_and_taken_out_again() {
     assert!(refused.detail.contains("told not to check"), "{refused:?}");
     let _ = std::fs::remove_dir_all(log.parent().unwrap());
 }
+
+/// What the password is asked for once: the lists before a package, and Flathub after
+/// Flatpak, where a failure of the package itself is still the answer.
+#[test]
+#[cfg(unix)]
+fn one_password_fetches_the_lists_and_adds_flathub() {
+    assert_eq!(around_install(None, false), None);
+    let run = |lists: Option<&str>, flathub: bool, package: &str| {
+        let text = around_install(lists, flathub).unwrap().replace("flatpak remote-add", "echo added");
+        let out = std::process::Command::new("sh").args(["-c", &text, "sh", "sh", "-c", package]).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert_eq!(run(Some("echo lists; "), false, "echo package"), (Some(0), "lists\npackage\n".into()));
+    let (code, said) = run(Some("false; "), true, "echo package");
+    assert!(code == Some(0) && said.starts_with("package\nadded") && said.contains(FLATHUB_REPO), "{said}");
+    assert_eq!(run(None, true, "exit 100"), (Some(100), String::new()));
+}
