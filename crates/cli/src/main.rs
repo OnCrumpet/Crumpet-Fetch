@@ -1170,6 +1170,8 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     }
     let path = entry.path.as_deref().map(std::path::Path::new);
     let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
+    let is_model = path.is_some_and(crumpet_fetch_install::ai_models::is_model);
+    let models = crumpet_fetch_install::ai_models::placed_for(dirs, &entry);
     let removed = install::remove_app(dirs, &state, &entry);
     // Android apps are Teacake's to remove. One that is still there stays in the library,
     // unless it stays for another entry that is started by the same file.
@@ -1185,7 +1187,11 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     if let Some(stays) = stays.filter(|_| removed) {
         println!("{stays}");
     }
-    if removed {
+    // (A model may have been in other places than the entry's own, and that be the person's.)
+    for model in models.iter().filter(|model| !model.exists()) {
+        println!("Removed {}", model.display());
+    }
+    if removed && !is_model {
         println!("Removed {}", entry.path.as_deref().unwrap_or_default());
     }
     install::remove_menu_entry(dirs, &entry.id);
@@ -1208,7 +1214,8 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
         use crumpet_fetch::model::SourceKind::*;
         matches!(id.source, Pacman | Apt | Dnf | Zypper | Apk | Aur | Snap | Winget | Homebrew)
     });
-    if path.is_some_and(crumpet_fetch_install::ai_models::is_model) && !entry.store_managed {
+    let still = path.filter(|_| is_model && !entry.store_managed);
+    if still.is_some_and(|path| crumpet_fetch_install::ai_models::find(dirs, path).is_some()) {
         println!("It is still in Jan: you got it there yourself, and can delete it there.");
     }
     // (A winget app set up here through Proton was the store's own, and is gone.)

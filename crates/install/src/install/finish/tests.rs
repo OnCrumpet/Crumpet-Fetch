@@ -59,6 +59,10 @@ fn an_ai_model_gets_no_menu_entry_and_takes_the_place_of_the_one_before() {
     let finished = finish(Done { before: Some(&before), ..done(&summary, &theirs) });
     assert_eq!(finished.steps, [Step::RemoveOld(at("Heron-Q4_K_M").into())]);
     assert!(!finished.entry.store_managed);
+    // Any other app that the store does not keep takes the place of nothing.
+    let elsewhere = Outcome { store_managed: false, ..placed("/usr/bin/kestrel") };
+    before.path = Some("/apps/Kestrel-2.0.0.AppImage".into());
+    assert_eq!(finish(Done { before: Some(&before), ..done(&summary, &elsewhere) }).steps, []);
 }
 
 #[test]

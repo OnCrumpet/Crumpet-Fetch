@@ -726,20 +726,33 @@ pub fn clear_left_behind(
     library: &crumpet_fetch::library::Library,
     running: Option<&Path>,
 ) -> Vec<String> {
-    let named =
-        |left: &str| library.library.iter().any(|app| app.path.as_deref() == Some(left) || app.found_at == left);
+    // (Also where that entry has another path to the same file, and where Jan has its model
+    // now: a model left behind may have the same folder's name there.)
+    let named = |left: &Path| {
+        let paths = library.library.iter().flat_map(|app| [app.path.as_deref(), Some(app.found_at.as_str())]);
+        paths.flatten().map(Path::new).any(|path| {
+            use crate::ai_models::{places, same_file};
+            same_file(path, left) || places(dirs, path).iter().any(|place| same_file(place, left))
+        })
+    };
     let mut done = Vec::new();
     for app in library.library.iter().filter(|app| !app.left_behind.is_empty()) {
         let there = app.path.as_deref().is_some_and(|path| Path::new(path).is_file()) && app.file_is_whole();
         for left in &app.left_behind {
             let file = Path::new(left);
-            let not_ours = match crate::ai_models::is_model(file) {
-                true => !crate::ai_models::is_ours(file),
-                false => !file.exists() || !file.starts_with(&dirs.applications),
-            };
+            // An AI model may be in more than one place, and is dealt with once it is in none.
+            if crate::ai_models::is_model(file) {
+                let mut places = crate::ai_models::places(dirs, file);
+                places.retain(|place| !(there && !named(place) && super::remove_placed(dirs, place)));
+                if places.is_empty() {
+                    done.push(left.clone());
+                }
+                continue;
+            }
+            let not_ours = !file.exists() || !file.starts_with(&dirs.applications);
             // (A Windows program's own Windows holds what the person saved in it: it
             // goes only when they remove the app, see `remove_app`.)
-            let spare = there && running != Some(file) && !named(left) && !crate::winrun::is_launcher(file);
+            let spare = there && running != Some(file) && !named(file) && !crate::winrun::is_launcher(file);
             // (Nor is an Android app's, for the same reason.)
             let spare = spare && !crate::teacake::is_launcher(file) && !super::unpacked::is_launcher(file);
             if not_ours || (spare && super::remove_placed(dirs, file)) {

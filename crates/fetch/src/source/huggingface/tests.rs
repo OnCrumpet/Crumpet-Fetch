@@ -482,6 +482,8 @@ fn a_models_own_terms_are_agreed_to_and_an_open_licence_is_not_asked_about() {
     .unwrap();
     assert_eq!(posing.allows(), Allows::ItsOwn);
     assert_eq!(source.summary_of(&posing).agreements.len(), 1);
+    let (mark, text) = posing.terms();
+    assert!(mark == Mark::Note && text.contains("terms of its maker's own (mit)"), "{text}");
     assert_eq!(allows("mitigated"), Allows::ItsOwn);
 }
 

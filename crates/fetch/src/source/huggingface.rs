@@ -611,6 +611,27 @@ impl Model {
         }
     }
 
+    /// The same in words, for the page.
+    fn terms(&self) -> (Mark, String) {
+        let licence = self.licence();
+        let named = licence.as_deref().unwrap_or_default();
+        match (self.allows(), &licence) {
+            (_, None) => (
+                Mark::Note,
+                "It does not say under which licence it is given. Read its page before you use it for work."
+                    .to_string(),
+            ),
+            (Allows::Anything, _) => (Mark::Good, format!("Its licence ({named}) allows any use, at work too.")),
+            (Allows::NotForMoney, _) => {
+                (Mark::Note, format!("Its licence ({named}) is for private use: not for anything that earns money."))
+            }
+            (Allows::ItsOwn, _) => (
+                Mark::Note,
+                format!("It comes with terms of its maker's own ({named}). Read them before you use it for work."),
+            ),
+        }
+    }
+
     /// Where its terms can be read, where it says.
     fn terms_at(&self) -> Option<String> {
         let said = self.card.as_ref()?.license_link.as_ref()?.as_str()?;
@@ -961,23 +982,7 @@ impl Source for HuggingFace {
 
     fn safety(&self, key: &str) -> Vec<Fact> {
         let Ok(model) = self.model(key) else { return Vec::new() };
-        let licence = model.licence();
-        let named = licence.as_deref().unwrap_or_default();
-        let (mark, text) = match (model.allows(), &licence) {
-            (_, None) => (
-                Mark::Note,
-                "It does not say under which licence it is given. Read its page before you use it for work."
-                    .to_string(),
-            ),
-            (Allows::Anything, _) => (Mark::Good, format!("Its licence ({named}) allows any use, at work too.")),
-            (Allows::NotForMoney, _) => {
-                (Mark::Note, format!("Its licence ({named}) is for private use: not for anything that earns money."))
-            }
-            (Allows::ItsOwn, _) => (
-                Mark::Note,
-                format!("It comes with terms of its maker's own ({named}). Read them before you use it for work."),
-            ),
-        };
+        let (mark, text) = model.terms();
         let mut said = vec![crate::safety::fact(mark, &text)];
         said.push(crate::safety::fact(
             Mark::Note,

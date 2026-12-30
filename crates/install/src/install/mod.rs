@@ -701,6 +701,7 @@ fn execute_step(
                 "There is no checksum for this model, so it was not installed.".to_string(),
             ));
         }
+        crate::ai_models::can_be_kept(asset)?;
         if let Some(theirs) = crate::ai_models::already_theirs(jan, asset) {
             return Ok(Outcome {
                 message: "Jan has this model already. Open it there.".to_string(),
