@@ -363,6 +363,26 @@ fn in_family_mode_nothing_off_the_lists_stands_in_for_an_app() {
     assert_eq!(because(&catalog), 0);
 }
 
+/// A Linux that runs Android apps is still put forward what is made for it: neither what does
+/// the job of an app on it nor what a list has is an app of F-Droid's there. On a phone both are.
+#[test]
+fn on_a_linux_that_runs_android_apps_none_is_a_pick() {
+    let mut teacake = Platform::preset("linux-x64-arch").unwrap();
+    teacake.linux.as_mut().unwrap().android = true;
+    let lists = [section("New on F-Droid", vec![app("fdroid:org.example.mines", "Mines", "games", "A game.")])];
+    let have = have(&[("flathub:re.fossplant.songrec", "SongRec")]);
+    for (platform, how_many) in [(teacake, 0), (Platform::preset("android-arm64").unwrap(), 2)] {
+        let dir = Folder::new(&format!("teacake-{how_many}"));
+        let mut catalog = Catalog::demo(platform);
+        catalog.essentials = false;
+        assert!(catalog.active_sources().contains(&SourceKind::FDroid));
+        let from = From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, day: 1, how_many: 5 };
+        let picks = catalog.picks_of_the_day(Some(&dir.0), from);
+        let of_f_droid = picks.iter().filter(|pick| pick.app.id.source == SourceKind::FDroid).count();
+        assert_eq!(of_f_droid, how_many, "{:?}", said(&picks));
+    }
+}
+
 /// "Recommend the most used apps", switched off, holds for the picks at once.
 #[test]
 fn switched_off_nothing_is_picked_for_being_much_used() {

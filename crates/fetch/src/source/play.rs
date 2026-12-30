@@ -29,9 +29,6 @@ use std::sync::Arc;
 
 pub const PLAY: &str = "https://play.google.com";
 
-/// Its category that holds the others of games.
-const ALL_GAMES: &str = "GAME";
-
 pub struct GooglePlay {
     http: Arc<dyn Http>,
     site: String,
@@ -144,9 +141,6 @@ struct Described {
     author: Option<Named>,
     #[serde(rename = "aggregateRating", default)]
     rating: Option<Rated>,
-    /// Its category, as the ids in Google Play's addresses: "VIDEO_PLAYERS".
-    #[serde(rename = "applicationCategory", default)]
-    category: Option<String>,
     /// Who it is for, in the words of the country's board: "Everyone 10+", "PEGI 12".
     #[serde(rename = "contentRating", default)]
     content_rating: Option<String>,
@@ -263,42 +257,6 @@ pub(crate) fn named(name: &str) -> Option<(&'static str, &'static str)> {
         .map(|(package, name, _)| (package, name))
 }
 
-/// The apps on a page of Google Play that lists a category, in its order: each
-/// app's name and picture. (Its stars are there too, but not how many gave them, so
-/// they wait for the app's own page.)
-fn listed_on(html: &str) -> Vec<AppSummary> {
-    let mut apps: Vec<AppSummary> = Vec::new();
-    for entry in html.split("href=\"/store/apps/details?id=").skip(1) {
-        let Some(key) = entry.split('"').next().filter(|key| crate::model::valid_key(SourceKind::GooglePlay, key))
-        else {
-            continue;
-        };
-        let entry = entry.split("href=\"/store/apps/details?id=").next().unwrap_or(entry);
-        // The texts between its tags, its name first.
-        let texts: Vec<&str> = entry
-            .split('>')
-            .skip(1)
-            .filter_map(|part| part.split('<').next())
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .collect();
-        let Some(name) = texts.first().map(|name| super::flathub::strip_html(name)) else { continue };
-        if apps.iter().any(|seen| seen.id.key == key) || name.trim().is_empty() {
-            continue;
-        }
-        let mut app = AppSummary::new(AppId::new(SourceKind::GooglePlay, key), name.trim().to_string());
-        app.homepage = store_page(key);
-        app.icon_url = entry
-            .split("src=\"")
-            .nth(1)
-            .and_then(|rest| rest.split('"').next())
-            .map(|url| url.split('=').next().unwrap_or(url))
-            .and_then(own_picture);
-        apps.push(app);
-    }
-    apps
-}
-
 impl Source for GooglePlay {
     fn kind(&self) -> SourceKind {
         SourceKind::GooglePlay
@@ -334,43 +292,6 @@ impl Source for GooglePlay {
             .collect())
     }
 
-    /// Google Play's own categories of this kind, from its pages that list them
-    /// (which its `robots.txt` leaves open to programs; its search it does not).
-    /// [Run against play.google.com/store/apps/category/VIDEO_PLAYERS: 31 apps.]
-    fn lists_kind(&self, key: &str) -> bool {
-        !crate::categories::map::names_under(&crate::categories::map::PLAY, crate::categories::map::play, key, None)
-            .is_empty()
-    }
-
-    fn browse(&self, key: &str, game: Option<&str>, limit: usize) -> Option<super::Browsed> {
-        let ids =
-            crate::categories::map::names_under(&crate::categories::map::PLAY, crate::categories::map::play, key, game);
-        let read = |id: &str| {
-            let url = format!("{}/store/apps/category/{id}?hl=en&gl={}", self.site, self.country);
-            let mut listed = self.http.get(&url).map(|html| listed_on(&html)).unwrap_or_default();
-            for app in &mut listed {
-                crate::categories::map::file(app, [crate::categories::map::play(id)]);
-            }
-            listed
-        };
-        // Its page of all games holds about eighty, of every kind: where that is enough, the
-        // sixteen others (some 2 MB each) are not asked for. On a phone with little
-        // data or a slow line that is most of the wait.
-        let (whole, kinds): (Vec<&str>, Vec<&str>) = ids.iter().partition(|id| **id == ALL_GAMES);
-        let mut lists = super::read_lists(&whole, read);
-        if lists.iter().map(|list| list.len()).sum::<usize>() < limit {
-            lists.extend(super::read_lists(&kinds, read));
-        }
-        let mut apps: Vec<AppSummary> = Vec::new();
-        for app in super::in_turn(lists) {
-            if !apps.iter().any(|seen| seen.id == app.id) {
-                apps.push(app);
-            }
-        }
-        apps.truncate(limit);
-        (!apps.is_empty()).then(|| super::Browsed { order: "As Google Play lists them".to_string(), apps })
-    }
-
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let page = self.page(key)?;
         let described = described(&page)
@@ -381,7 +302,6 @@ impl Source for GooglePlay {
         app.summary = described.description.unwrap_or_default().trim().chars().take(160).collect();
         app.homepage = store_page(key);
         app.icon_url = described.image.as_deref().and_then(own_picture);
-        crate::categories::map::file(&mut app, described.category.as_deref().map(crate::categories::map::play));
         if let Some(rated) = described.rating {
             let (stars, count) = (number(&rated.value).unwrap_or(0.0) as f32, number(&rated.count).unwrap_or(0.0));
             if count >= 5.0 && stars > 0.0 {
@@ -478,7 +398,6 @@ mod tests {
         }
         assert_eq!(installs("<a>株式会社</a><div>Downloads</div>"), None);
     }
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Asked for nothing: the known apps are found without a request.
     struct Silent;
@@ -518,58 +437,6 @@ mod tests {
         assert_eq!(packages.len(), all);
     }
 
-    #[test]
-    fn a_page_of_google_plays_that_lists_a_category_gives_each_apps_name_and_picture() {
-        let html = r#"<a href="/store/apps/details?id=com.lemon.lvoverseas" jslog="1"><div><img src="https://play-lh.googleusercontent.com/M78H=s256" alt=""></div><span>CapCut - Video Editor</span><span>3.6</span><span>star</span></a>
-            <a href="/store/apps/details?id=com.lemon.lvoverseas"><span>CapCut again</span></a>
-            <a href="/store/apps/details?id=org.videolan.vlc"><img src="https://elsewhere.example/x.png"><span>VLC</span></a>"#;
-        let apps = listed_on(html);
-        assert_eq!(apps.len(), 2, "each app once");
-        assert_eq!((apps[0].id.key.as_str(), apps[0].name.as_str()), ("com.lemon.lvoverseas", "CapCut - Video Editor"));
-        assert_eq!(apps[0].icon_url.as_deref(), Some("https://play-lh.googleusercontent.com/M78H=s512"));
-        assert_eq!(apps[1].icon_url, None, "only Google Play's own pictures");
-        assert_eq!(apps[0].rating, None, "stars without how many gave them wait for the app's page");
-    }
-
-    /// Games are 17 lists: several are asked for at once, and still come in their order.
-    #[test]
-    fn the_lists_of_one_kind_are_read_together_and_kept_in_order() {
-        #[derive(Default)]
-        struct Site {
-            now: AtomicUsize,
-            most: AtomicUsize,
-        }
-        impl Http for Site {
-            fn get(&self, url: &str) -> Result<String> {
-                let now = self.now.fetch_add(1, Ordering::SeqCst) + 1;
-                self.most.fetch_max(now, Ordering::SeqCst);
-                let id = url.split("/category/").nth(1).and_then(|rest| rest.split('?').next()).unwrap_or_default();
-                // The first asked for is the last to answer.
-                std::thread::sleep(std::time::Duration::from_millis(if id == "GAME" { 200 } else { 20 }));
-                self.now.fetch_sub(1, Ordering::SeqCst);
-                Ok(format!(r#"<a href="/store/apps/details?id=org.example.{id}"><span>{id}</span></a>"#))
-            }
-            fn download(
-                &self,
-                url: &str,
-                _: &std::path::Path,
-                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
-            ) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-        }
-        let site = Arc::new(Site::default());
-        let games = GooglePlay::new(site.clone()).browse("games", None, 100).unwrap().apps;
-        let names: Vec<&str> = games.iter().map(|game| game.name.as_str()).collect();
-        let listed: Vec<&str> = crate::categories::map::PLAY
-            .into_iter()
-            .filter(|id| id.starts_with("GAME") && *id != "GAME_CASINO")
-            .collect();
-        assert_eq!(names, listed);
-        let most = site.most.load(Ordering::SeqCst);
-        assert!((2..=super::super::LISTS_AT_ONCE).contains(&most), "{most} at once");
-    }
-
     /// [The shape is that of the pages of three games, read on 2026-12-24.]
     #[test]
     fn a_page_says_what_is_inside_its_kinds_its_pictures_and_more_of_it() {
@@ -600,35 +467,6 @@ mod tests {
         assert_eq!(screenshots(&page), [at("one"), at("two")]);
         assert!(at_length(&page).unwrap().starts_with("Roll & run.\n\nIt says"));
         assert!(at_length("<html></html>").is_none() && kinds("").is_empty() && screenshots("").is_empty());
-    }
-
-    /// A few games are on its page of all games: the pages of each kind are left alone.
-    #[test]
-    fn the_page_of_all_games_is_the_only_one_read_where_it_holds_enough() {
-        #[derive(Default)]
-        struct Site(AtomicUsize);
-        impl Http for Site {
-            fn get(&self, _: &str) -> Result<String> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                let game =
-                    |n| format!(r#"<a href="/store/apps/details?id=org.example.game{n}"><span>Game {n}</span></a>"#);
-                Ok((0..20).map(game).collect())
-            }
-            fn download(
-                &self,
-                url: &str,
-                _: &std::path::Path,
-                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
-            ) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
-        }
-        let site = Arc::new(Site::default());
-        let play = GooglePlay::new(site.clone());
-        assert_eq!(play.browse("games", None, 15).unwrap().apps.len(), 15);
-        assert_eq!(site.0.load(Ordering::SeqCst), 1);
-        play.browse("games", None, 21);
-        assert!(site.0.load(Ordering::SeqCst) > 10, "and where it does not, all of them are");
     }
 
     #[test]

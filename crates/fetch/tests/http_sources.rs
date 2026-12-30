@@ -1588,8 +1588,11 @@ fn a_google_play_page_is_read_and_google_play_is_never_searched() {
     assert_eq!(app.downloads, Some(100_000_000));
     assert_eq!(app.popularity, Some(100_000_000));
     assert_eq!((app.min_age, app.adult), (Some(10), false), "\"Everyone 10+\", as its page says");
-    // Its page files it under Google Play's "GAME_ARCADE".
-    assert_eq!((app.categories.as_slice(), app.game_kind), (&["games"][..], Some("arcade")));
+    // Categories take nothing from it: neither the word its page files an app under, nor
+    // its lists, which its terms keep for personal, non-commercial use.
+    assert_eq!((app.categories.as_slice(), app.game_kind), (&[][..], None));
+    assert!(crumpet_fetch::categories::ALL.iter().all(|kind| !source.lists_kind(kind.key)));
+    assert!(source.browse("games", None, 10).is_none());
     assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
     let release = &source.releases("com.mojang.minecraftpe").unwrap()[0];
     assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");

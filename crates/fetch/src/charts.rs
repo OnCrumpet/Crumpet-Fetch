@@ -5,10 +5,9 @@
 //!
 //! * Flathub's installs in the last month, for its most used apps (asked once a day);
 //! * Homebrew's installs of Mac apps in the last thirty and ninety days (once a week);
-//! * Google Play's installs, a round figure that hardly moves, for the apps the bundled
-//!   lists name (`data/play-installs.txt`, made at a release by `scripts/play-installs.py`:
-//!   a page of over a megabyte for each app is not for every device to fetch);
-//! * whether a service's website is among the thousand most visited (`data/web-top.txt`);
+//! * how much a service's website is visited, by the Chrome UX Report, and in how many
+//!   languages Wikipedia tells of it or of an app (`data/well-known.txt`, made at a release
+//!   by `scripts/well-known.py`);
 //! * for a service, the installs of the apps others make for it. YouTube has no app on
 //!   Flathub, and tens of thousands a month install one to watch it there.
 //!
@@ -16,8 +15,10 @@
 //! something of an app's Windows build, too. That two ids are the same app is a fact the
 //! hand-kept lists hold (`essentials`, `related`); how high it stands is never in them.
 //!
-//! The numbers do not compare: a thousand million installs is a lot on Google Play, and a
-//! hundred thousand is on Flathub. So each is set against its own store's tenth highest,
+//! Google Play's own numbers are not among them: its terms do not allow it.
+//!
+//! The numbers do not compare: thirty thousand installs a month is a lot at Homebrew, and
+//! two hundred thousand is at Flathub. So each is set against its own store's tenth highest,
 //! on a scale where ten times as many is one step up, and an app's best store counts
 //! most (`score`). Debian's and Arch's counts are left out on purpose: they count what
 //! came with the system.
@@ -80,7 +81,7 @@ impl Cask {
     /// This month's installs beside a usual month's of the last three.
     fn rise(&self) -> Option<f32> {
         const ENOUGH: u64 = 1_000;
-        (self.month >= ENOUGH && self.quarter > 0).then(|| self.month as f32 * 3.0 / self.quarter as f32)
+        (self.month >= ENOUGH && self.quarter > 0).then_some(self.month as f32 * 3.0 / self.quarter as f32)
     }
 }
 
@@ -126,8 +127,6 @@ pub struct Ask {
 pub struct Standing {
     /// 0 (nobody says) to 1 (among the ten most used wherever it is counted).
     pub score: f32,
-    /// At how many of the stores it is much used.
-    pub stores: usize,
 }
 
 /// The numbers in use.
@@ -141,21 +140,6 @@ pub struct Charts {
     full_homebrew: u64,
     /// How the app in the middle of Homebrew's rose this month.
     usual_rise: Option<f32>,
-}
-
-/// Google Play's installs, from the bundled list, and its tenth highest.
-fn play() -> &'static (HashMap<String, u64>, u64) {
-    static LIST: OnceLock<(HashMap<String, u64>, u64)> = OnceLock::new();
-    LIST.get_or_init(|| {
-        let list: HashMap<String, u64> = include_str!("../data/play-installs.txt")
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .filter_map(|line| line.split_once(' '))
-            .filter_map(|(package, installs)| Some((package.to_ascii_lowercase(), installs.trim().parse().ok()?)))
-            .collect();
-        let full = tenth(list.values().copied());
-        (list, full)
-    })
 }
 
 /// The tenth highest of these numbers (the lowest, where there are fewer).
@@ -173,10 +157,6 @@ fn mark(number: u64, full: u64) -> f32 {
     ((number as f64).ln_1p() / (full as f64).ln_1p()).min(1.0) as f32
 }
 
-/// A store where an app is about as much used as that store's best counts as one where it
-/// is popular.
-const POPULAR: f32 = 0.7;
-
 /// The marks as one: the best counts most, the next two bear it out, and the rest add
 /// nothing. An app loved in one place is not held back by the places that do not count it.
 fn score(marks: &[f32]) -> f32 {
@@ -185,11 +165,30 @@ fn score(marks: &[f32]) -> f32 {
     [0.7, 0.2, 0.1].iter().zip(marks).map(|(share, mark)| share * mark).sum()
 }
 
-/// Is this one of the thousand websites most visited, by itself or by an address under it
-/// (Spotify's is there as open.spotify.com)?
-fn much_visited(host: &str) -> bool {
-    let is_it = |top: &&str| *top == host || top.strip_suffix(host).is_some_and(|under| under.ends_with('.'));
-    crate::source::web::top_hosts().iter().any(is_it)
+/// How much something's website is visited, and how widely it is known, 0 to 1 each.
+type WellKnown = (f32, f32);
+
+/// The websites and apps that the bundled lists name, by one id of each.
+fn well_known() -> &'static HashMap<String, WellKnown> {
+    static LIST: OnceLock<HashMap<String, WellKnown>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let lines = include_str!("../data/well-known.txt").lines().filter(|line| !line.starts_with('#'));
+        lines.filter_map(well_known_line).collect()
+    })
+}
+
+/// A line of the list: the id, how many websites are visited as much (the first thousand,
+/// five thousand, up to a million, or 0 for none) and in how many languages Wikipedia tells
+/// of it.
+///
+fn well_known_line(line: &str) -> Option<(String, WellKnown)> {
+    /// Known all over the world, as YouTube and Facebook are.
+    const EVERYWHERE: u64 = 200;
+    let mut parts = line.split(' ');
+    let (id, among, languages) = (parts.next()?, parts.next()?, parts.next()?);
+    let (among, languages): (u32, u64) = (among.parse().ok()?, languages.parse().ok()?);
+    let visited = if among == 0 { 0.0 } else { (1.0 - (among as f32 / 1_000.0).log10() / 5.0).clamp(0.0, 1.0) };
+    Some((id.to_ascii_lowercase(), (visited, mark(languages, EVERYWHERE))))
 }
 
 /// The place of a known app, and of a service, in their lists.
@@ -327,17 +326,19 @@ impl Charts {
         let highest = |prefix: &str, count: &dyn Fn(&str) -> Option<u64>| {
             own.iter().filter_map(|id| id.strip_prefix(prefix)).filter_map(count).max().unwrap_or(0)
         };
-        let (installs, full_play) = play();
         let flathub = mark(highest("flathub:", &|id| self.flathub.get(id).copied()), self.full_flathub);
         let homebrew = mark(highest("brew:", &|id| self.homebrew.get(id).copied()), self.full_homebrew);
-        let play = mark(highest("play:", &|id| installs.get(id).copied()), *full_play);
-        let visited = own.iter().filter_map(|id| id.strip_prefix("web:")).any(much_visited);
+        let well_known = own.iter().filter_map(|id| well_known().get(id)).copied();
+        let (visited, known) = well_known.fold((0.0, 0.0), |a: WellKnown, b| (a.0.max(b.0), a.1.max(b.1)));
         let through_others = others.iter().filter_map(|id| self.flathub.get(id.strip_prefix("flathub:")?)).sum();
-        let marks = [flathub, homebrew, play, f32::from(visited), mark(through_others, self.full_flathub)];
-        Standing {
-            score: score(&marks),
-            stores: [flathub, homebrew, play].iter().filter(|mark| **mark >= POPULAR).count(),
-        }
+        // Most well-known services are in the first thousand by visits, which alone would
+        // leave them all level: how widely they are known tells them apart. It is no more
+        // than half a mark beside other numbers, as Wikipedia tells of Formula 1 in nearly as
+        // many languages as of WhatsApp, and what two stores say people install (VLC) goes
+        // before what is only much visited and much told of (the BBC). By itself it counts
+        // in full, so that a small number is never worse than none.
+        let marks = [flathub, homebrew, visited, known / 2.0, mark(through_others, self.full_flathub)];
+        Standing { score: score(&marks).max(score(&[known])) }
     }
 
     /// How widely a website is used, or the service it is of.

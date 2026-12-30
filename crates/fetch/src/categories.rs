@@ -1,11 +1,11 @@
 //! The kinds of app there are, as a store's list of categories has them.
 //!
-//! The home page's rows are recommendations: what was made for this device, the names
-//! everyone knows, what is popular at a source this week. A list of categories is a
+//! The home page's rows are recommendations: what was made for this device, what is used
+//! most, what is popular at a source this week. A list of categories is a
 //! different thing. It answers "what is there to watch" or "show me the games", so
 //! each entry is a plain kind of app under the name other stores give it (Flathub's
 //! Games and Audio & Video, the Video, Music, Games and Shopping of a TV's own store),
-//! and choosing one shows everything of that kind: the hand-kept names first, then
+//! and choosing one shows everything of that kind: the most used first, then
 //! all that the sources file under it.
 
 use crate::essentials;
@@ -34,9 +34,8 @@ pub struct Category {
 ///
 /// Drawn from what the sources themselves file apps under, counted on 2026-12-28:
 /// Flathub's 3,493 apps, Debian's 2,062, F-Droid's 5,184 and IzzyOnDroid's 1,406,
-/// OpenStore's, and the lists of the Snap Store and Google Play. Each is a kind that
-/// at least two of them have a name for. (Google's Beauty, Events, Home, Lifestyle and
-/// Parenting are Google's alone, or nobody's idea of one thing.)
+/// OpenStore's, and the Snap Store's list. (Beauty, Events, Home, Lifestyle and Parenting
+/// have next to nothing here.)
 pub const ALL: [Category; 28] = [
     Category {
         title: "Video",
@@ -150,7 +149,7 @@ pub const ALL: [Category; 28] = [
         tv: false,
     },
     // Exercise, sleep, medication and the like: freedesktop's HealthFitness, and a
-    // category at Snap, F-Droid, Google Play, Apple and Microsoft. Mostly filled on a
+    // category at Snap, F-Droid, Apple and Microsoft. Mostly filled on a
     // phone; hidden where nothing fills it.
     Category {
         title: "Health and fitness",
