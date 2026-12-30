@@ -2477,6 +2477,157 @@ mod gog_games {
         bytes
     }
 
+    /// An installer that holds these in the game's folder.
+    fn holding(files: &[(&str, &str)]) -> Vec<u8> {
+        let mut bytes = b"#!/bin/sh\nexit 0\n".to_vec();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in files {
+            zip.start_file(format!("data/noarch/{name}"), plain.unix_permissions(0o644)).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.add_symlink("data/noarch/latest", files[0].0, plain).unwrap();
+        bytes.extend(zip.finish().unwrap().into_inner());
+        bytes
+    }
+
+    const ONE: &[(&str, &str)] =
+        &[("start.sh", "#!one"), ("gameinfo", "G\n1\n"), ("save.dat", "new game"), ("level.pak", "level 1")];
+    const TWO: &[(&str, &str)] =
+        &[("start.sh", "#!two"), ("gameinfo", "G\n2\n"), ("save.dat", "new one"), ("level.pak", "level 2")];
+    const LIST: &str = ".crumpet-files";
+
+    /// A game numbered 7 from an installer that is kept where installers are.
+    fn kept_and_unpacked(tag: &str) -> (crate::install::Dirs, std::path::PathBuf, std::path::PathBuf) {
+        let dirs = temp_dirs(tag);
+        let (kept, into) = (dirs.downloads.join("GOG/7"), dirs.applications.join("GOG/7"));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join("g_1.sh"), holding(ONE)).unwrap();
+        std::fs::write(kept.join("g_2.sh"), holding(TWO)).unwrap();
+        gog::unpack(&kept.join("g_1.sh"), &into, &mut |_, _| true).unwrap();
+        (dirs, kept, into)
+    }
+
+    /// What is written down of what came out of a real installer is what is in the files: they
+    /// are known when nothing but that is left to know them by.
+    #[test]
+    fn a_games_files_are_known_by_what_its_installer_held() {
+        let (dirs, kept, into) = kept_and_unpacked("gog-sums");
+        for (name, _) in ONE {
+            let file = std::fs::File::options().write(true).open(into.join(name)).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        }
+        let done = gog::unpack(&kept.join("g_2.sh"), &into, &mut |_, _| true).unwrap().kept;
+        assert!(done.beside.is_empty() && done.used.is_empty() && done.parts.is_empty(), "{done:?}");
+        assert_eq!(std::fs::read(into.join("save.dat")).unwrap(), b"new one");
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
+    /// The first update of a game that Crumpet Fetch 0.14 or before unpacked.
+    #[test]
+    fn a_save_played_before_there_was_a_list_is_still_the_one_that_is_read() {
+        let (dirs, kept, into) = kept_and_unpacked("gog-first");
+        // Extra content was added then too: its installer is in a folder of its own.
+        let extra = dirs.downloads.join("GOG/9/extra.sh");
+        std::fs::create_dir_all(extra.parent().unwrap()).unwrap();
+        std::fs::write(&extra, holding(&[("level.pak", "a skin")])).unwrap();
+        std::fs::remove_file(into.join(LIST)).unwrap();
+        gog::unpack_over(&extra, &into, &mut |_, _| true).unwrap();
+        assert!(!into.join(LIST).exists(), "a list of the content alone makes all else the person's");
+        std::fs::write(into.join("save.dat"), "forty hours").unwrap();
+        let done = gog::unpack(&kept.join("g_2.sh"), &into, &mut |_, _| true).unwrap().kept;
+        let read = |name: &str| std::fs::read_to_string(into.join(name)).unwrap();
+        assert_eq!([read("save.dat"), read("level.pak"), read("start.sh")], ["forty hours", "level 2", "#!two"]);
+        assert_eq!(done.used, [into.join("save.dat")]);
+        assert!(done.beside.is_empty() && done.parts.is_empty(), "{done:?}");
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
+    /// Two of Crumpet's apps, and one game.
+    #[test]
+    fn a_game_is_done_something_to_by_one_app_at_a_time() {
+        let (dirs, kept, into) = kept_and_unpacked("gog-turns");
+        std::fs::write(into.join("save.dat"), "forty hours").unwrap();
+        let theirs = crumpet_fetch::turn::Turn::now(&into).unwrap();
+        for refused in [
+            gog::unpack(&kept.join("g_2.sh"), &into, &mut |_, _| true).map(|_| ()),
+            gog::unpack_over(&kept.join("g_2.sh"), &into, &mut |_, _| true),
+        ] {
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("already being downloaded"), "{refused}");
+        }
+        assert!(!crate::install::remove_placed(&dirs, &into.join("start.sh")), "nor is it removed meanwhile");
+        assert_eq!(std::fs::read(into.join("save.dat")).unwrap(), b"forty hours");
+        assert_eq!(std::fs::read(into.join("level.pak")).unwrap(), b"level 1");
+        drop(theirs);
+        gog::unpack(&kept.join("g_2.sh"), &into, &mut |_, _| true).unwrap();
+        assert_eq!(std::fs::read(into.join("level.pak")).unwrap(), b"level 2");
+        // Where nothing came of an install, no mark of the turn is left either.
+        let other = into.with_file_name("8");
+        std::fs::write(kept.join("not_one.sh"), "nothing").unwrap();
+        gog::unpack(&kept.join("not_one.sh"), &other, &mut |_, _| true).unwrap_err();
+        assert!(!crumpet_fetch::turn::lock_of(&other).exists());
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
+    #[test]
+    fn removing_a_game_removes_what_updates_left_and_says_so_before() {
+        let (dirs, _, into) = kept_and_unpacked("gog-remove");
+        let entry = |id: &str, path: &Path| crumpet_fetch::library::InstalledApp {
+            id: id.to_string(),
+            path: Some(path.display().to_string()),
+            store_managed: true,
+            ..Default::default()
+        };
+        let start = into.join("start.sh");
+        let said = |id: &str, path: &Path| crate::install::saves_go_too(&dirs, &entry(id, path));
+        let plain = "Saved games and settings in the game's own folder are removed with it.";
+        assert_eq!(said("gog:7", &start).as_deref(), Some(plain));
+        let (aside, before) = (into.with_extension("kept-2"), into.with_extension("replaced"));
+        for left in [&aside, &before, &into.with_extension("finished"), &into.with_file_name("77.kept-1")] {
+            std::fs::create_dir_all(left).unwrap();
+            std::fs::write(left.join("save.dat"), "forty hours").unwrap();
+        }
+        let more = format!("{plain} So is what is left in {}, {}.", aside.display(), before.display());
+        assert_eq!(said("gog:7", &start), Some(more));
+        // One for Windows has a Windows of its own, and an app that is no game of a store's
+        // keeps nothing in the folder of its program.
+        let windows = crate::winrun::folder_for(&dirs, &gog::name_of(8, "windows")).join("run");
+        assert_eq!(said("gog:8", &windows).as_deref(), Some(plain));
+        assert_eq!(said("epic:tidewater", &windows).as_deref(), Some(plain));
+        assert_eq!(said("github:harbor/notes", &windows), None);
+        assert_eq!(said("gog:7", Path::new("/usr/bin/tidewater")), None);
+        assert!(crate::install::remove_placed(&dirs, &start));
+        let left: Vec<_> =
+            std::fs::read_dir(into.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, ["77.kept-1"], "another game's stays");
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
+    /// Said before many gigabytes are fetched, and not after.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn nothing_is_fetched_for_a_game_that_is_running_or_is_being_updated() {
+        let (dirs, _, into) = kept_and_unpacked("gog-runs");
+        let gog = Gog { installer: installer(true), asked: Mutex::default() };
+        let update = || {
+            crumpet_fetch_accounts::gog_account::lend("LENT");
+            let done = gog::carry_out(&gog, &dirs, &game("linux"), &|_| Ok(()), &[], false, &mut |_, _| true);
+            crumpet_fetch_accounts::gog_account::take_back();
+            done.unwrap_err().to_string()
+        };
+        let mut running = std::process::Command::new("sleep").arg("60").current_dir(&into).spawn().unwrap();
+        let refused = update();
+        running.kill().unwrap();
+        running.wait().unwrap();
+        assert!(refused.contains("Close the game first"), "{refused}");
+        let theirs = crumpet_fetch::turn::Turn::now(&into).unwrap();
+        assert!(update().contains("already being downloaded"));
+        drop(theirs);
+        assert!(gog.asked.lock().unwrap().is_empty(), "{:?}", gog.asked.lock().unwrap());
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
     #[test]
     fn extra_content_is_laid_over_the_game_it_is_for() {
         let dirs = temp_dirs("gog-extra");
