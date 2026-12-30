@@ -539,6 +539,18 @@ const REGISTRY: &str = r#"Windows Registry Editor Version 5.00
 "DisplayName"="Tidewater"
 "InstallLocation"="HERE/games/tide"
 "UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Tidewater\\Cleanup.exe\" uninstall_game -autologging"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1222670]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Program Files (x86)\\Steam\\steam.exe\" steam://uninstall/1222670"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1222671]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Salt Road\\Cleanup.exe\" uninstall_game"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{0B}]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Another\\remove.exe\""
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay Install 5266]
 "DisplayName"="Orchard"
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\5266]
@@ -607,10 +619,13 @@ fn each_launcher_on_windows_is_read_and_asked_in_its_own_way() {
     item("1", "Sugar", r#","AppCategories":["public","games"]"#);
     item("2", "SugarHats", r#","AppCategories":["addons"]"#);
     item("3", "Sugar&calc", "");
-    device.put(
-        "games/tide/__Installer/installerdata.xml",
-        r#"<?xml version="1.0"?><DiPManifest><contentIDs><contentID>1026023</contentID></contentIDs></DiPManifest>"#,
-    );
+    // (The second is one bought at Steam, which has EA's note as well and is not the EA app's.)
+    for (folder, number) in [("games/tide", "1026023"), ("steamapps/common/Salt Road", "1026024")] {
+        device.put(
+            &format!("{folder}/__Installer/installerdata.xml"),
+            format!("<DiPManifest><contentIDs><contentID>{number}</contentID></contentIDs></DiPManifest>"),
+        );
+    }
     device.put(
         "games/ember/MicrosoftGame.config",
         r#"<Game configVersion="1"><Identity Name="Maker.Ember"/><ExecutableList><Executable Name="e.exe" Id="Ember"/>
