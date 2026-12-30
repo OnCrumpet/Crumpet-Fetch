@@ -399,8 +399,33 @@ impl Backend {
             // dnf itself makes the lists it is asked for (see `dnf_available`): a
             // fresh Fedora has none until then, and had no dnf source at all.
             Backend::Dnf { dnf, .. } => !self.files().is_empty() || on_path(dnf),
+            // (Their lists are fetched as something is installed: see `without_lists`.)
+            Backend::Apt { lists_dir: dir, .. } | Backend::Apk { cache_dir: dir, .. } => dir.is_dir(),
             _ => !self.files().is_empty(),
         }
+    }
+
+    /// The package `name` where this system has no lists yet (a Debian, Ubuntu or
+    /// postmarketOS that never fetched them): for the few that other apps cannot do
+    /// without, which its repositories have for certain. Only its name is known until
+    /// installing it fetches the lists. [Seen on Ubuntu 26.04's own image: Flatpak "isn't in
+    /// this system's software sources", and no app of Flathub's could be installed.]
+    fn without_lists(&self, name: &str, platform: &Platform) -> Option<SystemPackage> {
+        const SURE: [&str; 6] = ["flatpak", "snapd", "python3", "gamemode", "mangohud", "qbittorrent"]; // (not shown)
+        let listless = matches!(self, Backend::Apt { .. } | Backend::Apk { .. }) && self.files().is_empty();
+        let repo = platform.linux.as_ref().map(|linux| linux.distro.as_str()).filter(|distro| !distro.is_empty());
+        (listless && SURE.contains(&name)).then(|| SystemPackage {
+            name: name.to_string(),
+            version: String::new(),
+            summary: String::new(),
+            repo: repo.unwrap_or("Linux").into(), // (not shown)
+            arch: "all".into(),                   // (not shown)
+            homepage: "".into(),
+            license: "".into(),
+            size: 0,
+            installed: 0,
+            built: String::new(),
+        })
     }
 
     fn load(&self, platform: &Platform) -> Vec<SystemPackage> {
@@ -1578,7 +1603,8 @@ impl SystemRepos {
     }
 
     fn find(&self, name: &str) -> Result<SystemPackage> {
-        self.packages().iter().find(|p| p.name == name).cloned().ok_or_else(|| {
+        let listed = self.packages().iter().find(|p| p.name == name).cloned();
+        listed.or_else(|| self.backend.without_lists(name, &self.platform)).ok_or_else(|| {
             Error::NotFound(format!("None of this system's repositories has a package called “{name}”."))
         })
     }
@@ -1942,6 +1968,34 @@ mod tests {
         let weather = declared["gnome-weather"];
         assert!(weather.own.is_none(), "its AppStream file declares nothing");
         assert!(weather.menu.touch, "its menu entry says it is for phones too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A new Ubuntu has never fetched its package lists. What other apps cannot do without
+    /// is offered all the same; what may not be there is not made up.
+    #[test]
+    fn what_apps_need_is_offered_where_no_lists_were_fetched_yet() {
+        let dir = std::env::temp_dir().join(format!("fetch-listless-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lists")).unwrap();
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let backend =
+            |lists: &str| Backend::Apt { lists_dir: dir.join(lists), status: dir.join("status"), etc: dir.join("etc") };
+        let repos = SystemRepos::new(backend("lists"), platform.clone());
+        assert!(repos.available_on(&platform));
+        assert_eq!(repos.summary("flatpak").unwrap().id.to_string(), "apt:flatpak");
+        let asset = &repos.releases("flatpak").unwrap()[0].assets[0];
+        assert!(asset.name.starts_with("flatpak ("), "{}", asset.name);
+        assert!(repos.summary("vlc").is_err());
+        assert!(repos.search("flatpak", 5).unwrap().is_empty());
+        assert!(!SystemRepos::new(backend("gone"), platform.clone()).available_on(&platform), "no apt here");
+        // Once there are lists, they alone say what there is.
+        std::fs::write(
+            dir.join("lists/x_main_binary-amd64_Packages"),
+            "Package: vlc\nVersion: 3\nArchitecture: amd64\n\n",
+        )
+        .unwrap();
+        assert!(repos.summary("vlc").is_ok() && repos.summary("flatpak").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

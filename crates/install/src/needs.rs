@@ -228,6 +228,25 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
         }
         Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
         Action::EpicGame => python(),
+        Action::Flatpak if !to_install(platform, Helper::Flatpak).is_empty() => Some(First {
+            name: crate::first::name_of(Helper::Flatpak).to_string(),
+            any: to_install(platform, Helper::Flatpak),
+            ..First::default()
+        }),
+        _ => None,
+    }
+}
+
+/// Does this app bring a source of apps with it (Flatpak, snapd)? A client asks for the PIN
+/// before one, where one is set, and looks anew at what this device has after it.
+pub fn brings_a_source(app: &AppId) -> Option<Helper> {
+    let own = matches!(
+        app.source,
+        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk
+    );
+    match app.key.to_lowercase().as_str() {
+        "flatpak" if own => Some(Helper::Flatpak),
+        "snapd" if own => Some(Helper::Snapd),
         _ => None,
     }
 }

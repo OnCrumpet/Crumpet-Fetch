@@ -49,7 +49,17 @@ pub fn name_of(helper: Helper) -> &'static str {
 /// `helper`, and what to install for it on this device, whose `sources` are searched.
 pub fn for_helper(helper: Helper, platform: &Platform, sources: &[SourceKind]) -> First {
     let any = match helper {
-        Helper::Steam => steam::steam_itself(platform, sources).into_iter().collect(),
+        Helper::Steam => {
+            let mut any: Vec<AppId> = steam::steam_itself(platform, sources).into_iter().collect();
+            // This system's own may not be in its repositories as they are set up (Arch's is
+            // in one that is off to begin with, Fedora's in another project's): Flathub's
+            // then, with Flatpak before it.
+            let flathub = AppId::new(SourceKind::Flathub, "com.valvesoftware.Steam");
+            if !needs::to_install(platform, Helper::Flatpak).is_empty() && !any.contains(&flathub) {
+                any.push(flathub);
+            }
+            any
+        }
         Helper::Browser => vec![AppId::new(SourceKind::GitHub, crumpet_fetch::source::web::BROWSER)],
         _ => needs::to_install(platform, helper),
     };
@@ -68,7 +78,9 @@ pub fn missing(
     lacks_steam: bool,
 ) -> Option<First> {
     if option.plan.action == Action::OpenStore && id.source == SourceKind::Steam {
-        return lacks_steam.then(|| for_helper(Helper::Steam, platform, sources));
+        // (Not for its page on Steam's website, which any browser opens.)
+        let through_steam = lacks_steam && option.asset.url.starts_with("steam://");
+        return through_steam.then(|| for_helper(Helper::Steam, platform, sources));
     }
     needs::first(platform, dirs, option)
 }
@@ -100,7 +112,9 @@ pub struct Found {
 
 /// The first of `first`'s apps that a source here has a file of for this device. `pieces`
 /// says what the run recipe of a Windows program puts in with it, by the app, and the
-/// installer's name and address: their licences are owed too.
+/// installer's name and address: their licences are owed too. Where the one to install comes
+/// through Flatpak and there is none, the error's action is to put that in
+/// ([`told::Action::Install`]), and this is asked again after it.
 pub fn look_up(
     first: &First,
     catalog: &Catalog,
@@ -109,6 +123,11 @@ pub fn look_up(
 ) -> Result<Found, Box<Told>> {
     let mut why = None;
     for id in &first.any {
+        let platform = &catalog.platform;
+        if id.source == SourceKind::Flathub && !needs::to_install(platform, Helper::Flatpak).is_empty() {
+            let flatpak = told::Action::Install(Helper::Flatpak);
+            return Err(Box::new(Told::new(crumpet_fetch::compat::NO_FLATPAK).action(flatpak)));
+        }
         let details = match catalog.details(id) {
             Ok(details) => details,
             Err(e) => {
@@ -121,7 +140,8 @@ pub fn look_up(
             let built_for = crumpet_fetch::gog_titles::parts_of(&option.asset.url).map(|(_, system)| system);
             first.build.is_empty() || built_for == Some(first.build.as_str())
         };
-        let Some(option) = release.options.iter().find(fits).cloned() else { continue };
+        let Some(mut option) = release.options.iter().find(fits).cloned() else { continue };
+        bring_flathub(id, &mut option);
         let name = match first.name.is_empty() {
             true => details.summary.name.clone(),
             false => first.name.clone(),
@@ -322,6 +342,15 @@ impl<T> Line<T> {
     }
 }
 
+/// Flatpak has nowhere to take apps from on most systems: where it goes in for an app, Flathub
+/// goes in with it, for the one password. Its address says so to `install::execute`. (Someone
+/// who installs Flatpak from its own page gets Flatpak alone.)
+fn bring_flathub(id: &AppId, option: &mut InstallOption) {
+    if id.key == "flatpak" && option.plan.action == Action::RunCommand {
+        option.asset.url = crate::install::FLATHUB_REPO.to_string();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -373,6 +402,68 @@ mod tests {
         let steam = crate::said::needs("x", "y", Helper::Steam);
         assert_eq!(missing_after_all(&steam, &arch, &sources).unwrap().any[0].to_string(), "pacman:steam");
         assert!(missing_after_all(&Error::Cancelled, &arch, &sources).is_none());
+    }
+
+    /// Steam where there is no Flatpak: Flathub's, with Flatpak before it. Ubuntu's own is
+    /// refused without another kind of processor switched on; Arch's is in a repository that
+    /// may be off.
+    #[test]
+    fn steam_comes_through_flatpak_where_this_systems_own_cannot_be_had() {
+        let any = |preset: &str, own: SourceKind, flatpak: bool| {
+            let mut platform = Platform::preset(preset).unwrap();
+            platform.linux.as_mut().unwrap().flatpak = flatpak;
+            let mut sources = vec![own];
+            sources.extend(flatpak.then_some(SourceKind::Flathub));
+            let first = for_helper(Helper::Steam, &platform, &sources);
+            (platform, first.any.iter().map(AppId::to_string).collect::<Vec<_>>().join(" "))
+        };
+        let flathub = "flathub:com.valvesoftware.Steam";
+        let (ubuntu, there) = any("linux-x64-debian", SourceKind::Apt, false);
+        assert_eq!(there, flathub);
+        assert_eq!(any("linux-x64-arch", SourceKind::Pacman, false).1, format!("pacman:steam {flathub}"));
+        assert_eq!(any("linux-x64-debian", SourceKind::Apt, true).1, flathub);
+        // Looked up, it says what goes in before it.
+        let http = std::sync::Arc::new(crumpet_fetch::demo::DemoHttp);
+        let catalog = Catalog::new(ubuntu.clone(), http, Default::default());
+        let first = for_helper(Helper::Steam, &ubuntu, &[SourceKind::Apt]);
+        let told = look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).unwrap_err();
+        assert_eq!(told.action, told::Action::Install(Helper::Flatpak));
+        // Installing a game needs it; its page on the web, where it is bought, does not.
+        let (game, dirs) = (AppId::new(SourceKind::Steam, "440"), Dirs::for_current_user());
+        let option = |url: &str| {
+            let info = crumpet_fetch::asset::AssetInfo {
+                format: crumpet_fetch::asset::Format::StoreApp,
+                os: crumpet_fetch::asset::TargetOs::Known(crumpet_fetch::platform::Os::Linux),
+                arch: crumpet_fetch::asset::TargetArch::Unknown,
+                libc: None,
+                tv: false,
+                debug: false,
+                android: None,
+            };
+            let asset = crumpet_fetch::model::Asset {
+                name: "440".to_string(),
+                size: 0,
+                url: url.to_string(),
+                digest: None,
+                info: Some(info.clone()),
+                adds_source: None,
+                classic: false,
+            };
+            let plan = crumpet_fetch::plan::plan(&asset, &info, &ubuntu);
+            let verdict = crumpet_fetch::compat::evaluate(&info, &ubuntu);
+            InstallOption { asset, info, verdict, plan }
+        };
+        let needs = |url: &str| missing(&game, &option(url), &ubuntu, &dirs, &[SourceKind::Apt], true).is_some();
+        assert!(needs("steam://install/440") && !needs("https://store.steampowered.com/app/440"));
+        // Flathub goes in with Flatpak, and with nothing else.
+        let after = |app: &str, action: Action| {
+            let mut option = option("https://packages.example.org/");
+            option.plan.action = action;
+            bring_flathub(&AppId::new(SourceKind::Apt, app), &mut option);
+            option.asset.url == crate::install::FLATHUB_REPO
+        };
+        assert!(after("flatpak", Action::RunCommand));
+        assert!(!after("python3", Action::RunCommand) && !after("flatpak", Action::ShowCommand));
     }
 
     /// Two pages need Battle.net, which itself waits for Python. Cancelled on one of them,

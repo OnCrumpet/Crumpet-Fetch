@@ -40,6 +40,7 @@ pub mod providers;
 mod remove;
 pub mod stage;
 mod start_menu;
+mod steam_devices;
 
 pub use appimage::*;
 pub use browser::*;
@@ -130,6 +131,18 @@ const WITH_GRUB_MENU: &str = "before=$(ls /boot/vmlinuz-* 2>/dev/null | head -n 
     if [ -n \"$before\" ] && [ -f /etc/default/grub ] && ! grep -q '^GRUB_TOP_LEVEL=' /etc/default/grub; then \
     printf '\\n# Crumpet Market: the kernel this computer had stays the one it starts first.\\nGRUB_TOP_LEVEL=\"%s\"\\n' \"$before\" >> /etc/default/grub; fi; \
     grub-mkconfig -o /boot/grub/grub.cfg; fi"; // (not shown)
+
+/// The shell text that runs an install as root with what belongs to it, for one password:
+/// `lists` before it (see `os::fresh_lists_first`), and after Flatpak its source of apps,
+/// without which nothing can be installed with it. (Where adding that fails,
+/// [`add_flathub`] is asked again, and says why.)
+fn around_install(lists: Option<&str>, flathub: bool) -> Option<String> {
+    let after = match flathub {
+        true => format!("\"$@\" || exit $?; flatpak remote-add --if-not-exists flathub {FLATHUB_REPO} || true"), // (not shown)
+        false => "exec \"$@\"".to_string(),
+    };
+    (lists.is_some() || flathub).then(|| format!("{}{after}", lists.unwrap_or_default()))
+}
 
 /// Is this one of Arch's kernel packages (linux, linux-lts, linux-zen, CachyOS's)?
 pub fn is_kernel_package(name: &str) -> bool {
@@ -316,13 +329,18 @@ fn execute_step(
         let kernel = rest.first() == Some(&"pacman")
             && rest.get(1) == Some(&"-S")
             && rest.last().is_some_and(|name| is_kernel_package(name));
-        let with_menu: Vec<&str>;
-        let rest = match kernel && command.starts_with("sudo ") {
-            true => {
-                with_menu = [&["sh", "-c", WITH_GRUB_MENU, "sh"][..], &rest[..]].concat();
-                with_menu.clone()
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let around = match kernel && command.starts_with("sudo ") {
+            true => Some(WITH_GRUB_MENU.to_string()),
+            false if real => {
+                let lists = crate::os::fresh_lists_first(&crate::os::RealHost, &rest, now);
+                around_install(lists, asset.url == FLATHUB_REPO)
             }
-            false => rest,
+            false => None,
+        };
+        let rest = match &around {
+            Some(text) => [&["sh", "-c", text.as_str(), "sh"][..], &rest[..]].concat(),
+            None => rest,
         };
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome {
@@ -443,6 +461,10 @@ fn execute_step(
             false => "flathub",
         };
         let from = place_for(dirs, remote)?;
+        // (Not with an update, which nobody may be there for.)
+        if id == steam_devices::STEAM && !crumpet_fetch::source::flathub::is_installed(&dirs.flatpak_roots, id) {
+            steam_devices::put_in(host, progress);
+        }
         let install = |place: &[&str], what: &str, progress: &mut dyn FnMut(u64, Option<u64>) -> bool| {
             let mut args = vec!["install"];
             // (Never from a source of the person's that only has the name.)

@@ -6,3 +6,6 @@
 - Two Crumpet apps no longer install the same app at the same moment.
 - A run recipe of the person's own is followed as it is now: a file it writes was not written
   again after they had mended it.
+- What comes through Flatpak can be installed where there is no Flatpak yet: it goes in before,
+  in the same turn (`carry::look_up`). `needs::brings_a_source` says which installs bring a new
+  source of apps, for the PIN.

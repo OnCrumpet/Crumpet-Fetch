@@ -608,3 +608,39 @@ fn what_an_app_needs_is_lined_up_before_it() {
     let nowhere = |_: &First| Err(Box::new(Told::new("Python isn't here.")));
     assert!(line_up(game, Vec::new(), &missing, &nowhere).is_err());
 }
+
+/// Steam where there is no Flatpak: found all the same, and Flatpak goes in before it.
+#[test]
+fn what_comes_through_flatpak_has_flatpak_before_it() {
+    let platform = |flatpak: bool| {
+        let mut platform = crumpet_fetch::platform::Platform::preset("linux-x64-debian").unwrap();
+        platform.linux.as_mut().unwrap().flatpak = flatpak;
+        platform
+    };
+    let dirs = Dirs::for_current_user();
+    let first = First {
+        name: "Reel".into(),
+        any: vec![AppId::parse("flathub:org.reelstudio.Reel").unwrap()],
+        ..First::default()
+    };
+    for flatpak in [false, true] {
+        let platform = platform(flatpak);
+        let http = Arc::new(crumpet_fetch::demo::DemoHttp);
+        let catalog = Catalog::new(platform.clone(), http, Default::default());
+        let found = look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).unwrap();
+        assert_eq!(found.option.plan.action, Action::Flatpak);
+        let needs = first::missing(
+            &first.any[0],
+            &found.option,
+            &platform,
+            &dirs,
+            &[crumpet_fetch::model::SourceKind::Apt],
+            false,
+        );
+        let any = needs.map(|needs| needs.any.iter().map(AppId::to_string).collect::<Vec<_>>());
+        assert_eq!(any, (!flatpak).then(|| vec!["apt:flatpak".to_string()]));
+    }
+    let brings = |id: &str| needs::brings_a_source(&AppId::parse(id).unwrap());
+    assert_eq!((brings("apt:flatpak"), brings("apt:snapd")), (Some(Helper::Flatpak), Some(Helper::Snapd)));
+    assert_eq!((brings("apt:steam"), brings("github:flatpak/flatpak")), (None, None));
+}

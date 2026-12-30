@@ -1081,7 +1081,9 @@ pub fn in_steam(url: &str) -> Option<String> {
     (number(profile) && number(game)).then(|| format!("steam://openurl/{url}"))
 }
 
-/// Put a game's page in Steam ahead of "Install with Steam", for a game that costs
+const WEBSITE: &str = "https://store.steampowered.com/app/"; // (not shown)
+
+/// Put a game's page in Steam (on its website, where there is no Steam here) ahead of "Install with Steam", for a game that costs
 /// money and is not known to be the person's. Asked to install a game its account
 /// does not own, Steam only answers with an error; its page there is where the
 /// game is bought, and says "Play" or "Install" for one that is owned after all.
@@ -1092,8 +1094,9 @@ pub fn lead_with_its_page(details: &mut crate::model::AppDetails, owned: bool) {
     if app.id.source != SourceKind::Steam || owned || free || app.installed_version.is_some() {
         return;
     }
+    let is_page = |url: &str| url.starts_with("steam://store/") || url.starts_with(WEBSITE); // (not shown)
     let reorder = |release: &mut crate::model::ResolvedRelease| {
-        if let Some(at) = release.options.iter().position(|option| option.asset.url.starts_with("steam://store/")) {
+        if let Some(at) = release.options.iter().position(|option| is_page(&option.asset.url)) {
             let page = release.options.remove(at);
             release.options.insert(0, page);
         }
@@ -2846,15 +2849,18 @@ impl Source for Steam {
             adds_source: None,
             classic: false,
         };
-        // With Steam here, ask it to install; its store page is the second choice.
-        // Without it, the page on the web says how to get Steam.
-        let assets = if self.present() {
-            vec![
+        // Ask Steam to install it; its store page is the second choice. Without Steam here
+        // the page is the one on the web, which needs none, and what installs the game says
+        // that Steam goes in first (`needs`). [On an Ubuntu without Steam, the page on the
+        // web was all there was, before and after Steam was put in for it.]
+        let on_the_web = || link("Its page on Steam's website", format!("{WEBSITE}{id}"));
+        let assets = match self.present() {
+            _ if self.for_anybody() => vec![on_the_web()],
+            true => vec![
                 link("Install with Steam", format!("steam://install/{id}")),
                 link("Its page in Steam", format!("steam://store/{id}")),
-            ]
-        } else {
-            vec![link("Its page on Steam's website", format!("https://store.steampowered.com/app/{id}"))]
+            ],
+            false => vec![link("Install with Steam", format!("steam://install/{id}")), on_the_web()],
         };
         // Steam keeps games up to date itself and publishes no version here. The
         // day is the one the game came out, not the day it last changed.
@@ -2878,6 +2884,12 @@ pub fn steam_itself(platform: &Platform, sources: &[SourceKind]) -> Option<AppId
         Os::MacOs if has(SourceKind::Homebrew) => AppId::new(SourceKind::Homebrew, "steam"),
         Os::Linux if has(SourceKind::Flathub) => AppId::new(SourceKind::Flathub, "com.valvesoftware.Steam"),
         Os::Linux if has(SourceKind::Pacman) => AppId::new(SourceKind::Pacman, "steam"),
+        // Debian's own needs a second kind of processor switched on for the whole system
+        // (`dpkg --add-architecture i386`), and is refused without: Flathub's, with Flatpak
+        // before it. [Seen on Ubuntu 26.04.]
+        Os::Linux if has(SourceKind::Apt) && !platform.linux.as_ref().is_some_and(|l| l.flatpak || l.image) => {
+            AppId::new(SourceKind::Flathub, "com.valvesoftware.Steam")
+        }
         Os::Linux if has(SourceKind::Apt) => AppId::new(SourceKind::Apt, "steam-installer"),
         Os::Linux if has(SourceKind::Dnf) || has(SourceKind::Zypper) => {
             let suse = platform.linux.as_ref().is_some_and(|l| l.family == LinuxFamily::Suse);
@@ -4272,6 +4284,11 @@ mod tests {
         lead_with_its_page(&mut paid, false);
         assert_eq!(first(&paid), "See it in Steam");
         assert_eq!(paid.versions[0].options[1].plan.verb, "Install with Steam", "still there, second");
+        // Where there is no Steam, its page is the one on the web.
+        let mut web = game(Some("$14.99"));
+        web.release.as_mut().unwrap().options[1] = option(&format!("{WEBSITE}413150"));
+        lead_with_its_page(&mut web, false);
+        assert_eq!(first(&web), "Open its store page");
         // Owned, or free: installed straight away.
         let mut owned = game(Some("$14.99"));
         lead_with_its_page(&mut owned, true);
