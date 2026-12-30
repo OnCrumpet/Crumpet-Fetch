@@ -501,8 +501,7 @@ fn sent(take: &dyn Fn() -> Option<Sent>, going: &dyn Fn() -> bool, patience: Dur
 fn in_steams_app(with: &dyn Asks) -> Result<Option<SteamAccount>> {
     const LONGEST: Duration = Duration::from_secs(300);
     let http = with.http();
-    let mut session = steam_qr::start(http.as_ref(), with.app())
-        .map_err(|e| Error::Unsupported(format!("Could not start signing in to Steam: {e}")))?;
+    let mut session = steam_qr::start(http.as_ref(), with.app())?;
     let (mut shown, mut was_scanned, began) = (String::new(), false, Instant::now());
     loop {
         if !with.going() {
