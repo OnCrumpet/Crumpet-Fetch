@@ -2980,6 +2980,12 @@ mod tests {
                 assert_eq!(found, [vec!["aur:ember", "aur:ember-git"], vec!["aur:ember-bin"]], "{turn} {backwards}");
             }
         }
+        // So does the page of one of them, which asks for the others by name.
+        let with = |at: usize| -> Vec<String> {
+            let others = three.iter().filter(|one| one.id != three[at].id).cloned().collect();
+            packages_with(&three[at], others).iter().map(|one| one.id.to_string()).collect()
+        };
+        assert_eq!((with(0), with(2)), (vec!["aur:ember-git".to_string()], vec!["aur:ember".to_string()]));
         // Two names that differ by more than how they are packaged are two apps.
         assert!(!same_app(&aur("lumen", here, "Lights", "ada", 1), &aur("lumen-cli", here, "Lights", "ada", 1)));
     }
@@ -3010,6 +3016,15 @@ mod tests {
         let real = aur("skylark-ide", "https://skylark.example/", "A development platform", "a", 90);
         let look = aur("skylark-ide-bin", "https://official-skylark.example", "Skylark development IDE", "b", 90);
         assert_eq!(group_on(vec![real, look], false).len(), 2);
+        // A website and a project: a word in common is not enough where neither is named like
+        // the other, nor is the app's own name where they are.
+        let two = |code: &str, one: &str, other: &str| {
+            same_app(&aur("dims", "https://lumen.example", one, "a", 1), &aur("dims-bin", code, other, "b", 1))
+        };
+        let (pictures, desk) = ("A viewer for medical pictures", "Dims pictures on the desk");
+        assert!(!two("https://github.com/quill/brightness", pictures, desk));
+        assert!(two("https://github.com/quill/lumen", pictures, desk));
+        assert!(!two("https://github.com/quill/lumen", "Dims views scans", "Dims darkens your screen"));
     }
 
     #[test]
@@ -3090,6 +3105,20 @@ mod tests {
         closed.homepage = home.into();
         closed.warning = Some("No longer updated".into());
         assert_ne!(lead(vec![closed, stranger(), flagged.clone()]), "aur:lumen-bin");
+        // Nor in front of a Windows build or of one to unpack by hand, which any other would.
+        let newest = || aur("lumen-git", home, says, "ada", 900);
+        for (id, label) in [("winget:Lumen.Lumen", ""), ("recipe:lumen", crate::asset::Format::Archive.label())] {
+            let mut lesser = app(id, "Lumen");
+            lesser.homepage = home.into();
+            lesser.install_label = Some(label.into());
+            // (In the order a search has them: the newest code last.)
+            let first = |bin: AppSummary| group_on(vec![lesser.clone(), bin, newest()], false)[0].lead.id.to_string();
+            assert_eq!(first(stranger()), id);
+            assert_eq!(first(aur("lumen-bin", home, says, "bo", 600)), "aur:lumen-bin");
+        }
+        // Some votes are enough before the newest code alone, not before the release.
+        assert_eq!(lead(vec![flagged.clone(), aur("lumen-bin", home, says, "eve", 30)]), "aur:lumen");
+        assert_eq!(lead(vec![newest(), aur("lumen-bin", home, says, "eve", 30)]), "aur:lumen-bin");
         // One of the same packager's does, and one that about as many people use.
         assert_eq!(lead(vec![flagged.clone(), aur("lumen-bin", home, says, "ada", 3)]), "aur:lumen-bin");
         assert_eq!(lead(vec![flagged, aur("lumen-bin", home, says, "bo", 600)]), "aur:lumen-bin");
@@ -3145,12 +3174,10 @@ mod tests {
         assert!(!two("https://gitlab.gnome.org/ada/lumen", "https://gitlab.gnome.org/bo/lamp"));
         assert!(!two("https://sourceforge.net/projects/lumen", "https://sourceforge.net/projects/lamp"));
         // One listed as something else than the app of its name, and one that is not.
-        let (server, client) = (
-            aur("nextcloud", "https://nextcloud.com", "Files", "ada", 1),
-            aur("nextcloud-bin", "https://nextcloud.com", "Files", "ada", 1),
-        );
-        assert!(something_else(&app("pacman:nextcloud", "nextcloud")));
-        assert_eq!(same_app(&server, &client), something_else(&server) == something_else(&client));
+        let of = |name: &str| aur(name, "https://ditto.example", "Copies and pastes things", "ada", 1);
+        assert!(something_else(&of("ditto")) && !something_else(&of("ditto-bin")));
+        assert!(!same_app(&of("ditto"), &of("ditto-bin")) && !same_app(&of("ditto-bin"), &of("ditto")));
+        assert!(same_app(&of("ditto-bin"), &of("ditto-appimage")));
     }
 
     /// The page of a project that one of an app's packages names keeps that package, also

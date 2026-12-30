@@ -5,6 +5,7 @@
   somebody else's that few people voted for is listed, and never stands for the app.
 - `Source::packagings` gives an app's other packages at one source.
 - Installing another of an app's packages from the AUR puts it in the place of the one
-  that is installed, where nothing else needs that one and pacman was not told to hold it.
-  pacman refused before. `install::aur::carry_out` is told whether it is an update, which
-  never takes another's place.
+  that is installed, where nothing else needs that one, pacman was not told to hold it and
+  the computer does not start with it. pacman refused before. `install::aur::in_the_way`
+  says beforehand what would go, or that it is not known, and `install::aur::carry_out` is
+  given what the person was told: it takes nothing else away.

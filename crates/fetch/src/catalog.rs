@@ -919,7 +919,10 @@ impl Catalog {
         if let Some(packaged) = packaged {
             let source = self.sources.iter().find(|s| s.kind() == SourceKind::Aur && self.uses(s.as_ref()));
             let mut more = source.map(|source| source.packagings(&packaged.id.key)).unwrap_or_default();
-            more.retain(|other| !found.iter().any(|known| known.id == other.id) && !self.left_out(other));
+            more.retain(|other| !found.iter().any(|known| known.id == other.id));
+            let all = more.len();
+            more.retain(|other| !self.left_out(other));
+            some_hidden.fetch_or(more.len() < all, std::sync::atomic::Ordering::Relaxed);
             let mut more = crate::merge::packages_with(&packaged, more);
             // (On a project's page all of them, or where nothing says it is the app of them
             // all, those that name it: see `merge::that_name`.)
@@ -5682,6 +5685,21 @@ mod tests {
         catalog.parental.family_mode = false;
         let found = catalog.elsewhere(&from("github:quillworks/Aged", "Aged", code));
         assert!(found.iter().any(|app| app.id.to_string() == "flathub:org.x.Aged"));
+        // Nor one of the app's other packages in the AUR, which are asked for by themselves.
+        let package = |name: &str, restricted| AppSummary { restricted, ..from(&format!("aur:{name}"), name, code) };
+        let aur = Told::new(
+            SourceKind::Aur,
+            0,
+            vec![("other", package("aged-bin", true)), ("other", package("aged-git", false))],
+        );
+        let mut catalog = listed_by(&[aur]);
+        let found = |catalog: &Catalog| {
+            catalog.elsewhere(&package("aged", false)).iter().map(|app| app.id.to_string()).collect::<Vec<_>>()
+        };
+        catalog.parental.family_mode = true;
+        assert_eq!(found(&catalog), ["aur:aged-git"]);
+        catalog.parental.family_mode = false;
+        assert_eq!(found(&catalog).len(), 2);
     }
 
     /// A store the person added says what it likes of its apps: a page is not offered them
