@@ -147,7 +147,10 @@ fn around_install(lists: Option<&str>, flathub: bool) -> Option<String> {
         true => format!("\"$@\" || exit $?; flatpak remote-add --if-not-exists flathub {FLATHUB_REPO} || true"), // (not shown)
         false => "exec \"$@\"".to_string(),
     };
-    (lists.is_some() || flathub).then(|| format!("{}{after}", lists.unwrap_or_default()))
+    // (Whatever the person keeps to themselves by their own umask: what is made here is for
+    // everyone. Flatpak could not be read by the one who had it installed.)
+    (lists.is_some() || flathub).then(|| format!("umask 022; {}{after}", lists.unwrap_or_default()))
+    // (not shown)
 }
 
 /// Is this one of Arch's kernel packages (linux, linux-lts, linux-zen, CachyOS's)?
@@ -340,7 +343,7 @@ fn execute_step(
         let around = match kernel && command.starts_with("sudo ") {
             true => Some(WITH_GRUB_MENU.to_string()),
             false if real => {
-                let lists = crate::os::fresh_lists_first(&crate::os::RealHost, &rest, now);
+                let lists = crate::os::fresh_lists_first(host, &rest, now);
                 around_install(lists, asset.url == FLATHUB_REPO)
             }
             false => None,
