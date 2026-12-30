@@ -2134,13 +2134,13 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
 /// Installing one package with apt or apk goes by the lists on disk: with none (a fresh
 /// Ubuntu, Debian or postmarketOS) nothing is found, and with old ones the version they name
 /// may be gone from the server ("404 Not Found"). Where `command` is such an install and the
-/// lists are more than a day old, this is the shell text to run it by, which fetches them
-/// first: as root, with the same password. A list that cannot be fetched stops nothing, for
-/// the install says itself what it misses. (dnf and zypper look for newer lists themselves;
+/// lists are more than a day old, this is the shell text to run before it, which fetches them:
+/// as root, with the same password. A list that cannot be fetched stops nothing, for the
+/// install says itself what it misses. (dnf and zypper look for newer lists themselves;
 /// for Arch see [`lists_ahead`].)
 pub(crate) fn fresh_lists_first(host: &dyn Host, command: &[&str], now: u64) -> Option<&'static str> {
-    const APT: &str = "umask 022; apt-get -o DPkg::Lock::Timeout=120 update; exec \"$@\""; // (not shown)
-    const APK: &str = "umask 022; apk update && touch /var/cache/apk; exec \"$@\""; // (not shown)
+    const APT: &str = "umask 022; apt-get -o DPkg::Lock::Timeout=120 update; "; // (not shown)
+    const APK: &str = "umask 022; apk update && touch /var/cache/apk; "; // (not shown)
     let is_list: fn(&str) -> bool;
     let (folder, stamp, text) = match command {
         ["apt-get", "install", ..] => {
@@ -6737,7 +6737,7 @@ esac
         let mut host = FakeHost::default().file(lists, "");
         host.modified.insert(lists.to_string(), now - 60);
         let text = fresh_lists_first(&host, &install, now).expect("there are none, however new the folder");
-        assert!(text.contains(" update; ") && text.ends_with("exec \"$@\""), "{text}");
+        assert!(text.ends_with(" update; "), "{text}");
         let mut host = host.file(&format!("{lists}/archive.ubuntu.com_main_binary-amd64_Packages"), "Package: x");
         assert_eq!(fresh_lists_first(&host, &install, now), None, "fetched a minute ago");
         host.modified.insert(lists.to_string(), now - 90_000);

@@ -141,7 +141,7 @@ pub(super) fn carry_out_checked(
 /// `progress` it is still going as it prints. It is never stopped half way (a
 /// package manager stopped there can leave a system that does not start): it runs to
 /// its end, and how it ended is told. What it printed goes to the install's log.
-fn run_as_administrator(
+pub(super) fn run_as_administrator(
     host: &dyn Host,
     manager: &str,
     args: &[&str],
