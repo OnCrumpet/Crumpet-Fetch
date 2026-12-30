@@ -9,7 +9,7 @@
 //!
 //! [Read on 2026-12-29: 2,721 services.]
 
-use super::lists::List;
+use super::lists::{one_by_one, List};
 use super::{service, Credit, Matched, MIT};
 use crate::error::Result;
 use crate::http::Http;
@@ -52,13 +52,8 @@ struct Said {
 }
 
 fn read(text: &str) -> Option<Vec<Said>> {
-    // One at a time: an entry of a kind not known here does not lose the rest.
-    let all: Vec<serde_json::Value> = serde_json::from_str(text).ok()?;
-    let read: Vec<Said> = all
-        .into_iter()
-        .filter_map(|one| serde_json::from_value::<Said>(one).ok())
-        .filter(|one| !one.domains.is_empty())
-        .collect();
+    let mut read: Vec<Said> = one_by_one(serde_json::from_str(text).ok()?)?;
+    read.retain(|one| !one.domains.is_empty());
     (!read.is_empty()).then_some(read)
 }
 

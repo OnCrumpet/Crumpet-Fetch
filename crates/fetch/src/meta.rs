@@ -584,19 +584,26 @@ impl Record {
         self.failed.insert(section.key().to_string(), now);
     }
 
-    /// Take away what a section held of another file or version than `inputs` names. The
-    /// rest of what is kept says which version it is of, or is of none; these say "this
-    /// file", so an older one's are not shown while the new one is asked about.
-    fn only_of(&mut self, section: Section, inputs: Option<&str>) {
-        if self.asked_for.get(section.key()).map(String::as_str) != inputs {
-            clear(&mut self.meta, section);
-        }
+    /// Take away what a section held, and that it was ever asked: when there is something to
+    /// ask it by again, it is asked, and does not pass for having found nothing.
+    fn forget(&mut self, section: Section) {
+        clear(&mut self.meta, section);
+        self.checked.remove(section.key());
+        self.asked_for.remove(section.key());
     }
 
-    /// The same for what goes by the file on offer.
-    fn only_of_file(&mut self, known: &Known) {
-        for section in [Section::Rebuilt, Section::Trackers] {
-            self.only_of(section, file_inputs(section, known).as_deref());
+    /// Take away what was found of another file or version than the one on offer. The rest
+    /// of what is kept says which version it is of, or is of none; these say "this file" and
+    /// "this version", so an older one's are not shown while the new one is asked about.
+    fn only_of_offer(&mut self, known: &Known) {
+        for section in [Section::Rebuilt, Section::Trackers, Section::Attacked] {
+            let inputs = match section {
+                Section::Attacked => Some(attacked::inputs(known, self.meta.security.as_ref())),
+                _ => file_inputs(section, known),
+            };
+            if self.asked_for.get(section.key()) != inputs.as_ref() {
+                self.forget(section);
+            }
         }
     }
 }
@@ -637,7 +644,7 @@ pub fn kept(dir: &Path, known: &Known) -> Option<Meta> {
         recommended: own.recommended,
         ..{
             let mut record = Record::read(&file);
-            record.only_of_file(known);
+            record.only_of_offer(known);
             record.meta
         }
     })
@@ -649,7 +656,12 @@ fn own(dir: &Path, known: &Known) -> Meta {
     let mut looked = crate::looked::kept(dir, &known.app);
     // The trackers in the file that was fetched are not those in another on offer now.
     if let (Some(looked), Some(apk)) = (&mut looked, &known.apk) {
-        if looked.url != apk.url && Some(&looked.sha256) != apk.sha256.as_ref() {
+        let same = match &apk.sha256 {
+            Some(sha256) => looked.sha256.eq_ignore_ascii_case(sha256),
+            // (Some put a new file in the place of the last, at the same address.)
+            None => looked.url == apk.url && (looked.size == apk.size || looked.size == 0 || apk.size == 0),
+        };
+        if !same {
             looked.trackers = None;
         }
     }
@@ -682,7 +694,7 @@ fn gather_at(
     record.meta.seen = prices::seen(&ask.price_record, &known.app);
     let own = own(dir, known);
     (record.meta.looked, record.meta.recommended) = (own.looked, own.recommended);
-    record.only_of_file(known);
+    record.only_of_offer(known);
     let choice = chosen(&ask.choices, &known.app);
     let inputs = wikidata::inputs(known, &ask.language, choice.as_ref());
     if record.due(Section::Identity, &inputs, now) {
@@ -706,7 +718,7 @@ fn gather_at(
             let inputs = inputs_of(section, known, &ids, identity.as_ref(), ask, site.as_ref());
             let Some(inputs) = inputs else {
                 // Nothing to ask it with: whatever was there is not this app's.
-                clear(&mut shared.lock().unwrap_or_else(|e| e.into_inner()).meta, section);
+                shared.lock().unwrap_or_else(|e| e.into_inner()).forget(section);
                 continue;
             };
             if !shared.lock().unwrap_or_else(|e| e.into_inner()).due(section, &inputs, now) {
@@ -718,13 +730,10 @@ fn gather_at(
                 let mut record = shared.lock().unwrap_or_else(|e| e.into_inner());
                 match found {
                     Ok(found) => {
-                        let before = attacked::cves(record.meta.security.as_ref());
                         found.put(&mut record.meta);
-                        // (Which flaws attackers use was asked of the ones known before.)
-                        if section == Section::Security && attacked::cves(record.meta.security.as_ref()) != before {
-                            record.meta.attacked = None;
-                        }
                         record.done(section, &inputs, now);
+                        // (Which flaws attackers use was asked of the ones known before.)
+                        record.only_of_offer(known);
                     }
                     Err(_) => record.failed(section, now),
                 }
@@ -734,9 +743,8 @@ fn gather_at(
     });
     let mut record = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     // Last, because it goes by the vulnerabilities just found.
-    let cves = attacked::cves(record.meta.security.as_ref());
-    let inputs = format!("{}|{}|{}", known.name, known.developer, cves.join(","));
-    record.only_of(Section::Attacked, Some(&inputs));
+    let cves = attacked::cves(known, record.meta.security.as_ref());
+    let inputs = attacked::inputs(known, record.meta.security.as_ref());
     if record.due(Section::Attacked, &inputs, now) {
         match attacked::fetch(http, dir, now, known, &cves) {
             Ok(found) => {
@@ -847,7 +855,10 @@ fn file_inputs(section: Section, known: &Known) -> Option<String> {
     let apk = known.apk.as_ref()?;
     match section {
         Section::Rebuilt => apk.sha256.clone(),
-        Section::Trackers => Some(apk).filter(|apk| apk.size > 0).map(|apk| format!("{}|{}", apk.url, apk.size)),
+        Section::Trackers => Some(apk).filter(|apk| apk.size > 0).map(|apk| {
+            // (By its checksum too: some put a new file in the place of the last.)
+            format!("{}|{}|{}", apk.url, apk.size, apk.sha256.as_deref().unwrap_or_default())
+        }),
         _ => None,
     }
 }
@@ -966,7 +977,7 @@ fn fetch(
         }),
         Section::Trackers => Found::Trackers(match &known.apk {
             Some(apk) => {
-                let contents = crate::apk::contents_at(http, &apk.url, apk.size)?;
+                let contents = crate::apk::contents_at(http, &apk.url, apk.size, apk.sha256.as_deref())?;
                 contents.and_then(|contents| crate::trackers::in_parts(&contents))
             }
             None => None,

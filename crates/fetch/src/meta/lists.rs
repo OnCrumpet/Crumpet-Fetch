@@ -33,6 +33,20 @@ struct Kept<T> {
     held: Option<T>,
 }
 
+/// One entry of a list, where it can be read.
+pub(super) fn read_one<T: DeserializeOwned>(one: serde_json::Value) -> Option<T> {
+    serde_json::from_value(one).ok()
+}
+
+/// The entries of a list, each read by itself: one that is broken, or of a kind not known
+/// here, does not lose the rest. `None` where most of them are: the list has changed its
+/// shape, and the one kept before is better.
+pub(super) fn one_by_one<T: DeserializeOwned>(all: Vec<serde_json::Value>) -> Option<Vec<T>> {
+    let whole = all.len();
+    let read: Vec<T> = all.into_iter().filter_map(read_one).collect();
+    (read.len() * 2 >= whole).then_some(read)
+}
+
 impl List {
     pub(super) const fn new(name: &'static str, url: &'static str) -> List {
         List { name, url, turn: Mutex::new(()) }

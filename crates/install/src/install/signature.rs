@@ -19,16 +19,42 @@ use std::time::{Duration, Instant};
 const PATIENCE: Duration = Duration::from_secs(30);
 
 /// Is this a file Windows looks for a signature in?
-pub(super) fn can_be_signed(file: &Path) -> bool {
+fn can_be_signed(file: &Path) -> bool {
     let kind = file.extension().and_then(|kind| kind.to_str()).unwrap_or_default().to_ascii_lowercase();
     ["exe", "msi", "msix", "msixbundle", "appx", "appxbundle"].contains(&kind.as_str())
 }
 
-/// Who signed the file, or `None` where this is no Windows or it does not say.
+/// Is Windows here to be asked, and this a file to ask it about?
+fn asked_of(file: &Path) -> bool {
+    cfg!(windows) && can_be_signed(file)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What Windows says of every program, in a test: a real one that was changed cannot be
+    /// made everywhere the tests run.
+    pub(super) static SAID: std::cell::RefCell<Option<Signature>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Who signed the file, or `None` where this is no Windows or it does not say. Written into
+/// the journal.
 pub(super) fn of(file: &Path) -> Option<Signature> {
-    if !cfg!(windows) || !can_be_signed(file) {
+    #[cfg(test)]
+    if let Some(said) = SAID.with_borrow(Clone::clone).filter(|_| can_be_signed(file)) {
+        return Some(said);
+    }
+    if !asked_of(file) {
         return None;
     }
+    let signature = ask(file);
+    super::journal::note(match &signature {
+        Some(signature) => format!("Its signature: {signature:?}"), // (not shown)
+        None => "Windows did not say who signed it.".to_string(),   // (not shown)
+    });
+    signature
+}
+
+fn ask(file: &Path) -> Option<Signature> {
     // (The file's name arrives in the environment: spliced into the script, a name with a
     // quote in it would be run as code.)
     let script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; \
