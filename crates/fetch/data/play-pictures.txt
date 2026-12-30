@@ -1,8 +1,10 @@
-# Where the picture of a well-known app on Google Play comes from: its package, then the same software on Flathub or its
-# makers' own website. Google Play's own pages and pictures are not used: its terms do not allow it.
+# Where the picture of a well-known app on Google Play comes from: its package, then the same software on Flathub (for
+# Minecraft and Tor Browser, its launcher there, which has the same picture) or its makers' own website. Nothing here is
+# from Google Play's pages: its terms do not allow it.
 # Each picture was looked at on 2026-12-29, but for the sites that turned the lab away: accuweather.com, cash.app,
-# ccleaner.com, hbomax.com, linkedin.com, nordpass.com, nordvpn.com, revolut.com. An app whose site shows its maker's picture
-# and not its own (Google Chat, OneDrive, Candy Crush Saga) is left out, and keeps its initials.
+# ccleaner.com, hbomax.com, linkedin.com, nordpass.com, nordvpn.com, revolut.com. 29 more apps on this library's lists are
+# not here and keep their initials: their site shows its maker's picture and not theirs (Google Chat, OneDrive, Candy Crush
+# Saga), or none was found that could be used.
 ai.perplexity.app.android web:perplexity.ai
 app.organicmaps flathub:app.organicmaps.desktop
 au.com.shiftyjelly.pocketcasts web:pocketcasts.com
