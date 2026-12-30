@@ -198,5 +198,8 @@ pub enum Ready {
     NeedsPodman,
 }
 
-#[cfg(all(test, unix))]
+// (On Linux alone: the scripts tried here only ever run on the Linux computer the app is on,
+// with its tools: `cp --reflink`, `sync -f`. What a Mac does to set apps up on another
+// computer is `remote` and `truenas`, whose tests run on a Mac too.)
+#[cfg(all(test, target_os = "linux"))]
 mod tests;
