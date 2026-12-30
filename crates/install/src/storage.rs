@@ -74,7 +74,7 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
     let (mut models, mut models_at) = (0, None);
     for app in library.iter().filter(|app| app.store_managed) {
         let Some(path) = app.path.as_deref().map(Path::new) else { continue };
-        // (Android apps are in the folder of the Flatpak they run in, not here: what is
+        // (Android apps are in the folder of what they run in, not here: what is
         // here of one is a line that starts it.)
         if crate::teacake::is_launcher(path) {
             continue;

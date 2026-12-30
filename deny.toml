@@ -22,11 +22,6 @@ ignore = [
   # comes with the torrent library (librqbit-utp), whose only such buffer holds plain
   # bytes, which have nothing to drop. Remove this once librqbit moves to ringbuf 0.5.2.
   { id = "RUSTSEC-2026-0293", reason = "only a buffer of bytes is used, and bytes have no Drop to panic" },
-  # zbus: a message from another program on the same computer could cut this one off from
-  # D-Bus. Cargo.lock has 5.19.1, which has the mend; the advisory names only 6.9.0 as
-  # mended and so still counts it. Do not go below 5.19.1 while this stands, and remove
-  # it once the advisory names 5.19.1.
-  { id = "RUSTSEC-2026-0724", reason = "mended in the zbus 5.19.1 used here, which the advisory does not say yet" },
 ]
 
 [licenses]

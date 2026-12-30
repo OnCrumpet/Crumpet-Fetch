@@ -134,6 +134,11 @@ pub struct LinuxInfo {
     /// Android apps are to be offered here, set up through Teacake (see
     /// [`Platform::offer_android`]).
     pub android: bool,
+    /// Droidloom is here, a whole Android that Teacake can run apps in (see
+    /// `compat::in_droidloom`): only an administrator can set it up, so the person did.
+    pub droidloom: bool,
+    /// Teacake's own engine can keep Android apps apart here (see `teacake::keeps_apart`).
+    pub apart: bool,
     /// Flathub is set up in Flatpak but turned off (stock Fedora, until its
     /// third-party sources are on): its apps are shown with a way to turn it on.
     pub flathub_off: bool,
@@ -319,7 +324,7 @@ impl Platform {
                 formats.push("Snap");
             }
             if self.runs_android() {
-                formats.push("Android games");
+                formats.push("Android apps");
             }
             formats.push("portable archives");
             out.push(("Installable formats".to_string(), formats.join(", ")));
@@ -372,7 +377,14 @@ impl Platform {
     /// their engine needs, each app says so: that can be put right.)
     pub fn could_run_android(&self) -> bool {
         let to_be_had = crate::teacake::release(self.arch).is_some() || on_path("teacake");
-        self.could_run_android_with(crate::teacake::keeps_apart(), to_be_had)
+        self.could_run_android_with(self.keeps_android_apart(), to_be_had)
+    }
+
+    /// Are Android apps kept apart from the person's files here: by Teacake's own engine
+    /// or by Droidloom, an Android of its own? (Where only that can, an app that would go to
+    /// the other is not offered: see `compat::through_teacake`.)
+    fn keeps_android_apart(&self) -> bool {
+        self.linux.as_ref().is_some_and(|linux| linux.apart || linux.droidloom)
     }
 
     fn could_run_android_with(&self, keeps_apart: bool, to_be_had: bool) -> bool {
@@ -382,7 +394,7 @@ impl Platform {
     /// Why Android apps cannot be offered here, for the person who asked for them. `None`:
     /// they can. (Only the command tells it, in English.)
     pub fn why_no_android(&self) -> Option<&'static str> {
-        self.why_no_android_with(crate::teacake::keeps_apart(), self.could_run_android())
+        self.why_no_android_with(self.keeps_android_apart(), self.could_run_android())
     }
 
     fn why_no_android_with(&self, keeps_apart: bool, could: bool) -> Option<&'static str> {
@@ -449,6 +461,8 @@ impl Platform {
                 ubuntu_touch: false,
                 windows: false,
                 android: false,
+                droidloom: false,
+                apart: true,
                 flathub_off: false,
                 multilib_off: false,
             })
@@ -1008,6 +1022,9 @@ fn detect_linux() -> LinuxInfo {
         windows: false,
         // The same; see `Platform::offer_android`.
         android: false,
+        // (`adb` is what Teacake removes an app from it with.)
+        droidloom: on_path("droidloomctl") && on_path("adb"),
+        apart: crate::teacake::keeps_apart(),
         flathub_off: {
             let mut roots = vec![std::path::PathBuf::from("/var/lib/flatpak")];
             if let Some(home) = std::env::var_os("HOME") {
@@ -1102,6 +1119,13 @@ mod tests {
             assert!(why(false, false).contains(if can { "Landlock" } else { "64-bit Linux" }));
             assert!(why(true, false).contains(if can { "Teacake" } else { "64-bit Linux" }));
             assert!(!device.could_run_android_with(true, false), "Teacake is not to be had");
+            // Droidloom needs no Landlock.
+            for (droidloom, apart, kept) in [(false, false, false), (true, false, true), (false, true, true)] {
+                if let Some(linux) = device.linux.as_mut() {
+                    (linux.droidloom, linux.apart) = (droidloom, apart);
+                    assert_eq!(device.keeps_android_apart(), kept);
+                }
+            }
             device
         };
         for preset in ["linux-x64-arch", "linux-x64-alpine", "linux-arm64-debian"] {
