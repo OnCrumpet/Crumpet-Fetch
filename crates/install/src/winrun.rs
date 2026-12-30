@@ -805,9 +805,9 @@ pub fn write_recipe(folder: &Path, recipe: &crumpet_fetch::runrecipe::RunRecipe)
 /// The Proton a program is run on where the person chose one that is not the standard
 /// one: from the program's own choices, else the general ones.
 pub fn proton_for(folder: &Path) -> Option<&'static str> {
-    match proton_chosen(folder) {
+    match proton_used(folder).0 {
         Proton::Ge => Some("GE-Proton"),
-        Proton::Cachyos => folder.parent().and_then(crate::protons::in_use).map(|_| crate::protons::CACHYOS),
+        Proton::Cachyos => Some(crate::protons::CACHYOS),
         _ => None,
     }
 }
@@ -817,18 +817,29 @@ fn proton_chosen(folder: &Path) -> Proton {
     Choices::read(&app_choices(folder)).over(general).proton
 }
 
+/// The one it runs on, and where that is for one that `umu-run` does not fetch itself. Where
+/// such a one is not here, it is what was chosen in general, as in the program's launcher.
+fn proton_used(folder: &Path) -> (Proton, Option<PathBuf>) {
+    match (proton_chosen(folder), folder.parent()) {
+        (Proton::Cachyos, Some(root)) => match crate::protons::in_use(root) {
+            Some(here) => (Proton::Cachyos, Some(here)),
+            None => match Choices::read(&root.join(".settings")).proton {
+                Proton::Cachyos => (Proton::Unset, None),
+                general => (general, None),
+            },
+        },
+        (chosen, _) => (chosen, None),
+    }
+}
+
 /// Give a run the Proton the person chose for the program in `folder`, over whatever its
 /// run recipe says, as its launcher does: the standard one is having said none.
 fn on_the_chosen_proton(command: &mut std::process::Command, folder: &Path) {
-    match proton_chosen(folder) {
-        Proton::Unset => {}
-        Proton::Standard => drop(command.env_remove("PROTONPATH")),
-        Proton::Ge => drop(command.env("PROTONPATH", "GE-Proton")),
-        Proton::Cachyos => {
-            if let Some(here) = folder.parent().and_then(crate::protons::in_use) {
-                command.env("PROTONPATH", here);
-            }
-        }
+    match proton_used(folder) {
+        (Proton::Standard, _) => drop(command.env_remove("PROTONPATH")),
+        (Proton::Ge, _) => drop(command.env("PROTONPATH", "GE-Proton")),
+        (Proton::Cachyos, Some(here)) => drop(command.env("PROTONPATH", here)),
+        (Proton::Unset | Proton::Cachyos, _) => {}
     }
 }
 
