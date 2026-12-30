@@ -294,3 +294,29 @@ fn one_app_at_several_stores_is_listed_once_with_the_others_beside_it() {
         assert!(apps.iter().all(|listed| !others.contains(&listed["id"])), "{found}");
     }
 }
+
+/// What is switched off in a Crumpet app while the assistant is there is left out from the next
+/// question on, and back again when it is switched on: ProtonDB, the list of anti-cheats and
+/// Crumpet's own tests. (A source: see the command's own tests.)
+#[test]
+fn the_places_asked_about_an_app_go_by_the_switches_at_each_question() {
+    let folder = std::env::temp_dir().join(format!("crumpet-mcp-switches-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+    (catalog.anticheat, catalog.own_tests) = (true, true);
+    let lookup = Lookup::new(catalog, folder.join("demo-library.json"));
+    let goes_by = |not_asked: Value| {
+        std::fs::write(folder.join("demo-switches.json"), json!({ "not_asked": not_asked }).to_string()).unwrap();
+        lookup.answer("browse_apps", json!({})).unwrap();
+        let catalog = lookup.catalog();
+        // (Asked of the catalog itself: the one made-up game with reports is for adults.)
+        let game = catalog.details(&AppId::parse("steam:4100020").unwrap()).unwrap();
+        (format!("{game:?}").contains("ProtonDB"), catalog.anticheat, catalog.own_tests)
+    };
+    assert_eq!(goes_by(json!([])), (true, true, true));
+    assert_eq!(goes_by(json!(["protondb"])), (false, true, true));
+    assert_eq!(goes_by(json!(["anticheat"])), (true, false, true));
+    assert_eq!(goes_by(json!(["tests"])), (true, true, false));
+    assert_eq!(goes_by(json!([])), (true, true, true));
+    let _ = std::fs::remove_dir_all(&folder);
+}

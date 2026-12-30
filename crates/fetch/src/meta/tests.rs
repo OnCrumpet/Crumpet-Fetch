@@ -624,6 +624,40 @@ fn what_repology_could_have_told_is_looked_for_once_it_is_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An app that only its package leads to is known again as soon as Repology is back, with all
+/// that hangs on it. One that has an id of its own is not asked about anew for the switch.
+#[test]
+fn an_app_known_by_its_package_is_whole_again_once_repology_is_back() {
+    let dir = temp("repology-on-off-on");
+    let mut pages = vec![
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/hades"),
+        ("haswbstatement%3AP6931%3Dhades", fixture!("wikidata_search_hades.json")),
+    ];
+    pages.extend(HADES_PAGES);
+    pages.push(("wikidata.org", r#"{"search":[],"query":{"search":[]}}"#));
+    let packages = vec![("arch".to_string(), "hades".to_string())];
+    let known = Known { app: "aur:hades".into(), name: "Hades".into(), packages, ..Known::default() };
+    let on = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let off = Ask { leave_out: vec![Section::Newest], ..on.clone() };
+    let now = 1_800_000_000;
+    let gather = |known: &Known, ask: &Ask, at: u64| {
+        let web = Web::with(&pages);
+        let meta = gather_at(&web, &dir, known, ask, now + at, &|_| {});
+        (meta, web.asked("wikidata.org"))
+    };
+    let (first, _) = gather(&known, &on, 0);
+    assert!(first.identity.is_some() && first.about.is_some());
+    let (without, _) = gather(&known, &off, 60);
+    assert!(without.identity.is_none() && without.about.is_none());
+    assert_eq!(gather(&known, &off, 120).1, 0, "not again and again");
+    let (back, _) = gather(&known, &on, 180);
+    assert_eq!((back.identity, back.about), (first.identity, first.about));
+
+    assert!(gather(&hades(), &on, 0).1 > 0);
+    assert_eq!((gather(&hades(), &off, 60).1, gather(&hades(), &on, 120).1), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With no id of its own an app is looked up by its package, through Repology: not where
 /// that is left out.
 #[test]
