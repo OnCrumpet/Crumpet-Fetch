@@ -94,6 +94,10 @@ pub struct Catalog {
     /// Sources the person switched off in Settings: not searched, not on the home page.
     /// An app from one can still be opened by its link.
     pub disabled: Vec<SourceKind>,
+    /// Sources that are here for add-ons alone (see [`Catalog::community_add_ons`]): not
+    /// searched and with no rows, though they are not switched off. For a client that is
+    /// about something else than what they have; none unless it says so.
+    pub only_add_ons: Vec<SourceKind>,
     /// Recommend the apps nearly everyone expects (`essentials`): rows on the home
     /// page and extra weight in a search. On unless the person switched it off.
     pub essentials: bool,
@@ -432,6 +436,7 @@ impl Catalog {
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            only_add_ons: Vec::new(),
             anticheat: true,
             no_protondb: Default::default(),
             prefer: Default::default(),
@@ -506,6 +511,7 @@ impl Catalog {
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            only_add_ons: Vec::new(),
             anticheat: true,
             no_protondb: Default::default(),
             prefer: Default::default(),
@@ -783,6 +789,7 @@ impl Catalog {
         source.available_on(&self.platform)
             && !source.kind().lists_nothing()
             && !self.disabled.contains(&source.kind())
+            && !self.only_add_ons.contains(&source.kind())
             && !self.nobody_rates(source.kind())
     }
 
@@ -2485,7 +2492,8 @@ impl Catalog {
         const MOST: usize = 48;
         let having = self.sources.iter().filter(|source| {
             matches!(source.kind(), SourceKind::AddOns | SourceKind::Extensions)
-                && self.uses(source.as_ref())
+                && source.available_on(&self.platform)
+                && !self.disabled.contains(&source.kind())
                 && !source.made_at(game).is_some_and(|at| self.disabled.contains(&at))
         });
         let mut all = crate::addons::Community { apps: Vec::new(), whole: true, more: false };
@@ -2588,6 +2596,12 @@ impl Catalog {
     /// or there is no version for this system.
     pub fn needs(&self, id: &AppId) -> Option<crate::needs::Needs> {
         self.to_read(id.source).ok()?.needs(&id.key, self.platform.os)
+    }
+
+    /// What the app's store ticks off on its page besides what the summary says (see
+    /// [`crate::marks`]), for a page that is not made of [`Catalog::details`].
+    pub fn marks(&self, id: &AppId) -> Vec<crate::marks::Mark> {
+        self.to_read(id.source).map(|s| s.marks(&id.key)).unwrap_or_default()
     }
 
     /// Videos the source publishes for the app (Steam's trailers).

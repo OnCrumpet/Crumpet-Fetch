@@ -341,3 +341,34 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
         assert_eq!(verdict(&of("256 mb video memory", asked), &four, Part::Processor), Some(enough), "{asked}");
     }
 }
+
+#[test]
+fn an_answer_is_said_part_by_part_in_the_persons_words() {
+    let line = |part, asked: &str, here: &str, verdict| Line {
+        part,
+        asked: asked.into(),
+        here: here.into(),
+        verdict,
+        matters: true,
+    };
+    let least = vec![
+        line(Part::Memory, "8 GB", "4 GB", Verdict::NotEnough),
+        line(Part::Space, "20 GB", "90 GB", Verdict::Enough),
+        line(Part::Processor, "Core i5", "", Verdict::CannotTell),
+        line(Part::Graphics, "", "Radeon", Verdict::CannotTell),
+    ];
+    let most = vec![line(Part::Memory, "16 GB", "32 GB", Verdict::Enough)];
+    let weak =
+        Answer { overall: Overall::TooWeak(vec![Part::Memory]), minimum: least.clone(), recommended: most.clone() };
+    let tr = |text: &str| text.replace("asks for", "wants").replace("Memory", "RAM");
+    let said = weak.said(&tr);
+    assert_eq!((said.verdict, said.note.as_str()), (Verdict::NotEnough, "RAM"));
+    assert_eq!(
+        said.lines[..2],
+        ["RAM: wants 8 GB. Here: 4 GB, not enough", "Free disk space: wants 20 GB. Here: 90 GB, enough"]
+    );
+    assert_eq!(said.lines[2], "Processor: wants Core i5", "what is not known of this computer is not said");
+    assert_eq!(said.lines.len(), 4, "and nothing of what the page leaves out");
+    let well = Answer { overall: Overall::RunsWell, minimum: least, recommended: most }.said(&tr);
+    assert_eq!((well.verdict, well.lines[0].as_str()), (Verdict::Enough, "RAM: wants 16 GB. Here: 32 GB, enough"));
+}

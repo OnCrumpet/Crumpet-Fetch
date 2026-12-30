@@ -19,6 +19,8 @@ pub enum By {
     /// The system's package manager (see [`install::removal`]). `from_file` is that a
     /// package file became it.
     Package { id: AppId, from_file: bool },
+    /// It is among the files of the game or app it is for ([`crate::community`]).
+    AddOn(AppId),
     /// Its files are in the store's own folder, and go.
     Files,
 }
@@ -38,6 +40,7 @@ pub fn by_whom(id: &str, entry: Option<&InstalledApp>) -> Option<By> {
         SourceKind::FlatpakStore => {
             return app.key.split_once('/').map(|(store, key)| flatpak(key, Some(store), false))
         }
+        _ if crate::community::is_one(&app) => return Some(By::AddOn(app)),
         _ => {}
     }
     let entry = entry?;
@@ -109,6 +112,21 @@ pub fn flatpak(
     let unused = ["uninstall", "--unused", "--noninteractive", "--assumeyes"].map(String::from);
     let _ = install::launch_with(&dirs.flatpak, &unused);
     Ok(Gone::Uninstalled)
+}
+
+/// The same for an add-on: out of its game or app, with what only came along for it. What is
+/// to be said of it, where something of it stays. In the library until it is gone.
+pub fn add_on(
+    id: &AppId,
+    dirs: &Dirs,
+    platform: &crumpet_fetch::platform::Platform,
+    save: crate::carry::Save,
+) -> Result<Option<String>> {
+    let kept = crate::community::remove(dirs, platform, id, &mut || true)?;
+    save(&mut |library| {
+        library.remove(&id.to_string());
+    })?;
+    Ok(kept)
 }
 
 /// The same for what is in the store's own folder. Out of the library first, so that what

@@ -30,3 +30,5 @@
   case.
 - `addons::Place` has new kinds: a program that matches on it has more cases. In
   `Package::needs`, no version means that any will do.
+- `Catalog::only_add_ons` keeps a source for add-ons alone: neither searched nor in a row, for
+  an app that is about something else. `addons::Community::note` is what to say below a list.

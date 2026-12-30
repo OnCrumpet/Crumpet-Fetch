@@ -161,6 +161,56 @@ impl Overall {
     }
 }
 
+/// An [`Answer`] in words, for a game's page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    /// "Strong enough to run it well".
+    pub title: String,
+    /// Why, in a few words. Empty where the title says it all.
+    pub note: String,
+    /// Whether that speaks for the game or against it. What cannot be told does neither.
+    pub verdict: Verdict,
+    /// Every part compared, a line each, and what the answer goes by.
+    pub lines: Vec<String>,
+}
+
+impl Answer {
+    /// It in the person's language, into which `tr` puts a text.
+    pub fn said(&self, tr: &dyn Fn(&str) -> String) -> Said {
+        let parts = |parts: &[Part]| parts.iter().map(|part| tr(part.label())).collect::<Vec<_>>().join(", ");
+        let (verdict, note) = match &self.overall {
+            Overall::RunsWell => (Verdict::Enough, tr("Meets what its makers recommend")),
+            Overall::ShouldRun => (Verdict::Enough, tr("Meets the least its makers ask for")),
+            Overall::TooWeak(weak) => (Verdict::NotEnough, parts(weak)),
+            Overall::NoRoom => (Verdict::NotEnough, tr("Make room first")),
+            Overall::CannotTell(unknown) => (Verdict::CannotTell, parts(unknown)),
+        };
+        // Compared with what is recommended where there is that much to say, else with the
+        // least it asks for: one list, not two of nearly the same.
+        let compared = match self.overall {
+            Overall::RunsWell | Overall::ShouldRun if !self.recommended.is_empty() => &self.recommended,
+            _ => &self.minimum,
+        };
+        // (What its page leaves out is nothing to compare: the title names it.)
+        let mut lines: Vec<String> = compared
+            .iter()
+            .filter(|line| !line.asked.is_empty())
+            .map(|line| {
+                let said = match (line.here.is_empty(), line.verdict) {
+                    (true, _) => tr("{}: asks for {}"),
+                    (false, Verdict::Enough) => tr("{}: asks for {}. Here: {}, enough"),
+                    (false, Verdict::NotEnough) => tr("{}: asks for {}. Here: {}, not enough"),
+                    (false, Verdict::CannotTell) => tr("{}: asks for {}. Here: {}"),
+                };
+                let words = [tr(line.part.label()), line.asked.clone(), tr(&line.here)];
+                words.iter().fold(said, |said, word| said.replacen("{}", word, 1))
+            })
+            .collect();
+        lines.push(tr("By what its page at Steam asks for. How fast it runs also depends on its settings."));
+        Said { title: tr(self.overall.label()), note, verdict, lines }
+    }
+}
+
 /// How a game's needs and a computer compare.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {

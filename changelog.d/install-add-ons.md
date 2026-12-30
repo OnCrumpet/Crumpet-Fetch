@@ -28,3 +28,6 @@
   out, with what only came along for it, and says what stays on the device. Where a
   game is not found, `told::Action::FindGame` asks for its folder, and
   `addons::remember_folder` keeps the answer.
+- `community::instead` puts one in as part of `carry::carry_out`, from a client's
+  `Carrier::instead`, and `take_away::add_on` takes one out and out of the library.
+  `take_away::By::AddOn` is new: a program that matches on it has one more case.
