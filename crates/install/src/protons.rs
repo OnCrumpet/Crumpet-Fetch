@@ -371,12 +371,12 @@ mod tests {
         let both = ["cachyos", "proton-cachyos-11.0-1-slr-x86_64", "proton-cachyos-11.0-2-slr-x86_64"];
         assert_eq!(kept(), both, "a program may still run on the one before");
         // Not while a program runs on it, nor while it is chosen.
-        // Under its own name: on a newer Ubuntu all such programs are one file, which goes by
-        // the name it was started under, and a copy of another name ends at once.
-        let program = folder.join("files/bin/sleep");
-        std::fs::copy("/bin/sleep", &program).unwrap();
-        let mut game = std::process::Command::new(&program).arg("60").spawn().unwrap();
-        remove(&dirs, true);
+        let program = folder.join("files/bin/game");
+        // (The shell, waiting for a line: a copied `sleep` ends at once where it goes by its name.)
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let waits = std::process::Stdio::piped();
+        let mut game = std::process::Command::new(&program).args(["-c", "read _"]).stdin(waits).spawn().unwrap();
+        remove(&dirs);
         assert!(here(&dirs).is_some(), "a game still runs on it");
         game.kill().unwrap();
         game.wait().unwrap();
