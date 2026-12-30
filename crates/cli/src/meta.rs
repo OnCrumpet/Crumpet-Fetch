@@ -194,6 +194,17 @@ fn print(known: &Known, found: &Meta) {
         }
         println!("  from {}", credit(&prices.credit));
     }
+    if let Some(funding) = &found.funding {
+        println!("\nTakes donations:");
+        for way in &funding.ways {
+            println!("  {:<20} {}", way.place, way.link);
+        }
+        println!("  from {}", funding.credit.link);
+    }
+    if let Some(views) = &found.views {
+        println!("\nWikipedia: opened {} times in {} ({})", views.views, views.month, views.language);
+        println!("  from {}", credit(&views.credit));
+    }
     if let Some(seen) = &found.seen {
         println!("\nLowest seen: {} on {}", seen.lowest, seen.lowest_on);
     }

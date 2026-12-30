@@ -871,6 +871,32 @@ fn windows_build_here() -> Option<u32> {
     windows_build(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Is this a Windows computer with an Arm processor? A program made for other processors
+/// is told that it runs on one of those (see `detect_arch`), but what Windows itself was
+/// installed for stands in the registry, the same to every program. Asked once.
+/// <https://learn.microsoft.com/en-us/windows/win32/winprog64/wow64-implementation-details>
+/// [Not run on Windows on Arm.]
+pub fn windows_on_arm(platform: &Platform) -> bool {
+    static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if platform.os != Os::Windows {
+        return false;
+    }
+    platform.arch == Arch::Aarch64
+        || cfg!(windows)
+            && *SAID.get_or_init(|| {
+                let key = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; // (not shown)
+                let mut ask = std::process::Command::new("reg");
+                let out = no_window(ask.args(["query", key, "/v", "PROCESSOR_ARCHITECTURE"])).output(); // (not shown)
+                out.is_ok_and(|out| registry_says_arm(&String::from_utf8_lossy(&out.stdout)))
+            })
+}
+
+/// `    PROCESSOR_ARCHITECTURE    REG_SZ    ARM64`
+fn registry_says_arm(text: &str) -> bool {
+    text.lines().filter(|line| line.contains("REG_SZ")).any(|line| line.trim_end().ends_with("ARM64"))
+    // (not shown)
+}
+
 /// "Microsoft Windows [Version 10.0.22631.4460]" -> 22631.
 pub fn windows_build(text: &str) -> Option<u32> {
     let version = text.split("Version ").nth(1)?.trim_end().trim_end_matches(']');
@@ -1060,6 +1086,17 @@ mod android {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_computer_with_an_arm_processor_is_known_by_what_its_registry_says() {
+        let said = |value: &str| {
+            format!("\r\nHKEY_LOCAL_MACHINE\\SYSTEM\r\n    PROCESSOR_ARCHITECTURE    REG_SZ    {value}\r\n\r\n")
+        };
+        assert!(registry_says_arm(&said("ARM64")));
+        assert!(!registry_says_arm(&said("AMD64")) && !registry_says_arm(""));
+        assert!(windows_on_arm(&Platform::preset("windows-arm64").unwrap()));
+        assert!(!windows_on_arm(&Platform::preset("linux-arm64-debian").unwrap()));
+    }
+
     #[test]
     fn a_linux_phone_is_told_by_its_desktop_or_its_chassis() {
         let with = |pairs: &'static [(&'static str, &'static str)]| {

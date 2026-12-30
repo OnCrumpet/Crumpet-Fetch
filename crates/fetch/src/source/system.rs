@@ -21,6 +21,7 @@
 //! Installing is left to the package manager: the store shows the command.
 
 use super::{OnDevice, Source};
+use crate::appstream::component::Component;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::model::{date_from_unix, valid_key, AppId, AppSummary, Asset, Release, SourceKind};
@@ -1367,6 +1368,17 @@ fn settings_in(place: &Path, deep: usize, said: &mut sha2::Sha256) {
     }
 }
 
+/// Is a package's version (`1:3.0.4-6+deb13u1`) the one its makers call this (`3.0.4`)?
+fn same_version(package: &str, made: &str) -> bool {
+    let package = package.split_once(':').map_or(package, |(_, rest)| rest);
+    let package = package.rsplit_once('-').map_or(package, |(version, _)| version);
+    let made = made.trim().trim_start_matches('v');
+    let rest = package.strip_prefix(made).filter(|_| !made.is_empty());
+    // (`3.0.4+dfsg` and `3.0.4~rc1`: the first is that version with something left out
+    // of it, the second came before it.)
+    rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('+'))
+}
+
 pub struct SystemRepos {
     backend: Backend,
     platform: Platform,
@@ -1376,6 +1388,10 @@ pub struct SystemRepos {
     /// what kind of app each package is, with no network request.
     appstream: Vec<std::path::PathBuf>,
     kinds: std::sync::OnceLock<crate::appstream::Components>,
+    /// The language the person reads, and the last app whose page asked for all that is
+    /// on this device about it, in that language: a page asks for several things in turn.
+    language: Arc<std::sync::RwLock<String>>,
+    whole: Mutex<Option<Whole>>,
     /// Where installed apps keep their own AppStream files, as the package manager names
     /// the folder and where it is here (`usr/share/metainfo`); and, once read, what each
     /// installed package's file declares about the devices its app is for.
@@ -1391,6 +1407,10 @@ pub struct SystemRepos {
     /// dnf's settings (see `DNF_SETTINGS`), a test's elsewhere.
     settings: Vec<PathBuf>,
 }
+
+/// All that is on this device about one app: the package, the language it was read in,
+/// and what was found.
+type Whole = (String, String, Option<Arc<Component>>);
 
 /// What an installed package's own files say about the devices its app is for.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1410,6 +1430,8 @@ impl SystemRepos {
             cache: Mutex::new(None),
             appstream: crate::appstream::system_dirs(),
             kinds: std::sync::OnceLock::new(),
+            language: Default::default(),
+            whole: Mutex::new(None),
             metainfo: ["usr/share/metainfo", "usr/share/appdata"]
                 .into_iter()
                 .map(|folder| (folder.to_string(), PathBuf::from("/").join(folder)))
@@ -1508,6 +1530,40 @@ impl SystemRepos {
             }
         }
         parse_dnf_kept(&text)
+    }
+
+    /// The person's language, as the catalog of sources knows it.
+    pub fn speaking(mut self, language: Arc<std::sync::RwLock<String>>) -> SystemRepos {
+        self.language = language;
+        self
+    }
+
+    /// All that is on this device about the app a package installs: the distribution's
+    /// catalog, else the installed copy's own file (Alpine and Fedora have no catalog
+    /// until a software centre fetches one). Nothing is asked of anybody.
+    fn whole(&self, package: &str) -> Option<Arc<Component>> {
+        let language = self.language.read().map(|language| language.clone()).unwrap_or_default();
+        let mut kept = self.whole.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, spoken, found)) = kept.as_ref() {
+            if of == package && *spoken == language {
+                return found.clone();
+            }
+        }
+        let own = || {
+            // (rpm is asked whose each file is, which takes a moment: only for what is
+            // installed.)
+            self.installed().get(package)?;
+            self.metainfo.iter().filter(|(_, dir)| dir.is_dir()).find_map(|(folder, dir)| {
+                let files = self.backend.owners(folder, ".xml", dir).into_iter();
+                files.filter(|(_, owner)| owner == package).find_map(|(file, _)| {
+                    let text = std::fs::read_to_string(dir.join(file)).ok()?;
+                    crate::appstream::entry_of_metainfo(&text, &language)
+                })
+            })
+        };
+        let found = crate::appstream::entry_of_package(&self.appstream, package, &language).or_else(own).map(Arc::new);
+        *kept = Some((package.to_string(), language, found.clone()));
+        found
     }
 
     /// Read the AppStream catalog from these folders instead (a test's).
@@ -1666,6 +1722,9 @@ impl SystemRepos {
         };
         app.controls = installed.own.unwrap_or_else(|| self.kinds().controls_of_package(&package.name));
         app.controls.join(installed.menu);
+        // The age is its makers' own word, for Family mode.
+        app.min_age = self.kinds().facts_of_package(&package.name).min_age;
+        app.adult = app.min_age.is_some_and(|age| age >= 18);
         app
     }
 }
@@ -1828,7 +1887,20 @@ impl Source for SystemRepos {
         if !valid_key(self.backend.kind(), key) {
             return Err(Error::NotFound(format!("“{key}” is not a package name.")));
         }
-        Ok(self.summary_of(&self.find(key)?))
+        let mut app = self.summary_of(&self.find(key)?);
+        // (Not in lists: there, makers and addresses are what says that two are one app.)
+        let facts = self.kinds().facts_of_package(key);
+        (app.author, app.links) = (facts.developer, facts.links);
+        Ok(app)
+    }
+
+    fn about(&self, key: &str) -> Result<Option<String>> {
+        let about = self.whole(key).map(|app| app.description.clone());
+        Ok(about.filter(|text| !text.is_empty()))
+    }
+
+    fn pictures(&self, key: &str) -> Vec<String> {
+        self.whole(key).map(|app| app.screenshots.clone()).unwrap_or_default()
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
@@ -1840,7 +1912,13 @@ impl Source for SystemRepos {
             SourceKind::Apk => "apk",
             _ => "apt",
         };
-        let mut notes = format!(
+        // What its makers wrote of this version, where the catalog knows it already.
+        let own = self.whole(key).and_then(|app| {
+            let version = app.versions.iter().find(|one| same_version(&package.version, &one.version))?;
+            Some(version.notes.clone()).filter(|notes| !notes.is_empty())
+        });
+        let mut notes = own.map(|notes| notes + "\n\n").unwrap_or_default();
+        notes += &format!(
             "From the “{}” repository configured on this system. Installed and updated by {manager}.",
             package.repo
         );
@@ -2383,6 +2461,60 @@ mod tests {
         let found = dnf_available(&dnf, &Platform::preset("linux-x64-fedora").unwrap());
         assert_eq!(found.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["vlc"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_apps_page_is_filled_from_what_the_system_keeps_on_disk() {
+        let catalog = r#"<components version="1.0" origin="archlinux-extra" media_baseurl="https://media.example/a">
+  <component type="desktop-application"><id>org.example.Kettle</id><pkgname>kettle</pkgname><name>Kettle</name>
+    <description><p>Boils water.</p></description><description xml:lang="de"><p>Kocht Wasser.</p></description>
+    <developer id="t"><name>The Tea People</name></developer>
+    <url type="donation">https://tea.example/give</url><url type="vcs-browser">https://github.com/tea/kettle</url>
+    <screenshots><screenshot><image type="source">shots/one.png</image></screenshot></screenshots>
+    <releases><release version="2.0" timestamp="1748736000"><description><p>Hotter.</p></description></release></releases>
+    <content_rating type="oars-1.1"><content_attribute id="violence-bloodshed">intense</content_attribute></content_rating>
+  </component></components>"#;
+        let db = tarball(&[
+            ("kettle", "1:2.0-3", "Boils", "x86_64"),
+            ("cup", "1.0-1", "Holds", "x86_64"),
+            ("spoon", "1.0-1", "Stirs", "x86_64"),
+        ]);
+        let language = Arc::new(std::sync::RwLock::new("en".to_string()));
+        let here = dir("on-disk-catalog");
+        std::fs::create_dir_all(here.join("xml")).unwrap();
+        std::fs::write(here.join("xml/extra.xml"), catalog).unwrap();
+        let repos = arch_system("on-disk", "[extra]\n", &[("extra", gz(&db))])
+            .with_appstream(vec![here.join("xml")])
+            .speaking(language.clone());
+        assert_eq!(repos.about("kettle").unwrap().as_deref(), Some("Boils water."));
+        assert_eq!(repos.pictures("kettle"), ["https://media.example/a/shots/one.png"]);
+        let page = repos.summary("kettle").unwrap();
+        assert_eq!((page.author.as_str(), page.min_age, page.adult), ("The Tea People", Some(18), true));
+        assert!(page.links.contains(&("donate", "https://tea.example/give".to_string())));
+        let notes = &repos.releases("kettle").unwrap()[0].notes;
+        assert!(notes.starts_with("Hotter.\n\nFrom the “extra” repository"), "{notes}");
+        // Its age in lists too, for Family mode; its makers and addresses not, by which
+        // two entries are taken for one app.
+        let hit = repos.search("kettle", 5).unwrap().remove(0);
+        assert_eq!((hit.min_age, hit.adult, hit.author.as_str(), hit.links.len()), (Some(18), true, "", 0));
+        // In the language that is chosen now, not the one that was.
+        *language.write().unwrap() = "de".to_string();
+        assert_eq!(repos.about("kettle").unwrap().as_deref(), Some("Kocht Wasser."));
+        // What the catalog does not have is not made up.
+        assert_eq!(repos.about("cup").unwrap(), None);
+        assert!(repos.pictures("cup").is_empty());
+        assert!(repos.releases("cup").unwrap()[0].notes.starts_with("From the"));
+        let _ = std::fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn a_packages_version_is_told_from_its_makers() {
+        for (package, made) in [("1:3.0.4-6+deb13u1", "3.0.4"), ("2.0-3", "v2.0"), ("3.0.4+dfsg-1", "3.0.4")] {
+            assert!(same_version(package, made), "{package} {made}");
+        }
+        for (package, made) in [("3.0.41-1", "3.0.4"), ("3.0.4~rc1-1", "3.0.4"), ("3.0-1", "3.0.1"), ("1-1", "")] {
+            assert!(!same_version(package, made), "{package} {made}");
+        }
     }
 
     #[test]

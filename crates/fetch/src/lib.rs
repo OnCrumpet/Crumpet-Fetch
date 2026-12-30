@@ -29,6 +29,7 @@ pub mod achievements;
 pub mod advice;
 pub mod agreements;
 pub mod alike;
+pub mod alternatives;
 pub mod anticheat;
 pub mod apk;
 pub mod appstream;
@@ -111,6 +112,7 @@ pub mod torrent_match;
 pub mod torrent_search;
 pub mod turn;
 pub mod version;
+pub mod windows_arm;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

@@ -87,6 +87,46 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 
+- **Apps that can stand in for a well-known one** (`alternatives.json`): from
+  [switching.software](https://switching.software), by its contributors, under Creative
+  Commons Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), and
+  from [Awesome Privacy](https://github.com/Lissy93/awesome-privacy), by Alicia Sykes and
+  its contributors, given to the public domain (CC0 1.0). Changed: cut down to the
+  names of apps Crumpet Market can show, and put together. The file made from them is
+  under Creative Commons Attribution-ShareAlike 4.0. Credited where they are shown.
+
+- **How programs run on Windows with an Arm processor** (`windows-arm.txt.gz`): from
+  [Works on Windows on Arm](https://www.worksonwoa.com). Changed: cut down to names, makers
+  and how each runs. It is under the MIT licence:
+
+```text
+MIT License
+
+Copyright (c) 2024 Linaro
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+- **How many people look an app up on Wikipedia** is asked of the Wikimedia Foundation's
+  page view service each time, which gives its numbers away (CC0 1.0), and credited where it
+  is shown.
+
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 

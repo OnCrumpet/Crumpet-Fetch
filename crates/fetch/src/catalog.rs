@@ -595,7 +595,8 @@ impl Catalog {
             Backend::system_zypper(),
             Backend::system_apk(),
         ] {
-            catalog.sources.insert(0, Arc::new(SystemRepos::new(backend, platform.clone()).kept_in(&cache_dir)));
+            let repos = SystemRepos::new(backend, platform.clone()).kept_in(&cache_dir);
+            catalog.sources.insert(0, Arc::new(repos.speaking(catalog.language.clone())));
         }
         // More places apps are published. They are asked only by the live catalog; the
         // demo has no stand-in for them.
