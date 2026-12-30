@@ -1015,6 +1015,16 @@ impl Catalog {
         }
     }
 
+    /// Does its own page say that this is for adults, or say nothing of it? `None` where that
+    /// did not answer now. For what an account owns, of which no list says it. Asks the source.
+    pub fn page_is_for_adults(&self, id: &AppId) -> Option<bool> {
+        match self.source(id.source).ok()?.summary(&id.key) {
+            Ok(app) => Some(app.adult || app.restricted),
+            Err(Error::NotFound(_)) => Some(true),
+            Err(_) => None,
+        }
+    }
+
     /// Is all in it invented ([`Catalog::demo`])? Nothing of the person's own is shown then.
     pub fn is_made_up(&self) -> bool {
         self.made_up
