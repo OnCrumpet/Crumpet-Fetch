@@ -35,6 +35,9 @@ ureq = { version = "3.5", default-features = false, features = ["rustls", "gzip"
 # built; and only with the network, without which no repository is read.
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"], optional = true }
 sha1 = "0.11"
+# Taking a letter and its marks apart, so that music is found however its name is typed.
+# (Tables of Unicode's and nothing else.)
+unicode-normalization = "0.1"
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 # The same family as the two above.
 md-5 = "0.11"

@@ -178,7 +178,7 @@ const NAS: &str = "http://192.168.1.10:8096";
 
 fn found(software: Software) -> Found {
     let by_code = software == Software::Jellyfin;
-    Found { software, id: "abc123".into(), name: "Keller".into(), address: NAS.into(), by_code }
+    Found { software, id: "abc123".into(), name: "Keller".into(), address: NAS.into(), by_code, by_key: false }
 }
 
 fn server(software: Software, id: &str, token: &str) -> Server {
@@ -250,7 +250,7 @@ fn a_typed_address_becomes_the_ones_that_are_asked() {
         ("http://nas:8096/web/index.html#!/home", &["http://nas:8096"]),
         ("https://films.example.org/jellyfin/web", &["https://films.example.org/jellyfin"]),
     ] {
-        assert_eq!(addresses(typed), asked, "{typed}");
+        assert_eq!(addresses(typed, PORTS), asked, "{typed}");
     }
 }
 
@@ -264,7 +264,7 @@ fn outside_the_home_only_https_is_tried() {
         ("8.8.8.8", &["https://8.8.8.8", "https://8.8.8.8:8920"]),
         ("192.168.1.10.example.org:80", &["https://192.168.1.10.example.org:80"]),
     ] {
-        assert_eq!(addresses(typed), asked, "{typed}");
+        assert_eq!(addresses(typed, PORTS), asked, "{typed}");
     }
 }
 
@@ -273,7 +273,7 @@ fn what_is_no_address_is_not_asked_and_the_person_is_told_what_to_type() {
     let web = Web::default();
     let long = "a".repeat(301);
     for typed in ["", "  ", "/", "my server", "ada:hunter2@nas", "file:///etc/passwd", "ftp://nas", "nas\"x", &long] {
-        assert!(addresses(typed).is_empty(), "{typed}");
+        assert!(addresses(typed, PORTS).is_empty(), "{typed}");
         let e = refused(look(&web, typed));
         assert!(told(&e).contains("192.168.1.10:8096"), "{e}");
         assert!(!told(&e).contains("hunter2"));
@@ -1082,3 +1082,6 @@ fn no_key_is_in_what_is_printed_or_told() {
     }
     assert!(told_of > 40, "{told_of}");
 }
+
+/// Servers for music alone.
+mod music;

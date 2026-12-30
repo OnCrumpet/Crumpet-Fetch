@@ -36,16 +36,20 @@ pub enum Software {
     Jellyfin,
     Emby,
     Plex,
+    /// Any server that speaks OpenSubsonic: Navidrome, Gonic, Ampache, Nextcloud Music. It
+    /// has music only (`crate::music::shelf`).
+    Subsonic,
 }
 
 impl Software {
-    pub const ALL: [Software; 3] = [Software::Jellyfin, Software::Emby, Software::Plex];
+    pub const ALL: [Software; 4] = [Software::Jellyfin, Software::Emby, Software::Plex, Software::Subsonic];
 
     pub fn name(self) -> &'static str {
         match self {
-            Software::Jellyfin => "Jellyfin", // (not shown)
-            Software::Emby => "Emby",         // (not shown)
-            Software::Plex => "Plex",         // (not shown)
+            Software::Jellyfin => "Jellyfin",             // (not shown)
+            Software::Emby => "Emby",                     // (not shown)
+            Software::Plex => "Plex",                     // (not shown)
+            Software::Subsonic => "Navidrome / Subsonic", // (not shown)
         }
     }
 
@@ -54,7 +58,13 @@ impl Software {
             Software::Jellyfin => "jellyfin", // (not shown)
             Software::Emby => "emby",         // (not shown)
             Software::Plex => "plex",         // (not shown)
+            Software::Subsonic => "subsonic", // (not shown)
         }
+    }
+
+    /// Is it one for movies and shows? (All of them have music.)
+    pub fn has_movies(self) -> bool {
+        self != Software::Subsonic
     }
 
     /// What a client's list of plugins calls it: `server:jellyfin`.
@@ -80,7 +90,8 @@ pub struct Server {
     /// The number of the person's account there, and its name.
     pub user: String,
     pub who: String,
-    /// What it is asked with. Kept with the sign-ins, never with the list.
+    /// What it is asked with. Kept with the sign-ins, never with the list. (At
+    /// [`Software::Subsonic`] what `crate::music::subsonic::proof` makes, never the password.)
     pub token: String,
     /// The number this device signed in under, which the key goes with.
     pub device: String,
@@ -162,7 +173,7 @@ pub fn ask_plex(http: &dyn Http, address: &str, path: &str, device: &str, token:
 
 /// An error of a server's, told without the address it was asked by, which may have the
 /// key in it.
-fn told(e: Error, server: &Server) -> Error {
+pub(crate) fn told(e: Error, server: &Server) -> Error {
     match e {
         Error::Status { code: 401 | 403, .. } => {
             crate::told::Told::new(format!("{} no longer accepts your sign-in. Sign in again.", server.name)).into()
@@ -173,11 +184,13 @@ fn told(e: Error, server: &Server) -> Error {
     }
 }
 
-/// Read everything there is on a server.
+/// Read the movies and shows there are on a server. One that has none by its nature
+/// ([`Software::has_movies`]) is not asked.
 pub fn read(http: &dyn Http, server: &Server) -> Result<Shelf> {
     let items = match server.software {
         Software::Jellyfin | Software::Emby => of_jellyfin(http, server),
         Software::Plex => of_plex(http, server),
+        Software::Subsonic => Ok(Vec::new()),
     };
     Ok(Shelf {
         software: server.software,
@@ -206,7 +219,7 @@ struct Entry {
 }
 
 /// A key of an item: it goes into addresses.
-fn plain(key: &str) -> bool {
+pub(crate) fn plain(key: &str) -> bool {
     !key.is_empty() && key.len() <= 64 && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -407,6 +420,7 @@ impl Shelf {
             Software::Plex => {
                 format!("https://app.plex.tv/desktop/#!/server/{server}/details?key=%2Flibrary%2Fmetadata%2F{key}")
             }
+            Software::Subsonic => at.clone(),
         }
     }
 

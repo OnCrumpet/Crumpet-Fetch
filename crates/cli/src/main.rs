@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 mod mcp;
 mod meta;
+mod music;
 mod plugins;
 mod stores;
 mod watch;
@@ -107,6 +108,10 @@ COMMANDS:
     watch find <words>     Movies and shows by name
     watch show <id>        One of them, with who has it (movie:45745)
     watch new              The shows with a new episode today
+    music                  The music services there are (Spotify, YouTube Music, ...)
+    music front            A front page of music, as an app would show it
+    music find <words>     Artists, albums and songs by name
+    music show <id>        An artist or album, with where to open it
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -133,6 +138,7 @@ ENVIRONMENT:
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
     STREAMING_KEY          Your own key for the Streaming Availability API, for `watch` (developers.movieofthenight.com)
+    MUSIC_LIST             Where `music` reads its list from instead, to try one out
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -435,6 +441,9 @@ fn main() -> ExitCode {
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("watch") if !demo => {
             watch::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
+        }
+        Some("music") if !demo => {
+            music::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
         }
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
