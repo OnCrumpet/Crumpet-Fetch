@@ -1083,6 +1083,11 @@ mod tests {
         // (A program another test starts just now may hold the file open for a moment.)
         not_while_busy(|| std::process::Command::new(&program).status()).unwrap();
         let args = ["run", "com.valvesoftware.Steam", "steam://rungameid/7"].map(String::from).to_vec();
+        // (While another Steam, which never comes up, is waited for as well.)
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        steam_link::hand_to_flatpak(vec![other], Path::new("true"), &[]).unwrap();
+        assert!(steam_link::waiting());
         let start = crumpet_fetch::elsewhere::Start::Program { program, args, folder: None };
         launch_through_with(&start, vec![signs]).unwrap();
         let lines = || std::fs::read_to_string(&asked).unwrap_or_default();
