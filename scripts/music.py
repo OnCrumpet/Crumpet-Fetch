@@ -19,7 +19,7 @@ Writes `music-v1.txt`, the list a device searches (32 MB, 17 packed), and `songs
 `ff.txt`, the songs of each album, of which a device fetches the one it needs (150 kB packed).
 
 music-monthly.yml beside this file is what makes the list each month. It takes about ten
-minutes and 6 GB of memory.
+minutes and 4 GB of memory.
 """
 import argparse
 import base64
