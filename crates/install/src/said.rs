@@ -297,6 +297,14 @@ pub fn sign_in_to_epic() -> Error {
         .into()
 }
 
+/// A game whose files are about to be replaced is running, or something has its folder open.
+pub fn close_the_game_first() -> Error {
+    Told::new("Close the game first, then try again.")
+        .detail("Or something else has its folder open.")
+        .action(Action::TryAgain)
+        .into()
+}
+
 /// Epic no longer takes the sign-in that was kept.
 pub fn sign_in_to_epic_again() -> Error {
     use crumpet_fetch::told::Account;

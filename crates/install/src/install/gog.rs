@@ -29,6 +29,7 @@
 //! Windows in three files, 5 GB: fetched, each file checked, and set up. Whether it
 //! then plays was not looked at.]
 
+use super::carried::{carry_over, is_there, step, Brought, Carried};
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
@@ -163,10 +164,10 @@ pub fn carry_out(
     }
     if os == "linux" && cfg!(target_os = "linux") {
         let into = dirs.applications.join("GOG").join(id.to_string());
-        let start = unpack(first, &into, progress)?;
+        let unpacked = unpack(first, &into, progress)?;
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and unpacked into your Applications folder.".to_string(),
-            file: Some(start),
+            message: unpacked.kept.said("Fetched from GOG, checked, and unpacked into your Applications folder."),
+            file: Some(unpacked.start),
             store_managed: true,
             flatpak_app: None,
             package: None,
@@ -352,7 +353,7 @@ pub(crate) fn words_of(said: &str) -> Vec<String> {
 /// `to` end up at something inside that folder? A link that is absolute, or climbs out
 /// with `..`, does not, and is not made: followed later, it would read or write
 /// somewhere that is not the game's.
-fn stays_inside(at: &Path, to: &Path) -> bool {
+pub(super) fn stays_inside(at: &Path, to: &Path) -> bool {
     use std::path::Component;
     if to.as_os_str().is_empty() {
         return false;
@@ -382,8 +383,9 @@ fn not_one() -> Error {
 }
 
 /// Take what a Linux installer holds for the game's folder out into `fresh`, a folder
-/// made anew for it. Nothing is left there if it could not all be taken out.
-fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
+/// made anew for it, and say what files that were. Nothing is left there if it could not
+/// all be taken out.
+fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Brought> {
     use std::io::{Read, Write};
     let mut zip = zip::ZipArchive::new(std::fs::File::open(installer)?).map_err(|_| not_one())?;
     if zip.len() > MOST_FILES {
@@ -393,6 +395,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
     std::fs::create_dir_all(fresh)?;
     // Links are made last, when every file is in its place: see below.
     let mut links: Vec<(PathBuf, String)> = Vec::new();
+    let mut brought = Brought::default();
     let mut done = (|| -> Result<()> {
         let mut written = 0u64;
         let mut piece = vec![0u8; 1024 * 1024];
@@ -447,6 +450,9 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
             }
             #[cfg(not(unix))]
             let _ = mode;
+            drop(out);
+            // (Read to its end, it was checked against this.)
+            brought.add(&dest, entry.crc32())?;
         }
         Ok(())
     })();
@@ -456,7 +462,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
     if done.is_err() {
         let _ = std::fs::remove_dir_all(fresh);
     }
-    done
+    done.map(|()| brought)
 }
 
 /// Take a piece of extra content out of its Linux installer and lay it over the game
@@ -472,17 +478,19 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
 ///
 /// Stopped half way, the game has some of the content's files and not others:
 /// adding it again makes it whole. Installing the game again keeps what was added
-/// (see `carry_over`), unless the game itself has a file by the same name.
+/// (see `carried`), unless the game itself has a file by the same name.
 pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
     if !game.join("start.sh").is_file() {
         return Err(crate::said::game_first());
     }
     let fresh = game.with_extension("adding");
-    take_out(installer, &fresh, progress)?;
+    let brought = take_out(installer, &fresh, progress)?;
     for the_games_own in ["start.sh", "gameinfo"] {
         let _ = std::fs::remove_file(fresh.join(the_games_own));
     }
-    let laid = lay_over(&fresh, game, game, 0);
+    // (Written before they are laid there: cut short between the two, none is taken for the
+    // person's.)
+    let laid = brought.join_list_of(game).map_err(Error::from).and_then(|()| lay_over(&fresh, game, game, 0));
     let _ = std::fs::remove_dir_all(&fresh);
     laid
 }
@@ -528,23 +536,34 @@ fn lay_over(from: &Path, onto: &Path, game: &Path, depth: usize) -> Result<()> {
     Ok(())
 }
 
+/// A game taken out of a Linux installer.
+#[derive(Debug)]
+pub struct Unpacked {
+    /// What starts it.
+    pub start: PathBuf,
+    pub kept: Kept,
+}
+
 /// Take the game out of a Linux installer into `into`, and say what starts it. What
 /// was there from an earlier install is replaced, once the new one is whole.
-pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<PathBuf> {
+pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Unpacked> {
     // Unpacked beside where it will live, and moved there whole: stopped half way,
     // the game that was there before is still there.
     let fresh = into.with_extension("unpacking");
     let done = take_out(installer, &fresh, progress);
     // What starts it is a file of the game's own, not a link to one.
     let start = fresh.join("start.sh");
-    let whole = done.and_then(|()| match std::fs::symlink_metadata(&start).is_ok_and(|start| start.is_file()) {
-        true => Ok(()),
+    let whole = done.and_then(|brought| match std::fs::symlink_metadata(&start).is_ok_and(|start| start.is_file()) {
+        true => Ok(brought),
         false => Err(not_one()),
     });
-    if let Err(e) = whole {
-        let _ = std::fs::remove_dir_all(&fresh);
-        return Err(e);
-    }
+    let brought = match whole {
+        Ok(brought) => brought,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Err(e);
+        }
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -553,76 +572,159 @@ pub fn unpack(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Optio
             return Err(e.into());
         }
     }
-    // What the person has in the old folder that the game did not come with (saved
-    // games, settings a game keeps beside itself) goes with them into the new one.
-    // A file the game does come with is the new one's.
-    // [Whether GOG's games keep saves there was not looked into: some surely do.]
-    // The new one is put in place first and the old one's own things moved in after,
-    // so that at no moment are they anywhere but in one of the two folders.
-    let old = into.with_extension("replaced");
-    let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    let kept = put_in_place(&fresh, into, brought)?;
+    Ok(Unpacked { start: into.join("start.sh"), kept })
+}
+
+/// What putting a newer version in place found of the person's that is not where the game
+/// reads it.
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// Folders with something in them that could not be moved into the new version.
+    pub left: Vec<PathBuf>,
+    /// The other one of two that had the same name, by where it is.
+    pub beside: Vec<PathBuf>,
+}
+
+impl Kept {
+    /// `message`, and in a line more where to find it, if there is something.
+    pub(super) fn said(&self, message: &str) -> String {
+        let mut said = message.to_string();
+        if !self.left.is_empty() {
+            let folders: Vec<String> = self.left.iter().map(|folder| folder.display().to_string()).collect();
+            said =
+                format!("{said} Not everything you saved could be moved: the rest is still in {}.", folders.join(", "));
+        }
+        match self.beside.as_slice() {
+            [] => said,
+            [one] => {
+                format!("{said} Two versions of something you saved were kept: the other one is {}.", one.display())
+            }
+            [one, ..] => format!(
+                "{said} Two versions of {} things you saved were kept: the other ones are beside them, like {}.",
+                self.beside.len(),
+                one.display()
+            ),
+        }
+    }
+}
+
+/// Put a game that was unpacked whole into `fresh` where it lives, `into`, in place of the
+/// one an earlier install left there. Where that fails, `fresh` is gone and what was there is
+/// there still.
+///
+/// What the person has in the old folder (saved games, settings a game keeps beside itself)
+/// goes with them into the new one: see `carried`. `brought` is what came in `fresh`.
+/// [Whether GOG's games keep saves there was not looked into: some surely do.]
+///
+/// The new one is put in place first and the old one's own things moved in after, so that at
+/// no moment are they anywhere but in one of the two folders. The old one is `<into>.replaced`
+/// until all of them are out of it, and `<into>.finished` once it may be deleted, so that one
+/// deleted half way is never read again.
+pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought) -> Result<Kept> {
+    let (old, finished) = (into.with_extension("replaced"), into.with_extension("finished"));
+    let mut kept = Kept::default();
+    let delete = |old: &Path| {
+        // (A link to a folder on another disk is deleted, and not what it leads to.)
+        let gone = std::fs::rename(old, &finished).is_ok();
+        step();
+        let _ = std::fs::remove_dir_all(if gone { &finished } else { old });
+    };
+    let mut keep = |carried: Carried| {
+        kept.beside.extend(carried.beside);
+        !carried.left
+    };
     let placed = (|| -> Result<()> {
+        if in_use(into) {
+            return Err(crate::said::close_the_game_first());
+        }
         if let Some(parent) = into.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        let _ = std::fs::remove_dir_all(&finished);
         // Left from a time this was cut short. With no game in its place, it is the
         // game: put back first. Beside one, what is in it is still the person's.
-        if there(&old) && !there(into) {
+        if is_there(&old) && !is_there(into) {
             std::fs::rename(&old, into)?;
+            step();
         }
-        if there(&old) {
-            if !carry_over(&old, into) {
-                return Err(Error::Unsupported(format!(
-                    "What is left in {} from an earlier install could not be moved into the game's folder.",
-                    old.display()
-                )));
+        if is_there(&old) {
+            if keep(carry_over(&old, into)) {
+                delete(&old);
             }
-            std::fs::remove_dir_all(&old)?;
+            // What cannot be moved at a second try either stays, under a name nothing uses
+            // again: it is no reason never to update the game.
+            if is_there(&old) {
+                let names = (1..1000).map(|number: u32| into.with_extension(format!("kept-{number}"))); // (not shown)
+                let aside = names.into_iter().find(|aside| !is_there(aside)).unwrap_or_else(|| old.clone());
+                std::fs::rename(&old, &aside)?;
+                step();
+                kept.left.push(aside);
+            }
         }
-        let was_there = there(into);
+        // In the new one's folder before that is in its place: from then on the person may play.
+        brought.write_with(into, fresh)?;
+        step();
+        let was_there = is_there(into);
         if was_there {
             std::fs::rename(into, &old)?;
+            step();
         }
-        if let Err(e) = std::fs::rename(&fresh, into) {
+        if let Err(e) = std::fs::rename(fresh, into) {
             // The game that was there is put back as it was.
             if was_there {
                 let _ = std::fs::rename(&old, into);
             }
             return Err(e.into());
         }
-        // Emptied only once everything of the person's is out of it: what could not
+        step();
+        // Deleted only once everything of the person's is out of it: what could not
         // be moved stays where it is, for the next install to try again.
-        if was_there && carry_over(&old, into) {
-            let _ = std::fs::remove_dir_all(&old);
+        if was_there {
+            match keep(carry_over(&old, into)) {
+                true => delete(&old),
+                false => kept.left.push(old.clone()),
+            }
         }
         Ok(())
     })();
+    for path in kept.left.iter().chain(&kept.beside) {
+        super::journal::note(format!("Kept from the version before: {}", path.display()));
+        // (not shown)
+    }
     if let Err(e) = placed {
-        let _ = std::fs::remove_dir_all(&fresh);
+        let _ = std::fs::remove_dir_all(fresh);
         return Err(e);
     }
-    Ok(into.join("start.sh"))
+    Ok(kept)
 }
 
-/// Move into `new` everything in `old` that `new` has nothing of the same name for,
-/// folder by folder. Links are moved as links, never followed. Says whether all that
-/// was to be moved was: where it was not, `old` still holds something of the person's.
-fn carry_over(old: &Path, new: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(old) else { return false };
-    let mut all = true;
-    for entry in entries.flatten() {
-        let (from, to) = (entry.path(), new.join(entry.file_name()));
-        match std::fs::symlink_metadata(&to) {
-            Err(_) => all &= std::fs::rename(&from, &to).is_ok(),
-            Ok(there) => {
-                let both_folders = there.is_dir() && std::fs::symlink_metadata(&from).is_ok_and(|from| from.is_dir());
-                if both_folders {
-                    all &= carry_over(&from, &to);
-                }
-            }
-        }
+/// Is a program running that is in this folder, that was started from it, or that was told to run
+/// something in it, as Proton is? Its files are not to be taken away under it: what it saves
+/// after that is saved into the folder that goes.
+/// (Asked of Linux alone. Windows itself does not let such a folder be moved.)
+fn in_use(folder: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
     }
-    all
+    let named = folder;
+    let Ok(folder) = std::fs::canonicalize(folder) else { return false };
+    let within = |at: &Path| at.starts_with(&folder) || at.starts_with(named);
+    let told = |process: &Path| {
+        let words = std::fs::read(process.join("cmdline")).unwrap_or_default(); // (not shown)
+        words.split(|byte| *byte == 0).any(|word| within(Path::new(&*String::from_utf8_lossy(word))))
+    };
+    let own = std::process::id().to_string();
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|process| {
+        let name = process.file_name();
+        let is_one = name.to_str().is_some_and(|name| name != own && name.bytes().all(|b| b.is_ascii_digit()));
+        // (Another person's programs do not say, and have no business in this folder.)
+        is_one
+            && (["exe", "cwd"] // (not shown)
+                .iter()
+                .any(|what| std::fs::read_link(process.path().join(what)).is_ok_and(|at| within(&at)))
+                || told(&process.path()))
+    })
 }
 
 /// The most links a game is given: far more than any has.

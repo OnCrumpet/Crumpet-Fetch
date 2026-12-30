@@ -2152,7 +2152,7 @@ mod gog_games {
         let file = dirs.downloads.join("a_game_1_0.sh");
         std::fs::write(&file, installer(true)).unwrap();
         let into = dirs.applications.join("GOG").join("7");
-        let start = gog::unpack(&file, &into, &mut |_, _| true).unwrap();
+        let start = gog::unpack(&file, &into, &mut |_, _| true).unwrap().start;
         assert_eq!(start, into.join("start.sh"));
         assert_eq!(std::fs::read(into.join("game").join("data.bin")).unwrap(), b"its data");
         // A link is a link again, and reads as what it points to; one that leads
@@ -2182,14 +2182,15 @@ mod gog_games {
             assert!(!into.parent().unwrap().join("escaped").exists());
             assert!(!into.parent().unwrap().parent().unwrap().join("escaped").exists());
         }
-        // Installed again over itself: what the person has there that the game did
-        // not come with is still there, and the game's own files are the new ones.
+        // Installed again over itself: what the person has there is still there, also in a
+        // file the game came with, whose own is then beside it.
         std::fs::create_dir_all(into.join("game").join("saves")).unwrap();
         std::fs::write(into.join("game").join("saves").join("one.sav"), b"hours of play").unwrap();
         std::fs::write(into.join("game").join("data.bin"), b"changed").unwrap();
         gog::unpack(&file, &into, &mut |_, _| true).unwrap();
         assert_eq!(std::fs::read(into.join("game").join("saves").join("one.sav")).unwrap(), b"hours of play");
-        assert_eq!(std::fs::read(into.join("game").join("data.bin")).unwrap(), b"its data");
+        assert_eq!(std::fs::read(into.join("game").join("data.bin")).unwrap(), b"changed");
+        assert_eq!(std::fs::read(into.join("game").join("data.bin (came with the game)")).unwrap(), b"its data");
         assert!(!into.with_extension("replaced").exists() && !into.with_extension("unpacking").exists());
         // Cut short at the worst moment, the game is in the folder set aside and
         // nowhere else: the next install starts from it, and the save is still there.
@@ -2364,6 +2365,12 @@ mod gog_games {
         gog::unpack(&game_file, &game, &mut |_, _| true).unwrap();
         assert_eq!(read("game/extra/skin.bin"), b"a new skin");
         assert_eq!(read("game/data.bin"), b"its data");
+        // And a file of the content's in place of the game's is not taken for a save.
+        gog::unpack_over(&extra_file, &game, &mut |_, _| true).unwrap();
+        assert_eq!(read("game/data.bin"), b"its data, changed");
+        let kept = gog::unpack(&game_file, &game, &mut |_, _| true).unwrap().kept;
+        assert_eq!(read("game/data.bin"), b"its data");
+        assert!(kept.beside.is_empty() && !game.join("game/data.bin (came with the game)").exists());
         let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
     }
 
@@ -2477,6 +2484,12 @@ mod gog_games {
         assert!(!dirs.cache.join("was-run").exists(), "the game was started to make its menu entry");
         let written = std::fs::read_to_string(&entry).unwrap();
         assert!(written.contains("Icon=") && written.contains("gog-7.png"), "{written}");
+        // An update says where it kept what was changed in it.
+        crumpet_fetch_accounts::gog_account::lend("LENT");
+        let again = gog::carry_out(&gog, &dirs, &asset, &opened, &[], false, &mut |_, _| true);
+        crumpet_fetch_accounts::gog_account::take_back();
+        let said = again.unwrap().message;
+        assert!(said.ends_with(&format!("the other one is {} (older).", start.display())), "{said}");
         // Removing the game takes its folder, and leaves the installer that was kept.
         assert!(crate::install::remove_placed(&dirs, &start));
         assert!(!dirs.applications.join("GOG").join("7").exists());
