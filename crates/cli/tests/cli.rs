@@ -1006,7 +1006,56 @@ fn an_ai_model_goes_into_jan_and_out_again() {
     std::fs::remove_dir(&model).unwrap();
     std::fs::rename(home.join("aside"), &model).unwrap();
     let (done, said) = run(&["remove", MODEL], "");
-    assert!(done && said.contains("Removed"), "{said}");
+    let folder = model.parent().unwrap().to_path_buf();
+    assert!(done && said.contains(&format!("Removed {}", folder.join("model.yml").display())), "{said}");
     assert!(!model.exists());
     assert!(run(&["library"], "").1.contains("Nothing here yet"));
+
+    // One that another takes the place of, and that would not go, is remembered: here the
+    // first install is known under another folder.
+    let state = find(&home, "demo-library.json").expect("the library");
+    let library = || std::fs::read_to_string(&state).unwrap();
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let before = folder.with_file_name("Before");
+    let install = |typed: &str| {
+        let (done, said) = run(&["install", MODEL], typed);
+        assert!(done, "{said}");
+        said
+    };
+    let remembered = || {
+        install("y\n");
+        std::fs::rename(&folder, &before).unwrap();
+        std::fs::write(&state, library().replace(&format!("/{name}/"), "/Before/")).unwrap();
+        std::fs::rename(before.join("model.gguf"), home.join("aside")).unwrap();
+        std::fs::create_dir(before.join("model.gguf")).unwrap();
+    };
+    let let_go = || {
+        std::fs::remove_dir(before.join("model.gguf")).unwrap();
+        std::fs::rename(home.join("aside"), before.join("model.gguf")).unwrap();
+    };
+    remembered();
+    install("y\n");
+    assert!(folder.join("model.gguf").is_file() && library().contains("/Before/"), "{}", library());
+    let_go();
+    assert!(run(&["remove", MODEL], "").0 && !before.exists() && !folder.exists());
+
+    // The person got the same model in Jan: theirs is not said to be removed, only what is.
+    remembered();
+    let sum = std::fs::read_to_string(before.join("model.yml")).unwrap();
+    let theirs = folder.with_file_name(name.split_once("GGUF_").expect("the model's name first").1);
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("model.yml"), sum).unwrap();
+    std::fs::write(theirs.join("model.gguf"), "theirs").unwrap();
+    let said = install("y\n");
+    assert!(said.contains("Jan has this model already"), "{said}");
+    let_go();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(done && said.contains(&format!("Removed {}", before.join("model.yml").display())), "{said}");
+    assert!(!said.contains(&format!("Removed {}", theirs.display())) && said.contains("still in Jan"), "{said}");
+    assert!(!before.exists() && theirs.join("model.gguf").is_file());
+    // Nor is one said to be there that they have deleted since.
+    install("y\n");
+    std::fs::remove_dir_all(&theirs).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(done && !said.contains("still in Jan") && !said.contains("Removed"), "{said}");
 }

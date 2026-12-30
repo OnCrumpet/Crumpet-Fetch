@@ -71,7 +71,9 @@ fn names(asset: &Asset) -> Option<Names> {
     // (A name that would lead out of the folder, or be no name.)
     let plain = |name: &str| !name.is_empty() && !name.starts_with('.') && name.chars().all(|c| kept(&c));
     let ours = format!("{model}_{jans}");
-    (plain(owner) && plain(&jans) && plain(&model)).then(|| Names { owner: owner.to_string(), jans, ours })
+    // (A folder's name has 255 letters at most, and Windows' whole path hardly more.)
+    let fits = owner.len() <= 100 && ours.len() <= 200;
+    (fits && plain(owner) && plain(&jans) && plain(&model)).then(|| Names { owner: owner.to_string(), jans, ours })
 }
 
 /// Did the person get this very model in Jan already? Its `model.yml`, where they did.
@@ -86,19 +88,35 @@ pub fn already_theirs(jan: &Jan, asset: &Asset) -> Option<PathBuf> {
     (text.contains(&sum) && folder.join(FILE).is_file() && !folder.join(OURS).exists()).then_some(listed)
 }
 
+/// Can this file be kept among Jan's? Asked before it is fetched: it may be of many gigabytes.
+pub(crate) fn can_be_kept(asset: &Asset) -> Result<()> {
+    names(asset).map(drop).ok_or_else(cannot_be_kept)
+}
+
+fn cannot_be_kept() -> Error {
+    Error::Unsupported("This model's file has a name that cannot be kept.".to_string())
+}
+
 /// Put a model that was fetched and checked among Jan's. Gives its `model.yml`, which is
 /// written last: until then Jan sees nothing of it. One that was there before stays
 /// as it was until the new one is whole.
 pub fn put(jan: &Jan, asset: &Asset, sum: &str, file: &Path) -> Result<PathBuf> {
-    let Names { owner, ours: name, .. } = names(asset)
-        .ok_or_else(|| Error::Unsupported("This model's file has a name that cannot be kept.".to_string()))?;
-    let folder = models(jan).join(&owner).join(&name);
+    let Names { owner, ours, .. } = names(asset).ok_or_else(cannot_be_kept)?;
+    let owners = models(jan).join(&owner);
+    // (A model in a folder of this very name that is not from here is the person's.)
+    let theirs = |name: &String| {
+        let folder = owners.join(name);
+        !folder.join(OURS).exists() && (folder.join(LISTED).exists() || folder.join(FILE).exists())
+    };
+    let mut others = (2..).map(|nth| format!("{ours}_{nth}"));
+    let name = Some(ours.clone()).filter(|name| !theirs(name)).or_else(|| others.find(|name| !theirs(name)));
+    let name = name.expect("there is always one more"); // (not shown)
+    let folder = owners.join(&name);
     let had = folder.join(LISTED).is_file();
     let placed = put_in(&folder, &format!("{}/{}/{owner}/{name}/{FILE}", MODELS[0], MODELS[1]), asset, sum, file);
     if placed.is_err() && !had {
         // (Nothing half done is left: it may be of many gigabytes.)
-        let _ = std::fs::remove_dir_all(&folder);
-        let _ = folder.parent().map(std::fs::remove_dir);
+        clear(&folder);
     }
     placed
 }
@@ -107,12 +125,7 @@ fn put_in(folder: &Path, place: &str, asset: &Asset, sum: &str, file: &Path) -> 
     let (listed, own) = (folder.join(LISTED), folder.join(FILE));
     std::fs::create_dir_all(folder)?;
     std::fs::write(folder.join(OURS), "")?;
-    // What a copy that was cut off left (the computer went off in the middle of it).
-    for left in std::fs::read_dir(folder)?.flatten() {
-        if left.file_name().to_string_lossy().ends_with(".coming") {
-            let _ = std::fs::remove_file(left.path());
-        }
-    }
+    sweep(folder);
     let size = std::fs::metadata(file)?.len();
     // (A text in quotes as JSON writes it is one in YAML too.)
     let quoted = |text: &str| serde_json::Value::from(text).to_string();
@@ -146,6 +159,32 @@ fn put_in(folder: &Path, place: &str, asset: &Asset, sum: &str, file: &Path) -> 
     Ok(listed)
 }
 
+/// What a copy that was cut off left (the computer went off in the middle of it).
+fn sweep(folder: &Path) {
+    for left in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if left.file_name().to_string_lossy().ends_with(".coming") {
+            let _ = std::fs::remove_file(left.path());
+        }
+    }
+}
+
+/// Take away what was put in this folder from here, and the folder where nothing else is in
+/// it: what the person added to the model themselves stays.
+fn clear(folder: &Path) {
+    sweep(folder);
+    let _ = std::fs::remove_file(folder.join(FILE));
+    if folder.join(FILE).exists() {
+        return; // (It is still known to be from here.)
+    }
+    for file in [LISTED, OURS] {
+        let _ = std::fs::remove_file(folder.join(file));
+    }
+    // (The owner's too.)
+    if std::fs::remove_dir(folder).is_ok() {
+        let _ = folder.parent().map(std::fs::remove_dir);
+    }
+}
+
 /// Is this what the library keeps of an AI model? (Whether it is there still or not.)
 pub fn is_model(path: &Path) -> bool {
     let above = |up: usize| path.ancestors().nth(up).and_then(|folder| folder.file_name());
@@ -169,7 +208,7 @@ pub fn is_ours(path: &Path) -> bool {
 fn moved_to(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
     let folder = path.parent().filter(|_| is_model(path))?;
     let place = Path::new(folder.parent()?.file_name()?).join(folder.file_name()?).join(LISTED);
-    Some(models(&Jan::here(dirs)?).join(place)).filter(|now| now != path)
+    Some(models(&Jan::here(dirs)?).join(place)).filter(|now| !same_file(now, path))
 }
 
 /// The model the library has at `path`, where it is now. `None`: it is not here any more.
@@ -178,12 +217,25 @@ pub fn find(dirs: &Dirs, path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf()).filter(there).or_else(|| moved_to(dirs, path).filter(there))
 }
 
+/// Do both lead to one file? The same one can be reached under two names: through a link,
+/// or in capital letters on a Windows or a Mac.
+pub(crate) fn same_file(one: &Path, other: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    one == other || real(one).is_some_and(|one| Some(one) == real(other))
+}
+
+/// Where a model that was put at `path` from here is now: there, where Jan has it since the
+/// person moved its data, or in both.
+pub(crate) fn places(dirs: &Dirs, path: &Path) -> Vec<PathBuf> {
+    [moved_to(dirs, path), Some(path.to_path_buf())].into_iter().flatten().filter(|path| is_ours(path)).collect()
+}
+
 /// All the places where Crumpet Market has a model for this entry of the library: where it
 /// put it, where Jan has it since, and one before it that would not go.
-pub(crate) fn placed_for(dirs: &Dirs, entry: &InstalledApp) -> Vec<PathBuf> {
+pub fn placed_for(dirs: &Dirs, entry: &InstalledApp) -> Vec<PathBuf> {
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(PathBuf::from);
     let all = own.into_iter().chain(entry.left_behind.iter().map(PathBuf::from));
-    all.flat_map(|path| [moved_to(dirs, &path), Some(path)]).flatten().filter(|path| is_ours(path)).collect()
+    all.flat_map(|path| places(dirs, &path)).collect()
 }
 
 /// Is any model that Crumpet Market put on this device for this entry still here?
@@ -206,12 +258,7 @@ pub fn remove(path: &Path) -> bool {
             return false;
         }
     }
-    let _ = std::fs::remove_file(path);
-    if let Err(e) = std::fs::remove_dir_all(folder) {
-        journal::note(format!("Not removed: {e}")); // (not shown)
-    }
-    // The owner's folder, where nothing else is in it.
-    let _ = folder.parent().map(std::fs::remove_dir);
+    clear(folder);
     true
 }
 

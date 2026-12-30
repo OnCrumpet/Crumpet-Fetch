@@ -149,13 +149,24 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
     !started_by_another(library, id, old) && remove_placed(dirs, old)
 }
 
-/// The same, and where an AI model would not go (Windows keeps a file that a program has
-/// open), `entry`, the app's new one, keeps where it is: it is tried again later (see
+/// The same, but never of what `entry`, the app's new one, is started by itself: the old
+/// path may lead to the same file. An AI model goes from everywhere it is (see
+/// `ai_models::places`), and where it would not (Windows keeps a file that a program has
+/// open), the entry keeps where that is: it is tried again later (see
 /// [`clear_left_behind`](super::clear_left_behind)), and goes when the app does.
 pub fn replace_old(dirs: &Dirs, library: &Library, entry: &mut InstalledApp, old: &Path) {
-    let gone = remove_replaced(dirs, library, &entry.id, old);
-    if !gone && crate::ai_models::is_ours(old) && !started_by_another(library, &entry.id, old) {
-        entry.left_behind.push(old.display().to_string());
+    let olds = match crate::ai_models::is_model(old) {
+        true => crate::ai_models::places(dirs, old),
+        false => vec![old.to_path_buf()],
+    };
+    for old in olds {
+        if entry.path.as_deref().is_some_and(|now| crate::ai_models::same_file(Path::new(now), &old)) {
+            continue;
+        }
+        let gone = remove_replaced(dirs, library, &entry.id, &old);
+        if !gone && crate::ai_models::is_ours(&old) && !started_by_another(library, &entry.id, &old) {
+            entry.left_behind.push(old.display().to_string());
+        }
     }
 }
 

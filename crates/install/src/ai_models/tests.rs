@@ -181,52 +181,245 @@ fn no_name_leads_out_of_jans_folder() {
     }
 }
 
-/// The whole way: fetched, checked, put into the Jan that is here, opened and removed.
-#[cfg(target_os = "linux")]
 #[test]
-fn a_model_is_installed_opened_and_removed_as_an_app_is() {
-    use crumpet_fetch::http::{hex, Http};
-    use crumpet_fetch::plan::{Action, InstallPlan};
-    use sha2::{Digest, Sha256};
-    struct Site(std::sync::atomic::AtomicU32);
-    impl Http for Site {
-        fn get(&self, url: &str) -> Result<String> {
-            Err(Error::NotFound(url.to_string()))
-        }
-        fn download(&self, _: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::fs::create_dir_all(to.parent().unwrap())?;
-            std::fs::write(to, b"GGUF.")?;
-            Ok(hex(&Sha256::digest(b"GGUF.")))
-        }
+fn a_folder_of_the_persons_own_keeps_what_is_in_it() {
+    let at = Folder::new("own");
+    let listed = put(&at.jan(), &llama(), "ab12", &at.fetched()).unwrap();
+    // What they added to a model from here stays when that goes, or is installed again.
+    let added = listed.with_file_name("mmproj.gguf");
+    std::fs::write(&added, "added").unwrap();
+    assert!(remove(&listed) && !listed.with_file_name("model.gguf").exists() && !is_ours(&listed));
+    assert_eq!(std::fs::read(&added).unwrap(), b"added");
+    assert!(put(&at.jan(), &llama(), "ab12", &at.0.join("never fetched")).is_err() && added.is_file());
+    assert_eq!(put(&at.jan(), &llama(), "ab12", &at.fetched()).unwrap(), listed);
+
+    // A model of theirs in a folder of the very name: the one from here goes beside it.
+    std::fs::remove_file(listed.with_file_name(".crumpet")).unwrap();
+    std::fs::write(&listed, "name: theirs\n").unwrap();
+    let beside = put(&at.jan(), &llama(), "ab12", &at.fetched()).unwrap();
+    assert!(beside != listed && is_model(&beside) && is_ours(&beside) && !is_ours(&listed));
+    assert_eq!(std::fs::read_to_string(&listed).unwrap(), "name: theirs\n");
+    let place = beside.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    assert!(std::fs::read_to_string(&beside).unwrap().contains(&format!("/{place}/model.gguf")));
+    assert_eq!(put(&at.jan(), &llama(), "ab12", &at.fetched()).unwrap(), beside, "again, in its own place");
+}
+
+/// What a site gives: a small model, whatever is asked for. How often, and where to.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Site(std::sync::Mutex<Vec<PathBuf>>);
+#[cfg(target_os = "linux")]
+impl crumpet_fetch::http::Http for Site {
+    fn get(&self, url: &str) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
     }
-    let at = Folder::new("whole");
+    fn download(&self, _: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        self.0.lock().unwrap().push(to.to_path_buf());
+        std::fs::create_dir_all(to.parent().unwrap())?;
+        std::fs::write(to, b"GGUF.")?;
+        Ok(small_sum())
+    }
+}
+#[cfg(target_os = "linux")]
+fn small_sum() -> String {
+    use sha2::{Digest, Sha256};
+    crumpet_fetch::http::hex(&Sha256::digest(b"GGUF."))
+}
+#[cfg(target_os = "linux")]
+impl Site {
+    fn install(&self, model: &Asset, dirs: &Dirs) -> Result<crate::install::Outcome> {
+        use crumpet_fetch::plan::{Action, InstallPlan};
+        let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
+        crate::install::execute(&plan, model, self, dirs, &|_| unreachable!(), &mut |_, _| true)
+    }
+    /// The same as a client does it: installed over what the library has, and written there.
+    fn install_into(&self, library: &mut crumpet_fetch::library::Library, model: &Asset, dirs: &Dirs) -> PathBuf {
+        use crate::install::finish::{finish, Done, Step};
+        use crumpet_fetch::model::{AppId, AppSummary};
+        let summary = AppSummary::new(AppId::parse(&format!("hf:{MODEL}")).unwrap(), "Llama");
+        let outcome = self.install(model, dirs).unwrap();
+        let mut finished = finish(Done {
+            summary: &summary,
+            name: "Llama",
+            version: "1",
+            label: "",
+            file_name: &model.name,
+            outcome: &outcome,
+            before: library.library.first(),
+            is_bilby: false,
+            kept_at: None,
+            seen: None,
+            offered: None,
+            now: 1,
+        });
+        for step in &finished.steps {
+            let Step::RemoveOld(old) = step else { panic!("{step:?}") };
+            crate::install::replace_old(dirs, library, &mut finished.entry, old);
+        }
+        library.record_install(finished.entry);
+        outcome.file.unwrap()
+    }
+}
+/// Folders of a test's own, with a Jan or without one.
+#[cfg(target_os = "linux")]
+fn dirs_in(at: &Folder, with_jan: bool) -> Dirs {
     let mut dirs = Dirs::for_current_user();
     dirs.flatpak_roots = Vec::new();
     dirs.programs = vec![at.0.join("bin")];
     dirs.menu = at.0.join("share/applications");
     dirs.cache = at.0.join("cache");
+    dirs.downloads = at.0.join("Downloads");
     dirs.applications = at.0.join("Applications");
-    let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
-    let site = Site(Default::default());
-    let install =
-        |model: &Asset| crate::install::execute(&plan, model, &site, &dirs, &|_| unreachable!(), &mut |_, _| true);
-    let fetched = || site.0.load(std::sync::atomic::Ordering::SeqCst);
-    let sum = hex(&Sha256::digest(b"GGUF."));
+    if with_jan {
+        std::fs::create_dir_all(at.0.join("bin")).unwrap();
+        std::fs::write(at.0.join("bin/Jan-Desktop"), "").unwrap();
+    }
+    dirs
+}
+/// The person has Jan keep its data there.
+#[cfg(target_os = "linux")]
+fn move_data(at: &Folder, to: &Path) {
+    std::fs::create_dir_all(at.0.join("share/Jan")).unwrap();
+    let settings = serde_json::json!({ "data_folder": to }).to_string();
+    std::fs::write(at.0.join("share/Jan/settings.json"), settings).unwrap();
+}
+/// Something in the place of a model's file that cannot be removed as a file, as one that a
+/// program has open on Windows.
+#[cfg(target_os = "linux")]
+fn hold(listed: &Path) {
+    std::fs::remove_file(listed.with_file_name("model.gguf")).unwrap();
+    std::fs::create_dir(listed.with_file_name("model.gguf")).unwrap();
+}
+#[cfg(target_os = "linux")]
+fn let_go(listed: &Path) {
+    std::fs::remove_dir(listed.with_file_name("model.gguf")).unwrap();
+    std::fs::write(listed.with_file_name("model.gguf"), "GGUF.").unwrap();
+}
+
+/// The folder Jan's data is in may be named in two ways: the model just installed is then not
+/// the one before it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_reached_by_another_path_is_not_taken_for_an_old_one() {
+    let at = Folder::new("link");
+    let dirs = dirs_in(&at, true);
+    let model = Asset { digest: Some(format!("sha256:{}", small_sum())), ..llama() };
+    let (site, mut library) = (Site::default(), crumpet_fetch::library::Library::default());
+    std::fs::create_dir_all(at.0.join("disk")).unwrap();
+    std::os::unix::fs::symlink(at.0.join("disk"), at.0.join("link")).unwrap();
+    move_data(&at, &at.0.join("link"));
+    let first = site.install_into(&mut library, &model, &dirs);
+    move_data(&at, &at.0.join("disk"));
+    let again = site.install_into(&mut library, &model, &dirs);
+    assert!(first != again && is_ours(&again) && again.is_file());
+    assert!(library.library[0].left_behind.is_empty());
+    // Nor is it cleared away where the library still knows the other name.
+    library.library[0].left_behind = vec![first.display().to_string()];
+    assert!(crate::install::clear_left_behind(&dirs, &library, None).is_empty() && is_ours(&again));
+    let entry = library.library.remove(0);
+    assert_eq!(placed_for(&dirs, &entry).len(), 2);
+    assert!(crate::install::remove_app(&dirs, &library, &entry) && !again.exists());
+}
+
+/// Jan leaves its data where it was as it copies it to where the person wants it: the model
+/// that another takes the place of is in both, and goes from both.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_old_model_goes_from_everywhere_jan_has_it() {
+    let at = Folder::new("both");
+    let dirs = dirs_in(&at, true);
+    let old = Asset { digest: Some(format!("sha256:{}", small_sum())), ..llama() };
+    let new = Asset { name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf".into(), ..old.clone() };
+    let models = at.0.join("share/Jan/data/llamacpp/models");
+    let disk = at.0.join("disk");
+    // Installed, and then moved. Gives where it was, and where it is.
+    let moved = |site: &Site, library: &mut crumpet_fetch::library::Library| {
+        let _ = std::fs::remove_file(at.0.join("share/Jan/settings.json"));
+        let was = site.install_into(library, &old, &dirs);
+        let now = disk.join("llamacpp/models").join(was.strip_prefix(&models).unwrap());
+        std::fs::create_dir_all(now.parent().unwrap()).unwrap();
+        for file in std::fs::read_dir(was.parent().unwrap()).unwrap().flatten() {
+            std::fs::copy(file.path(), now.with_file_name(file.file_name())).unwrap();
+        }
+        move_data(&at, &disk);
+        assert!(is_ours(&was) && is_ours(&now));
+        (was, now)
+    };
+    let site = Site::default();
+
+    let mut library = crumpet_fetch::library::Library::default();
+    let (was, now) = moved(&site, &mut library);
+    let other = site.install_into(&mut library, &new, &dirs);
+    assert!(other.starts_with(&disk) && is_ours(&other) && !was.exists() && !now.exists());
+    assert!(library.library[0].left_behind.is_empty());
+    assert!(crate::install::remove_app(&dirs, &Default::default(), &library.library[0]) && !other.exists());
+
+    // Jan has the one it uses open: that one is remembered, though the library never named it.
+    let mut library = crumpet_fetch::library::Library::default();
+    let (was, now) = moved(&site, &mut library);
+    hold(&now);
+    let other = site.install_into(&mut library, &new, &dirs);
+    assert!(!was.exists() && is_ours(&now) && is_ours(&other));
+    assert_eq!(library.library[0].left_behind, [now.display().to_string()]);
+    // The app removed right then: it stays, with what is still here.
+    let entry = library.library[0].clone();
+    crate::install::remove_app(&dirs, &Default::default(), &entry);
+    assert!(!other.exists() && still_here(&dirs, &entry));
+    // And tried again it goes.
+    let_go(&now);
+    assert!(crate::install::remove_app(&dirs, &Default::default(), &entry) && !now.exists());
+
+    // The library remembers one by where it was before Jan's data moved.
+    let mut library = crumpet_fetch::library::Library::default();
+    let (was, now) = moved(&site, &mut library);
+    let other = site.install_into(&mut library, &Asset { url: old.url.replace("1B", "3B"), ..new }, &dirs);
+    std::fs::create_dir_all(now.parent().unwrap()).unwrap();
+    for (name, holds) in [("model.yml", ""), ("model.gguf", "GGUF."), (".crumpet", "")] {
+        std::fs::write(now.with_file_name(name), holds).unwrap();
+    }
+    library.library[0].left_behind = vec![was.display().to_string()];
+    hold(&now);
+    assert!(crate::install::clear_left_behind(&dirs, &library, None).is_empty(), "not forgotten while it is there");
+    let_go(&now);
+    assert_eq!(crate::install::clear_left_behind(&dirs, &library, None), [was.display().to_string()]);
+    assert!(!now.exists() && is_ours(&other));
+}
+
+/// The whole way: fetched, checked, put into the Jan that is here, opened and removed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_is_installed_opened_and_removed_as_an_app_is() {
+    use crumpet_fetch::told::Action;
+    let at = Folder::new("whole");
+    let dirs = dirs_in(&at, false);
+    let site = Site::default();
+    let install = |model: &Asset| site.install(model, &dirs);
+    let fetched = || site.0.lock().unwrap().len();
+    let sum = small_sum();
     let right = Asset { digest: Some(format!("sha256:{sum}")), ..llama() };
 
-    assert!(install(&right).is_err() && fetched() == 0, "without Jan nothing is fetched");
-    std::fs::create_dir_all(at.0.join("bin")).unwrap();
-    std::fs::write(at.0.join("bin/Jan-Desktop"), "").unwrap();
+    let missing = install(&right).unwrap_err().told("Llama");
+    assert!(matches!(&missing.action, Action::InstallFirst(first) if first.name == "Jan"), "{missing:?}");
+    assert_eq!(fetched(), 0, "without Jan nothing is fetched");
+    dirs_in(&at, true);
+    for name in ["\u{5343}\u{95ee}.gguf".to_string(), format!("{}.gguf", "a".repeat(200))] {
+        assert!(install(&Asset { name, ..right.clone() }).is_err() && fetched() == 0, "nor what has no place there");
+    }
     assert!(install(&Asset { digest: None, ..llama() }).is_err() && fetched() == 0, "nor what nobody vouches for");
     let models = at.0.join("share/Jan/data/llamacpp/models");
     assert!(install(&Asset { digest: Some(format!("sha256:{}", "0".repeat(64))), ..llama() }).is_err());
     assert!(!models.exists(), "one that is not what it should be never reaches Jan");
 
     let done = install(&right).unwrap();
+    // (Not in the downloads folder, where other programs may write.)
+    let parcels = site.0.lock().unwrap().clone();
+    assert!(parcels.iter().all(|to| to.starts_with(at.0.join("cache/models"))), "{parcels:?}");
     let listed = done.file.unwrap();
     assert!(done.store_managed && listed.starts_with(&models) && is_ours(&listed));
     assert_eq!(opener(&dirs).unwrap().0, at.0.join("bin/Jan-Desktop"));
+    // (A device only made up to be of another kind has none of what is here.)
+    let device = |name: &str| crumpet_fetch::platform::Platform::preset(name).unwrap();
+    assert!(Jan::on(&device("linux-x64-arch"), &dirs).is_some() && Jan::on(&device("windows-x64"), &dirs).is_none());
     assert!(crate::install::remove_placed(&dirs, &listed) && !listed.exists());
 
     // The person had Jan move its data to a larger disk, which copies all of it and leaves
@@ -251,7 +444,7 @@ fn a_model_is_installed_opened_and_removed_as_an_app_is() {
         std::fs::copy(file.path(), now.with_file_name(file.file_name())).unwrap();
     }
     let settings = at.0.join("share/Jan/settings.json");
-    std::fs::write(&settings, serde_json::json!({ "data_folder": disk }).to_string()).unwrap();
+    move_data(&at, &disk);
     assert_eq!(find(&dirs, &listed), Some(listed.clone()));
     let library = crumpet_fetch::library::Library::default();
     assert!(still_here(&dirs, &entry) && crate::install::remove_app(&dirs, &library, &entry));
@@ -269,16 +462,13 @@ fn a_model_is_installed_opened_and_removed_as_an_app_is() {
     let old = install(&right).unwrap().file.unwrap();
     let named = Asset { name: "Llama-3.2-1B-Instruct-Q4_K_M.gguf".into(), ..right.clone() };
     entry.path = Some(install(&named).unwrap().file.unwrap().display().to_string());
-    let own = old.with_file_name("model.gguf");
-    std::fs::remove_file(&own).unwrap();
-    std::fs::create_dir(&own).unwrap();
+    hold(&old);
     crate::install::replace_old(&dirs, &library, &mut entry, &old);
     assert_eq!(entry.left_behind, [old.display().to_string()]);
     let mut library = library;
     library.library.push(entry.clone());
     assert!(crate::install::clear_left_behind(&dirs, &library, None).is_empty() && is_ours(&old));
-    std::fs::remove_dir(&own).unwrap();
-    std::fs::write(&own, "GGUF.").unwrap();
+    let_go(&old);
     assert_eq!(crate::install::clear_left_behind(&dirs, &library, None), [old.display().to_string()]);
     assert!(!old.exists() && still_here(&dirs, &entry));
     assert!(crate::install::remove_app(&dirs, &Default::default(), &entry) && !still_here(&dirs, &entry));
