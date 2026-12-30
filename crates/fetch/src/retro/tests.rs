@@ -8,10 +8,17 @@ impl Folder {
         let path = std::env::temp_dir().join(format!("crumpet-retro-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
+        // (A Mac's folder for such things is behind a link.)
+        #[cfg(unix)]
+        let path = path.canonicalize().unwrap();
         Folder(path)
     }
+    pub(super) fn at(&self, file: &str) -> PathBuf {
+        file.split('/').fold(self.0.clone(), |path, part| path.join(part))
+    }
     pub(super) fn put(&self, file: &str, holds: &[u8]) -> PathBuf {
-        let path = self.0.join(file);
+        // (Part by part, as a folder that is read gives it: Windows writes another line between.)
+        let path = self.at(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, holds).unwrap();
         path
@@ -426,6 +433,51 @@ fn further_systems_are_found_where_they_are_asked_for() {
     let before = look(std::slice::from_ref(&folder.0));
     assert_eq!(listed(&before), [("Marble", "snes")]);
     assert_eq!(before.unknown.len(), 2, "a .cue and a .chd of no system it knows");
+}
+
+/// The beginning of a program for MS-DOS, or of one that is more than that.
+fn exe(kind: &[u8; 2]) -> Vec<u8> {
+    let mut file = b"MZ".to_vec();
+    file.resize(0x3c, 0);
+    file.extend(0x80_u32.to_le_bytes());
+    file.resize(0x80, 0);
+    file.extend(kind);
+    file
+}
+
+#[test]
+fn a_game_for_windows_is_none_for_ms_dos() {
+    let folder = Folder::new("pc");
+    for (file, holds) in [
+        ("pc/Harbour/Harbour.exe", exe(b"PE")),
+        ("pc/Harbour/play.bat", b"start Harbour.exe".to_vec()),
+        ("pc/Marble/MARBLE.EXE", exe(b"NE")),
+        ("pc/Loose.exe", exe(b"PE")),
+        ("pc/Drift/DRIFT.EXE", exe(b"LE")),
+        ("pc/Moss/MOSS.EXE", b"MZ".to_vec()),
+        ("pc/Moss/Launcher.exe", exe(b"PE")),
+        ("pc/Row/ROW.BAT", b"".to_vec()),
+        ("pc/TIDE.EXE", exe(&[0, 0])),
+    ] {
+        folder.put(file, &holds);
+    }
+    let shelf = look_at_all(std::slice::from_ref(&folder.0));
+    assert_eq!(listed(&shelf), [("Drift", "dos"), ("Moss", "dos"), ("Row", "dos"), ("TIDE", "dos")]);
+    let programs = folders::programs(&folder.at("pc/Moss"));
+    assert_eq!(programs, [folder.at("pc/Moss/MOSS.EXE")]);
+}
+
+#[test]
+fn one_games_own_folder_may_be_chosen() {
+    let folder = Folder::new("one");
+    folder.put("dos/Ember/EMBER.EXE", b"");
+    folder.put("dos/Ember/SETUP.EXE", b"");
+    folder.put("dos/More/Kite/KITE.EXE", b"");
+    let ember = look_at_all(&[folder.at("dos/Ember")]);
+    assert_eq!(listed(&ember), [("Ember", "dos")]);
+    assert_eq!(ember.games[0].path, folder.at("dos/Ember"));
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/More")])), [("Kite", "dos")]);
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember"), folder.at("dos")])).len(), 2);
 }
 
 #[test]

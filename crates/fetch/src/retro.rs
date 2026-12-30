@@ -176,7 +176,8 @@ fn what(path: &Path, folder: Option<&'static System>, asked: Asked) -> Is {
     let archive = ARCHIVES.contains(&ending.as_str());
     if let Some(system) = folder.filter(|system| system.takes(&ending) || archive) {
         return match ending.as_str() {
-            "md" if !says_sega(path) => Is::Nothing, // (not shown)
+            "md" if !says_sega(path) => Is::Nothing,            // (not shown)
+            "exe" if folders::for_windows(path) => Is::Nothing, // (not shown)
             _ => Is::Game(system),
         };
     }
@@ -199,12 +200,30 @@ fn what(path: &Path, folder: Option<&'static System>, asked: Asked) -> Is {
     Is::Nothing
 }
 
-/// The files a list of files names, as paths beside it.
+/// The most files read out of one list. (The largest there are name a hundred.)
+const PARTS: usize = 2000;
+
+/// The files a list of files names, as paths beside it; of a `.ccd`, which names none, the
+/// files that go with it.
 fn parts(list: &Path) -> Vec<PathBuf> {
     let Some(folder) = list.parent() else { return Vec::new() };
     let ending = ending(list);
     if ending == "ccd" {
-        return ["img", "sub", "cue"].map(|part| list.with_extension(part)).into();
+        // (".IMG" and ".Img" too: which small letters are capitals is counted through.)
+        let written = |part: &str, which: usize| -> String {
+            let letter = |(at, c): (usize, char)| if which >> at & 1 == 1 { c.to_ascii_uppercase() } else { c };
+            part.chars().enumerate().map(letter).collect()
+        };
+        let there = |part: &'static str| {
+            (0..8).map(move |which| list.with_extension(written(part, which))).filter(|path| path.is_file())
+        };
+        let mut found: Vec<PathBuf> = there("img").collect();
+        if found.is_empty() {
+            // (The one it cannot be without: said to be missing.)
+            found.push(list.with_extension("img"));
+        }
+        found.extend(there("sub").chain(there("cue")));
+        return found;
     }
     // (A list is short; something else that ends so is not read whole.)
     if std::fs::metadata(list).map_or(true, |about| about.len() > 1 << 20) {
@@ -225,10 +244,15 @@ fn parts(list: &Path) -> Vec<PathBuf> {
             }
             // 1 0 4 2352 track01.bin 0
             "gdi" => quoted().or_else(|| line.split_whitespace().nth(4).map(str::to_string)),
-            _ => quoted(),
+            // DATAFILE "track 1.bin" 04:02:10. (Of a disc's text, too, much is between quotes.)
+            _ => {
+                let word = line.split(|c: char| c.is_whitespace() || c == '"').next()?;
+                let files = ["FILE", "DATAFILE", "AUDIOFILE"].iter().any(|file| word.eq_ignore_ascii_case(file));
+                files.then(quoted).flatten()
+            }
         }
     };
-    text.lines().filter_map(named).map(|name| folder.join(name.replace('\\', "/"))).collect()
+    text.lines().filter_map(named).take(PARTS).map(|name| folder.join(name.replace('\\', "/"))).collect()
 }
 
 /// The disc a file says it is: "(Disc 2)", "(Disk 2 of 3)", "(CD2)".
@@ -309,11 +333,14 @@ fn gather(folders: &[PathBuf], asked: Asked) -> Shelf {
     let mut wholes: Vec<folders::Whole> = Vec::new();
     for folder in folders {
         match folder.is_dir() {
-            // (Someone may choose the folder of one game.)
-            true => match asked.0.then(|| folders::whole(folder, None)).flatten() {
-                Some(game) => wholes.push(game),
-                None => waiting.push((folder.clone(), start(folder), 0)),
-            },
+            // (Someone may choose the folder of one game: "dos/Ember".)
+            true => {
+                let holder = of_folder(folder, asked).is_none().then(|| start(folder)).flatten();
+                match asked.0.then(|| folders::whole(folder, holder)).flatten() {
+                    Some(game) => wholes.push(game),
+                    None => waiting.push((folder.clone(), start(folder), 0)),
+                }
+            }
             false => shelf.missing.push(folder.clone()),
         }
     }
@@ -322,6 +349,8 @@ fn gather(folders: &[PathBuf], asked: Asked) -> Shelf {
         if !std::fs::canonicalize(&folder).is_ok_and(|real| seen.insert(real)) {
             continue;
         }
+        // (A .bat that lies with a game for Windows is none for MS-DOS.)
+        let no_dos = system.is_some_and(|system| system.key == "dos") && folders::programs(&folder).is_empty();
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -352,6 +381,9 @@ fn gather(folders: &[PathBuf], asked: Asked) -> Shelf {
                 shelf.too_many = true;
                 waiting.clear();
                 break;
+            }
+            if no_dos && folders::PROGRAMS.contains(&ending(&path).as_str()) {
+                continue;
             }
             let is = what(&path, system, asked);
             if !matches!(is, Is::Nothing) && LISTS.contains(&ending(&path).as_str()) {
