@@ -307,7 +307,7 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
     #[derive(Deserialize)]
     struct Sections {
         #[serde(rename = "Directory", default)]
-        all: Vec<Section>,
+        all: Vec<serde_json::Value>,
     }
     #[derive(Deserialize)]
     struct Section {
@@ -341,7 +341,9 @@ fn of_plex(http: &dyn Http, server: &Server) -> Result<Vec<Item>> {
     let get = |path: &str| ask_plex(http, &server.address, path, &server.device, &server.token);
     let sections: Answer<Sections> = serde_json::from_str(&get("/library/sections")?)?;
     let mut items = Read::default();
-    for section in sections.inside.all {
+    // (A library that is not as expected does not lose the others.)
+    let all = sections.inside.all.iter().filter_map(|section| Section::deserialize(section).ok());
+    for section in all {
         let kind = match section.kind.as_str() {
             "movie" => Kind::Movie, // (not shown)
             "show" => Kind::Show,   // (not shown)

@@ -3,8 +3,8 @@
 //!
 //! Scanning needs a camera. For whoever has none at hand, or sits at a computer, the TV
 //! also shows the address of the same small page ([`crate::sealed::PAGE`]) and sixteen
-//! letters to type into it. Both lead to the same place: the page, a key only this TV
-//! has, and the TV's own address on the home network. See `sealed` for what the page does
+//! letters to type into it. Both lead to the same place: the page, a key of this TV's
+//! alone, and the TV's own address on the home network. See `sealed` for what the page does
 //! with them and what that rests on.
 //!
 //! **What the sixteen letters hold** (80 bits, the first letter first, five bits a letter):
@@ -30,10 +30,21 @@
 //! sent. Finding it within the ten minutes that the code is good takes thousands of cards.
 //!
 //! That last comfort is not there for a key ([`What::Streaming`]) or the password of a server
-//! ([`What::Server`]): those stay good. The key can be renewed at Movie of the Night and only
-//! looks up what is on where. The password goes to the server next, and to one at a plain
-//! `http` address it goes over the same network unsealed, which no sealing here can mend; to
-//! one at an `https` address the scanned code is the safer of the two ways.
+//! ([`What::Server`]): those stay good (`What::lasts`). Scanned, they are sealed to a public
+//! key of the TV's, and nothing that goes by or stays behind opens them (see `sealed`). Sixteen
+//! letters have no room for one, so typed they are sealed with the key made of the letters:
+//!
+//! - What the history of the phone or computer keeps is the page's address with nothing after
+//!   it, for the letters are typed into a box, and the TV's address with the place asked for
+//!   and the sealed words. No key is in there. But it is the same that goes by on the network,
+//!   so secrets can be tried against it at the same cost, and for as long as the history is
+//!   kept.
+//! - So for these two the scanned code is the safer of the two ways, by far at a `10` address.
+//!
+//! The key can be renewed at Movie of the Night and only looks up what is on where. The
+//! password goes to the server next, and to one at a plain `http` address it goes over the
+//! same network unsealed, which no sealing here can mend.
+//!
 //! Somebody guessing at the TV itself is hung up on after a few tries (`handoff`).
 //!
 //! **Steam** needs none of that: its sign-in is approved in Steam's own app, at an address
@@ -130,6 +141,16 @@ impl What {
         }
     }
 
+    /// Does what the phone sends stay good for long after? Then it is sealed so that nothing in
+    /// the phone's history opens it ([`Seal::lasting`]). The page's script says the same of each.
+    fn lasts(self) -> bool {
+        match self {
+            // (A one-time code, used up a moment later.)
+            What::Gog | What::Epic | What::Amazon => false,
+            What::Streaming | What::Server => true,
+        }
+    }
+
     /// What came from the phone, as the store's own sign-in window would have handed it
     /// back; `None` for what is no answer of that store's.
     fn answer(self, seal: &Seal, words: &str) -> Option<String> {
@@ -137,7 +158,7 @@ impl What {
             What::Gog => gog_account::code_of(&serde_json::json!({ "code": words }).to_string()),
             What::Epic => epic_account::code_of(words),
             What::Amazon => {
-                let (serial, verifier) = amazon(seal.key());
+                let (serial, verifier) = amazon(seal.key()?);
                 let line = serde_json::json!({ "code": words, "serial": serial, "verifier": verifier }).to_string();
                 crate::amazon_account::signed_in(&line).map(|_| line)
             }
@@ -278,7 +299,8 @@ impl FromPhone {
         if !reached_by_the_page(ip) {
             return Err(std::io::Error::other("no home network")); // (not shown)
         }
-        let seal = Seal::new().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let seal = if what.lasts() { Seal::lasting(what.name()) } else { Seal::new() };
+        let seal = seal.map_err(|e| std::io::Error::other(e.to_string()))?;
         let waiting = handoff::start_on(ip, page.clone())?;
         let address = seal.address(waiting.url().trim_start_matches("http://"), what.name(), language);
         let typed = type_in(ip, what, &page);

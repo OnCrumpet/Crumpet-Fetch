@@ -11,7 +11,8 @@
   Quick Connect or a code where the server has it.
 - Where a TV shows codes for signing in on another device, there are two more kinds: the
   person's own key for streaming services, and the address, name and password of their own
-  server (`phone::What::Streaming`, `phone::What::Server`).
+  server (`phone::What::Streaming`, `phone::What::Server`). Those are good for a long time,
+  so what the scanned code leaves behind on the other device does not open them.
 - `watch::front` has what every app's page of movies and TV shows and in what order, the
   services switched off and the watchlist, kept beside the shared library for all of them.
 - `Http::get_with_key` sends a key in a header, never to another address and never kept.
