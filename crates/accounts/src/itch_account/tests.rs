@@ -34,6 +34,9 @@ impl Http for Itch {
     }
     fn post_form(&self, url: &str, body: &str) -> Result<String> {
         self.note(format!("{url} {body}"));
+        if body.contains("token=offline") {
+            return Err(Error::Network("no network".into()));
+        }
         Ok("{}".into())
     }
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
@@ -107,7 +110,9 @@ fn a_browser_comes_back_with_the_code_and_only_the_answer_to_this_sign_in_is_tak
     let waiting = InBrowser::start("app-1", "Signed <in>.", "Not signed in.").unwrap();
     let address = waiting.address();
     assert!(address.starts_with("https://itch.io/user/oauth?"), "{address}");
-    assert_eq!((part(&address, "client_id"), part(&address, "scope")), ("app-1".into(), SCOPES.to_string()));
+    // (Written out: more than this is asked for only on purpose.)
+    let allowed = "profile:me profile:owned game:view:uploads";
+    assert_eq!((part(&address, "client_id"), part(&address, "scope")), ("app-1".into(), allowed.to_string()));
     assert_eq!(
         (part(&address, "response_type"), part(&address, "code_challenge_method")),
         ("code".into(), "S256".into())
@@ -162,8 +167,10 @@ fn a_tv_is_signed_in_from_a_phone_that_pastes_the_code() {
         link: "Open itch.io".into(),
         send: "Send".into(),
         done: "Sent.".into(),
+        not_it: "That is not it.".into(),
     };
-    let tv = OnPhone::start_on(IpAddr::V4(Ipv4Addr::LOCALHOST), "app-1", words).unwrap();
+    let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let tv = OnPhone::start_on(here, "app-1", words.clone()).unwrap();
     let page = open(tv.address());
     assert_eq!(part(&tv.sign_in_address(), "redirect_uri"), "urn:ietf:wg:oauth:2.0:oob");
     assert!(page.contains(&tv.sign_in_address().replace('&', "&amp;")), "{page}");
@@ -175,12 +182,19 @@ fn a_tv_is_signed_in_from_a_phone_that_pastes_the_code() {
         write!(stream, "POST /{path} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
         let mut answer = String::new();
         stream.read_to_string(&mut answer).unwrap();
-        assert!(answer.contains("Sent."), "{answer}");
+        answer
     };
-    // The page stays for the right one after a wrong one.
-    send("I pasted the wrong thing");
-    send(" right-code \n");
+    // A wrong one is not said to be sent, and has the box again for the right one.
+    let wrong = send("I pasted the wrong thing");
+    assert!(wrong.contains("That is not it.") && wrong.contains("<textarea") && !wrong.contains("Sent."), "{wrong}");
+    assert!(send(" right-code \n").contains("Sent."));
     let code = soon(|| tv.take()).unwrap();
+    assert!(!tv.ran_out());
+    // Out of time, it says so, as the sign-in in a browser does.
+    let late = OnPhone::start_for(Duration::ZERO, here, "app-1", words).unwrap();
+    assert!(soon(|| late.ran_out().then_some(())).is_some());
+    let late = InBrowser::start_for(Duration::ZERO, "app-1", "", "").unwrap();
+    assert!(soon(|| late.ran_out().then_some(())).is_some());
     assert_eq!((code.as_str(), tv.key(&Itch::default(), &code).unwrap().as_str()), ("right-code", KEY));
 }
 
@@ -246,4 +260,63 @@ fn signing_out_has_itch_forget_the_key() {
     sign_out(&http, "app-1", KEY).unwrap();
     let asked = http.asked.lock().unwrap().clone();
     assert_eq!(asked, [format!("https://api.itch.io/oauth/revoke token={KEY}&client_id=app-1")]);
+    assert!(sign_out(&http, "app-1", "offline-key").is_err(), "itch.io was not told, which is not said to be done");
+}
+
+#[test]
+fn a_later_page_that_fails_is_not_the_end_of_what_is_owned() {
+    struct Half(Itch);
+    impl Http for Half {
+        fn get(&self, url: &str) -> Result<String> {
+            self.0.get(url)
+        }
+        fn download(&self, u: &str, d: &Path, p: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            self.0.download(u, d, p)
+        }
+        fn get_signed(&self, url: &str, by: &str) -> Result<String> {
+            match url.contains("page=2&") {
+                true => Err(Error::Network(url.into())),
+                false => self.0.get_signed(url, by),
+            }
+        }
+    }
+    assert!(super::account(&Half(Itch::default()), KEY, &|| true).is_err());
+}
+
+#[test]
+fn the_way_back_from_the_browser_is_this_devices_alone_and_ends_with_the_sign_in() {
+    let waiting = InBrowser::start("app-1", "a", "b").unwrap();
+    let back = part(&waiting.address(), "redirect_uri");
+    let port: u16 = back.rsplit_once(':').unwrap().1.split('/').next().unwrap().parse().unwrap();
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    // Another of this machine's own addresses (all of 127.0.0.0/8 are, on Linux).
+    #[cfg(target_os = "linux")]
+    assert!(TcpStream::connect(("127.0.0.2", port)).is_err());
+    drop(waiting);
+    assert!(soon(|| TcpStream::connect(("127.0.0.1", port)).is_err().then_some(())).is_some(), "still open");
+}
+
+#[test]
+fn an_error_does_not_say_what_was_bought() {
+    struct Down;
+    impl Http for Down {
+        fn get(&self, url: &str) -> Result<String> {
+            panic!("{url}")
+        }
+        fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            panic!("{url}")
+        }
+        fn get_signed(&self, url: &str, _: &str) -> Result<String> {
+            Err(Error::Status { code: 503, url: url.into() })
+        }
+        fn signed_leads_to(&self, url: &str, _: &str) -> Result<String> {
+            Err(Error::Parse(format!("{url} leads nowhere")))
+        }
+    }
+    let file = ItchDownload { game: 7, upload: 81, download_key: 9127, os: Os::Linux };
+    let asked = Files::new(Arc::new(Down), KEY.into()).files(7, Some(9127)).unwrap_err();
+    for error in [asked, file_address(&Down, KEY, &file).unwrap_err()] {
+        let said = format!("{error:?} {:?}", error.told("Glasswing"));
+        assert!(said.contains("api.itch.io") && !said.contains("9127"), "{said}");
+    }
 }

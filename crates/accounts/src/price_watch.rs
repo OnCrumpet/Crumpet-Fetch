@@ -109,6 +109,44 @@ pub fn remember(prices: &[Price], record: &Path) {
 mod tests {
     use super::*;
 
+    /// itch.io among the stores that are asked, a game's page at a time.
+    #[test]
+    fn a_favourite_from_itch_is_asked_its_price() {
+        struct Site;
+        impl crumpet_fetch::http::Http for Site {
+            fn get(&self, url: &str) -> crumpet_fetch::error::Result<String> {
+                match url {
+                    "https://glasswing.itch.io/tidewater/data.json" => {
+                        Ok(r#"{"id":7,"title":"Tidewater","price":"$3.99",
+                        "original_price":"$4.99","sale":{"id":1,"rate":20,"end_date":"2027-01-05 18:00:00"}}"#
+                            .into())
+                    }
+                    _ => Err(crumpet_fetch::error::Error::NotFound(url.into())),
+                }
+            }
+            fn download(
+                &self,
+                url: &str,
+                _: &Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> crumpet_fetch::error::Result<String> {
+                Err(crumpet_fetch::error::Error::NotFound(url.into()))
+            }
+        }
+        let platform = crumpet_fetch::platform::Platform::preset("linux-x64-debian").unwrap();
+        let catalog = Catalog::with_sources(
+            platform.clone(),
+            std::sync::Arc::new(Site),
+            vec![std::sync::Arc::new(crumpet_fetch::source::itch::Itch::new(std::sync::Arc::new(Site), &platform))],
+            Default::default(),
+        );
+        let id = AppId::new(SourceKind::Itch, "glasswing/tidewater");
+        let marked = Favourite::of(&crumpet_fetch::model::AppSummary::new(id, "Tidewater"));
+        let found = prices(&catalog, &[&marked]);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].price.as_str(), found[0].cut()), ("$3.99", 20));
+    }
+
     fn price(id: &str, percent: u8) -> Price {
         Price {
             id: id.into(),

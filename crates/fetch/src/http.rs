@@ -910,6 +910,32 @@ fn host_of(url: &str) -> String {
     rest.split(['/', '?', '#']).next().unwrap_or(rest).rsplit('@').next().unwrap_or("").to_string()
 }
 
+/// An error of fetching `url`, naming only the place it is at: for an address that opens
+/// something to whoever has it, which is not to be shown on a page or kept in a log.
+pub fn naming_its_host_only(error: Error, url: &str) -> Error {
+    let host = host_of(url);
+    let without = |said: String| said.replace(url, &host);
+    match error {
+        Error::Status { code, url } => Error::Status { code, url: host_of(&url) },
+        Error::Network(said) => Error::Network(without(said)),
+        Error::NotFound(said) => Error::NotFound(without(said)),
+        Error::Parse(said) => Error::Parse(without(said)),
+        Error::Unsupported(said) => Error::Unsupported(without(said)),
+        other => other,
+    }
+}
+
+/// [`Http::download_resuming`] from an address that is a key of sorts (see
+/// [`naming_its_host_only`]).
+pub fn download_signed(
+    http: &dyn Http,
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<String> {
+    http.download_resuming(url, dest, progress).map_err(|e| naming_its_host_only(e, url))
+}
+
 /// A sentence a person can act on, instead of the HTTP library's internals.
 #[cfg(feature = "net")]
 fn describe_transport_error(url: &str, error: &ureq::Error) -> String {

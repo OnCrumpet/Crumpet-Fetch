@@ -701,6 +701,12 @@ impl Source for Itch {
         Ok(app)
     }
 
+    /// (Only what itch.io answered: of a game whose page cannot be read, no price is known.)
+    fn prices(&self, keys: &[String]) -> Vec<(String, Option<String>, Option<Discount>)> {
+        let said = |key: &String| self.data(key).ok().map(|data| (key.clone(), data.price, data.discount));
+        keys.iter().filter_map(said).collect()
+    }
+
     fn about(&self, key: &str) -> Result<Option<String>> {
         let said = self.put_together(key, None).map(|app| app.summary);
         Ok(said.filter(|text| !text.is_empty()))

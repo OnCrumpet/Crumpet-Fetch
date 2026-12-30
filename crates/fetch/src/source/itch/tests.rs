@@ -354,6 +354,7 @@ fn what_is_owned_is_found_by_name_and_keeps_its_page_when_itch_has_none() {
     let shown = shop.details(&id).unwrap();
     assert!(shown.summary.adult && shown.summary.name.starts_with("Reef"), "{:?}", shown.summary);
     assert!(matches!(shop.check_update(&id, "1.2"), crate::catalog::UpdateStatus::Available { .. }));
+    assert!(shop.prices(SourceKind::Itch, &["glasswing/reef".into()]).is_empty(), "not a price of nothing");
     assert!(shop.details(&AppId::new(SourceKind::Itch, "glasswing/none")).is_err(), "not theirs, and not there");
 }
 
