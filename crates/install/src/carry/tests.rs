@@ -629,17 +629,15 @@ fn what_comes_through_flatpak_has_flatpak_before_it() {
         let catalog = Catalog::new(platform.clone(), http, Default::default());
         let found = look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).unwrap();
         assert_eq!(found.option.plan.action, Action::Flatpak);
-        let needs = first::missing(
-            &first.any[0],
-            &found.option,
-            &platform,
-            &dirs,
-            &[crumpet_fetch::model::SourceKind::Apt],
-            false,
-        );
+        let needs = first::missing(&first.any[0], &found.option, &platform, &dirs, &[SourceKind::Apt], false);
         let any = needs.map(|needs| needs.any.iter().map(AppId::to_string).collect::<Vec<_>>());
         assert_eq!(any, (!flatpak).then(|| vec!["apt:flatpak".to_string()]));
     }
+    // The person switched Flathub off: it is not brought in by another door.
+    let http = Arc::new(crumpet_fetch::demo::DemoHttp);
+    let mut catalog = Catalog::new(platform(false), http, Default::default());
+    catalog.disabled = vec![SourceKind::Flathub];
+    assert!(look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).is_err());
     let brings = |id: &str| needs::brings_a_source(&AppId::parse(id).unwrap());
     assert_eq!((brings("apt:flatpak"), brings("apt:snapd")), (Some(Helper::Flatpak), Some(Helper::Snapd)));
     assert_eq!((brings("apt:steam"), brings("github:flatpak/flatpak")), (None, None));
