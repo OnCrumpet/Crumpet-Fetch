@@ -591,6 +591,18 @@ fn aur_search_and_info_parse_the_documented_shape() {
     assert!(server.requests().iter().all(|(_, headers)| !headers.contains_key("authorization")));
 }
 
+/// The other names an app may be packaged under, all in one question.
+#[test]
+fn the_aur_is_asked_once_for_an_apps_other_packages() {
+    let asked = "/rpc/v5/info?arg[]=paru-bin&arg[]=paru-appimage&arg[]=paru-git&arg[]=paru-svn&arg[]=paru-hg";
+    let answer = fixture("aur_info.json").replace(r#""Name": "paru""#, r#""Name": "paru-bin""#);
+    let server = Server::start(vec![(asked, Reply::json(&answer))]);
+    let found = aur(&server).packagings("paru");
+    assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["aur:paru-bin"]);
+    assert_eq!(server.requests().len(), 1);
+    assert!(aur(&Server::start(vec![])).packagings("paru").is_empty(), "one that fails has nothing to say");
+}
+
 #[test]
 fn an_aur_search_costs_one_request() {
     let server = Server::start(vec![("/rpc/v5/search/paru?by=name-desc", Reply::json(&fixture("aur_search.json")))]);

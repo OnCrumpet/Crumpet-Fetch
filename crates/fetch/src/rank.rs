@@ -242,9 +242,12 @@ pub fn is_named(query: &str, app: &AppSummary) -> bool {
 
 /// Is it built from its makers' newest code, not from a release: the AUR's
 /// "alacritty-git"? Never what someone who typed "alacritty" means.
-fn from_newest_code(app: &AppSummary) -> bool {
+pub(crate) fn from_newest_code(app: &AppSummary) -> bool {
     matches!(app.id.source, SourceKind::Aur | SourceKind::Pacman)
-        && [app.name.as_str(), &app.id.key].iter().any(|name| name.to_lowercase().ends_with("-git"))
+        && [app.name.as_str(), &app.id.key]
+            .iter()
+            .any(|name| ["-git", "-svn", "-hg"].iter().any(|end| name.to_lowercase().ends_with(end)))
+    // (not shown)
 }
 
 /// Does the name of this app hold every word that was typed, as whole words?

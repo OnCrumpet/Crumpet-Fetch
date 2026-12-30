@@ -451,6 +451,13 @@ pub trait Source: Send + Sync {
         Ok(())
     }
 
+    /// The other packages this source may have of the same app, packaged another way
+    /// ("brave" and "brave-bin"): asked for by name, and not yet known to be the same app
+    /// (see `merge::same_app`). Empty for a source that has one package of each app.
+    fn packagings(&self, _key: &str) -> Vec<AppSummary> {
+        Vec::new()
+    }
+
     /// The newest version the source has of each of these, for the ones it knows.
     /// One at a time unless the source can be asked about several at once.
     fn versions(&self, keys: &[String]) -> Vec<(String, String)> {
