@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OnCrumpet/Crumpet-Fetch
-          ref: COMMIT
+          ref: d53dc94b1066bafabcd3eae8647a8064cf14c7c3
           sparse-checkout: |
             scripts/music.py
             scripts/music-listeners.py
