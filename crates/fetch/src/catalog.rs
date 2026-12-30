@@ -1594,14 +1594,16 @@ impl Catalog {
     /// may show them: each as its own source tells of it. Where anybody can publish anything
     /// (a code host), only what is on the list people chose: it takes three accounts to say
     /// that an app works, and nobody is to get a project of theirs onto everyone's home page
-    /// with three.
+    /// with three. (GitHub allows sixty questions an hour to a network where nobody is signed
+    /// in: those are kept for what the person asks for.)
     pub fn said_to_work(&self, known: &crate::works_with::Known, most: usize) -> Vec<AppSummary> {
         let used = self.active_sources();
         let vouched = |id: &AppId| !id.source.is_forge() || crate::index::chosen_by_people(id);
+        let spared = |id: &AppId| id.source == SourceKind::GitHub && !self.http.github_signed_in();
         let from: Vec<AppId> = known
             .suited(&self.platform)
             .into_iter()
-            .filter(|id| used.contains(&id.source) && vouched(id))
+            .filter(|id| used.contains(&id.source) && vouched(id) && !spared(id))
             .take(most)
             .collect();
         let apps = std::thread::scope(|scope| {

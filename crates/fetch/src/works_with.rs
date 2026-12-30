@@ -4,7 +4,7 @@
 //! Whoever uses a Crumpet client is asked about the apps on their device, one short
 //! question at a time ([`asked_on`]). What they answer is a comment under their own
 //! GitHub name in a public repository ([`send`]), where a job counts everyone's latest
-//! word every hour and publishes the counts as one list ([`LIST`]). A client fetches the
+//! word soon after and publishes the counts as one list ([`LIST`]). A client fetches the
 //! whole list once a day ([`load`]): nobody learns which app's page a person opens.
 //!
 //! It is people's word, and stays apart from its makers' (`model::Controls`) and from
@@ -309,7 +309,9 @@ impl Known {
 
     /// What people say of the app for one question, on a device like this one. Counted
     /// from the newest version back, until enough agree. (Two that say different things
-    /// of different versions: what is said of the newer one goes first.)
+    /// of different versions: what is said of the newer one goes first.) What is said of
+    /// the one `offered` and of any newer one is judged together: three who try a beta, or
+    /// make up a version, do not overrule everyone who has the one there is.
     pub fn said(&self, id: &AppId, control: Control, offered: Option<&str>, platform: &Platform) -> Option<Said> {
         let here = device_of(platform)?;
         let mut rows = self.rows(id, control, &here);
@@ -324,6 +326,9 @@ impl Known {
             let last = newest.get(row.version.as_str()).copied().unwrap_or_default();
             Reverse((crate::version::numbers(&row.version), last.to_string(), row.version.clone()))
         });
+        // (Moved to the front as they are: one without numbers can be the one offered.)
+        let is_offered = |row: &Row| age(&row.version, offered) == Age::Current;
+        rows.sort_by_key(|row| !is_offered(row));
         let mut count = Count::default();
         let mut now = Count::default();
         let mut last = "";
@@ -331,12 +336,11 @@ impl Known {
         while let Some(row) = rows.next() {
             count.add(row);
             last = last.max(row.last.as_str());
-            let of_offered = age(&row.version, offered) == Age::Current;
-            if of_offered {
+            if is_offered(row) {
                 now.add(row);
             }
             // (Every row of one version before it is judged: a TV's and a desk's.)
-            if rows.peek().is_some_and(|next| next.version == row.version) {
+            if rows.peek().is_some_and(|next| next.version == row.version || (is_offered(row) && is_offered(next))) {
                 continue;
             }
             let Some((verdict, so)) = count.verdict() else { continue };
@@ -368,18 +372,24 @@ impl Known {
     /// controller, on a handheld with the controller it has? (An answer about an older
     /// version counts: it most likely still can.)
     pub fn suits(&self, id: &AppId, platform: &Platform) -> bool {
-        asked_on(platform)
-            .iter()
-            .any(|control| self.said(id, *control, None, platform).is_some_and(|said| said.verdict == Verdict::Works))
+        asked_on(platform).iter().any(|control| self.works(id, *control, platform).is_some())
+    }
+
+    /// How many say it works, where enough do. Which version is offered is not known here, so
+    /// three who name one that nobody else has must not have most people against them.
+    fn works(&self, id: &AppId, control: Control, platform: &Platform) -> Option<u32> {
+        let said = self.said(id, control, None, platform).filter(|said| said.verdict == Verdict::Works)?;
+        let mut all = Count::default();
+        self.rows(id, control, &device_of(platform)?).into_iter().for_each(|row| all.add(row));
+        (all.no <= all.yes.saturating_add(all.partly)).then_some(said.so)
     }
 
     /// The apps people say can be used on this device, those most say it of first.
     pub fn suited(&self, platform: &Platform) -> Vec<AppId> {
         let mut found: Vec<(u32, AppId)> = Vec::new();
         for id in self.apps.values().filter_map(|kept| AppId::parse(&kept.id)) {
-            let said = |control: &Control| self.said(&id, *control, None, platform);
-            let works = asked_on(platform).iter().filter_map(said).filter(|said| said.verdict == Verdict::Works);
-            if let Some(most) = works.map(|said| said.so).max() {
+            let works = asked_on(platform).iter().filter_map(|control| self.works(&id, *control, platform));
+            if let Some(most) = works.max() {
                 found.push((most, id));
             }
         }
@@ -433,9 +443,10 @@ impl Answer {
 }
 
 /// Post an answer under the person's own GitHub account: as a comment on the app's issue,
-/// or, for an app that has none yet, as a new one that others' answers then go to. (Two
-/// people may open one at the same moment. Both are counted, and the older is the one the
-/// list names from then on.)
+/// or, for an app that has none yet, as a new one that others' answers then go to. (The list
+/// can be a day old, so GitHub is asked for the newest issues first: only two people at the
+/// same moment open one each. Both are counted, and the older is the one the list names from
+/// then on.)
 ///
 /// `known` is the list as [`listed`] reads it, which says which issue is the app's. `opened`
 /// is the one an answer of this device's own opened, which the list may not have yet.
@@ -465,7 +476,15 @@ pub fn send(http: &dyn Http, token: &str, known: &Known, answer: &Answer, opened
     // and not another new one for every answer.)
     let opened = opened.filter(|issue| *issue != 0);
     let listed = known.issue(&answer.app);
-    for issue in listed.into_iter().chain(opened.filter(|issue| Some(*issue) != listed)) {
+    let mut tried = Vec::new();
+    loop {
+        let known = [listed, opened].into_iter().flatten().find(|issue| !tried.contains(issue));
+        let next = match known {
+            None => newest(http, token, &answer.app, &tried)?,
+            issue => issue,
+        };
+        let Some(issue) = next else { break };
+        tried.push(issue);
         let url = format!("{ISSUES}/{issue}/comments");
         match post(&url, serde_json::json!({ "body": answer.body() })) {
             Ok(_) => return Ok(issue),
@@ -482,6 +501,25 @@ pub fn send(http: &dyn Http, token: &str, known: &Known, answer: &Answer, opened
         0 => Err(Error::Parse("GitHub's answer was not in the expected form".to_string())),
         number => Ok(number),
     }
+}
+
+/// The app's issue among those opened last, which the list may not have yet: the oldest one
+/// that is not among those `tried`.
+fn newest(http: &dyn Http, token: &str, app: &AppId, tried: &[u64]) -> Result<Option<u64>> {
+    #[derive(Deserialize)]
+    struct Issue {
+        number: u64,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        locked: bool,
+    }
+    let url = format!("{ISSUES}?state=all&sort=created&direction=desc&per_page=100");
+    let said = http.get_signed(&url, &format!("Bearer {}", token.trim()))?; // (not shown)
+    let issues: Vec<Issue> = serde_json::from_str(&said)?;
+    let named = |issue: &Issue| issue.title.trim().eq_ignore_ascii_case(&app.to_string());
+    let free = issues.iter().filter(|issue| named(issue) && !issue.locked && !tried.contains(&issue.number));
+    Ok(free.map(|issue| issue.number).min())
 }
 
 /// What to do about an answer that was not taken.

@@ -1839,6 +1839,10 @@ impl Http for DemoHttp {
         if url == "https://api.github.com/user" && authorization == "Bearer demo-token" {
             return Ok(json!({ "login": "demo-person" }).to_string());
         }
+        // The apps somebody opened an issue about lately: none.
+        if url.starts_with(crate::works_with::ISSUES) && authorization == "Bearer demo-token" {
+            return Ok("[]".to_string());
+        }
         // What the fictional GOG account owns, told to whoever shows its key.
         if url == crate::account::gog::OWNED_URL && authorization == "Bearer demo-gog-key" {
             return Ok(json!({ "owned": [1207658924u64, 1495134320u64] }).to_string());

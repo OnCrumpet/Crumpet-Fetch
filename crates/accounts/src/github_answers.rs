@@ -11,7 +11,7 @@
 //! pair when it is needed ([`renew`]). Each works once: the new pair has to be kept before
 //! it is used.
 //!
-//! [Run against a stand-in for GitHub only, so far.]
+//! Run for real on 30 December 2026: the sign-in, a renewal and an answer.
 
 use crate::github_login::{poll_as, start_as, DeviceCode, Poll, TOKEN_URL};
 use crumpet_fetch::error::{Error, Result};
@@ -100,8 +100,11 @@ pub fn renew(http: &dyn Http, key: &Key, now: u64) -> Result<Option<Key>> {
         error: Option<String>,
     }
     match serde_json::from_str::<Refused>(&said)?.error.as_deref() {
-        // (Another reason is no word on the key: it is kept, and tried again later.)
+        // (The last three: GitHub does not take the key from this app any more, and trying
+        // again would never end.)
         Some("bad_refresh_token") => Ok(None), // (not shown)
+        Some("incorrect_client_credentials" | "unauthorized_client" | "unsupported_grant_type") => Ok(None), // (not shown)
+        // (Another reason is no word on the key: it is kept, and tried again later.)
         Some(other) => Err(Error::Unsupported(format!("GitHub would not renew the sign-in: {other}"))),
         None => key_in(&said, now).map(|new| Some(Key { name: key.name.clone(), ..new })),
     }

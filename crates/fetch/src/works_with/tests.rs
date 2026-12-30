@@ -82,6 +82,20 @@ fn a_small_update_is_not_another_version() {
 }
 
 #[test]
+fn a_version_nobody_else_has_overrules_nobody() {
+    // Three made it up, or have a beta: the many who have the one there is are heard with them.
+    let (many, three) = ((TV, REMOTE, "1.2", 500, 0, 0), (TV, REMOTE, "999", 0, 0, 3));
+    let said = on_tv(&[many, three], "1.2").unwrap();
+    assert_eq!((said.verdict, said.so, said.of, said.age), (Verdict::Works, 500, 503, Age::Current));
+    // Nor does it get an app that does not work onto everyone's Home.
+    let bad = known_of(APP, &[(TV, REMOTE, "1.2", 0, 0, 40), (TV, REMOTE, "999", 3, 0, 0)]);
+    assert!(!bad.suits(&app(), &on(TV)) && bad.suited(&on(TV)).is_empty());
+    // One that a few could not use before, and can now, does get there.
+    let mended = known_of(APP, &[(TV, REMOTE, "1.2", 0, 0, 3), (TV, REMOTE, "2.0", 4, 0, 0)]);
+    assert!(mended.suits(&app(), &on(TV)));
+}
+
+#[test]
 fn versions_nobody_can_order_do_no_harm() {
     // (An order that is none makes a sort stop the program.)
     let mut rows: Vec<Told> = Vec::new();
@@ -182,6 +196,14 @@ struct GitHub {
     /// The issue that nobody can write on, and what GitHub says of it.
     gone: u64,
     says: u16,
+    /// The issues opened last, as GitHub lists them.
+    newest: &'static str,
+}
+
+impl GitHub {
+    fn with(gone: u64, says: u16) -> GitHub {
+        GitHub { sent: Default::default(), gone, says, newest: "[]" }
+    }
 }
 
 impl Http for GitHub {
@@ -190,6 +212,10 @@ impl Http for GitHub {
     }
     fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
         unreachable!()
+    }
+    fn get_signed(&self, url: &str, _: &str) -> Result<String> {
+        assert!(url.starts_with(&format!("{ISSUES}?state=all&sort=created")), "{url}");
+        Ok(self.newest.to_string())
     }
     fn post_signed(&self, url: &str, authorization: &str, body: &str) -> Result<String> {
         let body = serde_json::from_str(body).unwrap();
@@ -207,7 +233,7 @@ fn answer() -> Answer {
 }
 
 fn sent_with(gone: u64, opened: Option<u64>) -> (u64, Vec<(String, String, serde_json::Value)>) {
-    let github = GitHub { sent: Default::default(), gone, says: 410 };
+    let github = GitHub::with(gone, 410);
     let issue = send(&github, " ghu_abc\n", &known(), &answer(), opened).unwrap();
     (issue, github.sent.into_inner().unwrap())
 }
@@ -227,16 +253,28 @@ fn an_answer_goes_to_the_apps_issue_or_opens_one() {
     assert_eq!(sent_with(0, None).0, 41);
     assert_eq!(sent_with(0, Some(12)).0, 12);
     // Locked since, or its author does not want this person there: it goes out all the same.
-    let locked = GitHub { sent: Default::default(), gone: 12, says: 403 };
+    let locked = GitHub::with(12, 403);
     assert_eq!(send(&locked, "t", &known(), &answer(), Some(12)).unwrap(), 41);
     // From then on the one opened for that is the one, whatever the list says.
     FOR_THIS_TEST.set(Some(Arc::new(known_of(APP, &[]))));
-    let locked = GitHub { sent: Default::default(), gone: 7, says: 403 };
+    let locked = GitHub::with(7, 403);
     assert_eq!(send(&locked, "t", &known(), &answer(), Some(41)).unwrap(), 41);
     let urls: Vec<String> = locked.sent.into_inner().unwrap().into_iter().map(|sent| sent.0).collect();
     assert_eq!(urls, [format!("{ISSUES}/7/comments"), format!("{ISSUES}/41/comments")]);
+    // Somebody opened one since the list was made: it goes there, to the first of them.
+    FOR_THIS_TEST.set(Some(Arc::new(Known::default())));
+    let newest = r#"[{"number": 53, "title": "flathub:org.example.kestrel"}, {"number": 52, "title": "other"},
+        {"number": 51, "title": "flathub:org.example.Kestrel"},
+        {"number": 50, "title": "flathub:org.example.Kestrel", "locked": true}]"#;
+    let since = |gone| GitHub { newest, ..GitHub::with(gone, 403) };
+    assert_eq!(send(&since(0), "t", &known(), &answer(), None).unwrap(), 51);
+    // Not taken there: the next, and each is tried once.
+    let refused = since(51);
+    assert_eq!(send(&refused, "t", &known(), &answer(), Some(51)).unwrap(), 53);
+    assert_eq!(refused.sent.lock().unwrap().len(), 2);
+    FOR_THIS_TEST.set(Some(Arc::new(known_of(APP, &[]))));
     // A sign-in that is over opens nothing.
-    let over = GitHub { sent: Default::default(), gone: 7, says: 401 };
+    let over = GitHub::with(7, 401);
     assert!(send(&over, "t", &known(), &answer(), Some(12)).is_err() && over.sent.lock().unwrap().len() == 1);
 }
 
@@ -257,7 +295,7 @@ fn an_answer_is_a_few_lines_that_can_be_counted_and_nothing_else() {
     let sent = year.lines().find_map(|line| line.strip_prefix("version: ")).unwrap();
     assert_eq!(age(sent, Some("7.2")), Age::Older, "{sent}");
     // One about something of the person's own is never sent.
-    let github = GitHub { sent: Default::default(), gone: 0, says: 410 };
+    let github = GitHub::with(0, 410);
     let theirs = AppId::new(SourceKind::Own, "nas.home.example/notes".to_string());
     assert!(send(&github, "t", &known(), &Answer { app: theirs, ..answer() }, None).is_err());
     assert!(send(&github, "t", &known(), &Answer { said: vec![], ..answer() }, None).is_err());
