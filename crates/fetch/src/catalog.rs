@@ -973,7 +973,7 @@ impl Catalog {
     }
 
     /// Those that the lists of well-known apps may pick from (see `essentials`).
-    fn to_pick_from(&self) -> Vec<SourceKind> {
+    pub(crate) fn to_pick_from(&self) -> Vec<SourceKind> {
         crate::essentials::to_pick_from(&self.active_sources(), &self.platform)
     }
 
@@ -1668,14 +1668,14 @@ impl Catalog {
     /// (What nobody has a number for comes last.)
     pub const PICKS: &'static str = "Across all stores, most used first";
 
-    /// A category, a kind of game, or one of the home page's rows, in full: the names
-    /// everyone knows first, then each source's apps of the kind taken in turn, each
+    /// A category, a kind of game, or one of the home page's rows, in full: the most
+    /// used first, then each source's apps of the kind taken in turn, each
     /// in its own order. Fetched over the network.
     pub fn category(&self, title: &str, limit: usize) -> Vec<AppSummary> {
         Self::in_turn(self.category_lists(title, limit), limit)
     }
 
-    /// A category's lists as one: Picked by Crumpet Market first, then one from each source in
+    /// A category's lists as one: the most used first, then one from each source in
     /// turn. The sources' own orders do not compare (installs on Flathub, sales on
     /// Steam), so none is put above another.
     pub fn in_turn(mut lists: Vec<Section>, limit: usize) -> Vec<AppSummary> {

@@ -1,11 +1,11 @@
 //! The kinds of app there are, as a store's list of categories has them.
 //!
-//! The home page's rows are recommendations: what was made for this device, the names
-//! everyone knows, what is popular at a source this week. A list of categories is a
+//! The home page's rows are recommendations: what was made for this device, what is used
+//! most, what is popular at a source this week. A list of categories is a
 //! different thing. It answers "what is there to watch" or "show me the games", so
 //! each entry is a plain kind of app under the name other stores give it (Flathub's
 //! Games and Audio & Video, the Video, Music, Games and Shopping of a TV's own store),
-//! and choosing one shows everything of that kind: the hand-kept names first, then
+//! and choosing one shows everything of that kind: the most used first, then
 //! all that the sources file under it.
 
 use crate::essentials;
