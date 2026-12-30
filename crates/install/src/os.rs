@@ -2131,6 +2131,35 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
 
 // (What is said instead of installing, then: `said::update_first`.)
 
+/// Installing one package with apt or apk goes by the lists on disk: with none (a fresh
+/// Ubuntu, Debian or postmarketOS) nothing is found, and with old ones the version they name
+/// may be gone from the server ("404 Not Found"). Where `command` is such an install and the
+/// lists are more than a day old, this is the shell text to run before it, which fetches them:
+/// as root, with the same password. A list that cannot be fetched stops nothing, for the
+/// install says itself what it misses; what the fetching says goes to standard output, so
+/// that it is not taken for what the install failed of. (dnf and zypper look for newer lists themselves;
+/// for Arch see [`lists_ahead`].)
+pub(crate) fn fresh_lists_first(host: &dyn Host, command: &[&str], now: u64) -> Option<&'static str> {
+    const APT: &str = "umask 022; apt-get -o DPkg::Lock::Timeout=120 update 2>&1; "; // (not shown)
+    const APK: &str = "umask 022; { apk update && touch /var/cache/apk; } 2>&1; "; // (not shown)
+    let is_list: fn(&str) -> bool;
+    let (folder, stamp, text) = match command {
+        ["apt-get", "install", ..] => {
+            is_list = |file| file.ends_with("_Packages") || file.contains("_Packages.");
+            ("/var/lib/apt/lists", "/var/lib/apt/periodic/update-success-stamp", APT)
+            // (not shown)
+        }
+        ["apk", "add", ..] => {
+            is_list = |file| file.starts_with("APKINDEX.") && file.ends_with(".tar.gz");
+            ("/var/cache/apk", "/var/cache/apk", APK) // (not shown)
+        }
+        _ => return None,
+    };
+    let fetched = [folder, stamp].iter().filter_map(|path| host.modified(path)).max().unwrap_or(0);
+    let fresh = host.list(folder).iter().any(|file| is_list(file)) && now.saturating_sub(fetched) < 86_400;
+    (!fresh).then_some(text)
+}
+
 // ---- before an update ---------------------------------------------------------------
 
 /// Whether the device is running on its battery, and how full that is.
@@ -2984,8 +3013,10 @@ const PACMAN_FRESH_LISTS: &str = "db=\"${XDG_CACHE_HOME:-${HOME:?}/.cache}/crump
 pub const APT_NO_LISTS: &str = "The list of updates has not been fetched yet. Check again fetches it.";
 
 /// pacman's updates could not be looked for: neither `checkupdates` nor `fakeroot`
-/// is here to fetch fresh lists without a password, or fetching them failed.
-const PACMAN_UNCHECKED: &str = "Install pacman-contrib so Crumpet Market can check for updates.";
+/// is here to fetch fresh lists without a password, or fetching them failed. An update
+/// fetches them itself, with the password, and needs neither.
+const PACMAN_UNCHECKED: &str =
+    "The list of updates could not be fetched. Update system fetches it and installs what is new.";
 
 /// Does `fwupdmgr get-devices --json` list a device whose new firmware is written
 /// and takes effect at the next restart or power-off? Its `UpdateState`, as a word
@@ -4695,7 +4726,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         // No way to ask for the password: said, and nothing run. A closed prompt likewise.
         let bare = FakeHost::default();
         let error = update_one(&bare, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
-        assert_eq!(error, "Install polkit so this system can ask for your password.");
+        assert_eq!(error, "This system has no way to ask for your password.");
         let closed = FakeHost { install_code: 126, ..FakeHost::default() }.program("pkexec");
         let error = update_one(&closed, &waiting("vlc", Manager::Apt), &mut |_| {}).unwrap_err().to_string();
         assert_eq!(error, "Nothing was changed: the password wasn't given.");
@@ -4742,7 +4773,7 @@ On two lines.</description><license/><source url="http://download.opensuse.org/u
         host.programs.retain(|p| p != "pkexec");
         host.streamed.lock().unwrap().clear();
         let none = update(&host, &report, &mut |_| {}).unwrap_err().told("");
-        assert_eq!(none.summary, "Install polkit so this system can ask for your password.");
+        assert_eq!(none.summary, "This system has no way to ask for your password.");
         assert!(none.detail.contains("pkexec"), "what is missing is said under it");
         assert!(host.streamed.lock().unwrap().is_empty());
     }
@@ -6696,6 +6727,27 @@ esac
         assert_eq!(told.summary, "The repair could not finish.");
         assert!(told.detail.contains("dependency 'gone-lib' required by app"), "{}", told.detail);
         assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
+    }
+
+    /// A new Ubuntu has never fetched its lists, and Flatpak was not to be had there.
+    #[test]
+    fn an_install_fetches_the_lists_it_goes_by_where_there_are_none_or_old_ones() {
+        let install = ["apt-get", "install", "-y", "flatpak"];
+        let now = 1_800_000_000;
+        let lists = "/var/lib/apt/lists";
+        let mut host = FakeHost::default().file(lists, "");
+        host.modified.insert(lists.to_string(), now - 60);
+        let text = fresh_lists_first(&host, &install, now).expect("there are none, however new the folder");
+        assert!(text.ends_with(" update 2>&1; "), "{text}");
+        let mut host = host.file(&format!("{lists}/archive.ubuntu.com_main_binary-amd64_Packages"), "Package: x");
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "fetched a minute ago");
+        host.modified.insert(lists.to_string(), now - 90_000);
+        assert!(fresh_lists_first(&host, &install, now).is_some(), "more than a day old");
+        host.modified.insert("/var/lib/apt/periodic/update-success-stamp".to_string(), now - 60);
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "looked at a minute ago, with nothing newer");
+        assert_eq!(fresh_lists_first(&host, &["apt-get", "remove", "-y", "flatpak"], now), None);
+        assert_eq!(fresh_lists_first(&host, &["pacman", "-S", "flatpak"], now), None);
+        assert!(fresh_lists_first(&host, &["apk", "add", "flatpak"], now).is_some());
     }
 
     /// apt ends well when it reached no server; and openSUSE's and Alpine's lists have an

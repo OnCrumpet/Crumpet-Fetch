@@ -925,6 +925,62 @@ pub fn run_with(
     }
 }
 
+/// Put in the pieces a recipe names: all at once, which takes the least time. winetricks
+/// stops at the first that it cannot have (some come from one old server only), and the
+/// others would be missing for it: then each is put in by itself, and what cannot be had is
+/// left out and written in the log. The program is not installed only when none can be had,
+/// or when WebView2 cannot: what asks for it signs in in it, and shows an empty window.
+/// [Seen 2026-12-29: web.archive.org, the only place for `msls31`, answered "too many
+/// requests", and Battle.net could not be installed at all.]
+fn put_in_pieces(pieces: &[String], prefix: &Path, run: &mut dyn FnMut(&[&str]) -> Result<()>) -> Result<()> {
+    // What is in there from an earlier install is not put in again: umu stops at a piece
+    // that winetricks has written down as done.
+    let done = |piece: &str| {
+        let written = std::fs::read_to_string(prefix.join("winetricks.log")).unwrap_or_default();
+        written.lines().any(|line| line.trim() == piece)
+    };
+    let to_put_in: Vec<&str> = pieces.iter().map(String::as_str).filter(|piece| !done(piece)).collect();
+    if to_put_in.is_empty() {
+        return Ok(());
+    }
+    let stopped = match run(&to_put_in) {
+        Err(e) if !matches!(e, Error::Cancelled) && to_put_in.len() > 1 => e,
+        Err(e) if !matches!(e, Error::Cancelled) && to_put_in.len() < pieces.len() && to_put_in != ["webview2"] => {
+            crate::install::journal::note(format!("Left out {}: {e}", to_put_in[0])); // (not shown)
+            return Ok(());
+        }
+        over => return over,
+    };
+    let mut any = to_put_in.len() < pieces.len();
+    for piece in to_put_in {
+        if done(piece) {
+            any = true;
+            continue;
+        }
+        match run(&[piece]) {
+            Ok(()) => any = true,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) if piece == "webview2" => return Err(e),
+            Err(e) => crate::install::journal::note(format!("Left out {piece}: {e}")), // (not shown)
+        }
+    }
+    match any {
+        true => Ok(()),
+        false => Err(stopped),
+    }
+}
+
+/// The licences of what a recipe puts in that are not among those the person accepted.
+fn owed_by(recipe: &crumpet_fetch::runrecipe::RunRecipe, accepted: &[String]) -> Vec<String> {
+    recipe
+        .winetricks
+        .iter()
+        .map(|piece| crumpet_fetch::agreements::of_winetricks(piece))
+        .filter(|agreement| !accepted.contains(&agreement.key))
+        .map(|agreement| agreement.name)
+        .collect()
+}
+
 /// Write what starts an installed program: a small script, so that the app menu, the
 /// store's Open button and a terminal all start it the same way.
 pub fn write_launcher(folder: &Path, runner: &Path, program: &Path) -> Result<PathBuf> {
@@ -1117,8 +1173,8 @@ pub fn install_in(
 ) -> Result<PathBuf> {
     if python(dirs).is_none() && find_runner(dirs).is_none() {
         return Err(crate::said::needs(
-            "Install Python 3 to set up Windows programs.",
-            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
+            "Windows programs need Python 3.",
+            "Python 3 is what sets them up here, and it isn't on this device.",
             crumpet_fetch::told::Helper::Python,
         ));
     }
@@ -1150,19 +1206,27 @@ pub fn install_in(
             .into());
     }
     let system = crumpet_fetch::runrecipe::system_here();
-    let recipe = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system).map(|offer| offer.recipe.clone());
+    let picked = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system);
+    // A launcher's own, which nobody chose nor enough people spoke for: where its licences
+    // were not asked about (the command line asks nothing), it is done without, as before.
+    let only_ours = chosen.is_none()
+        && picked.is_some_and(|offer| {
+            offer.is_the_launchers(&system) && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
+        });
+    let recipe = picked.map(|offer| offer.recipe.clone()).filter(|recipe| {
+        let without = only_ours && !owed_by(recipe, accepted).is_empty();
+        if without {
+            let note = format!("Left out {}'s run recipe: licences not accepted", recipe.name); // (not shown)
+            crate::install::journal::note(note);
+        }
+        !without
+    });
     let recipe_says = recipe.as_ref().map(told_by).unwrap_or_default();
     // Its pieces are put in without their licences being shown (winetricks is told
     // to be quiet): only those the person accepted, on the app's page, where each is
     // named with where to read it. None is ever accepted for them unseen.
     if let Some(recipe) = &recipe {
-        let owed: Vec<String> = recipe
-            .winetricks
-            .iter()
-            .map(|piece| crumpet_fetch::agreements::of_winetricks(piece))
-            .filter(|agreement| !accepted.contains(&agreement.key))
-            .map(|agreement| agreement.name)
-            .collect();
+        let owed = owed_by(recipe, accepted);
         if !owed.is_empty() {
             // [The button to open its page is owed: what is set up here knows the
             // installer's address, not the app's id.]
@@ -1180,14 +1244,15 @@ pub fn install_in(
         Some(recipe) => {
             crate::install::journal::note(format!("Following the run recipe for {}.", recipe.name));
             write_recipe(folder, recipe)?;
-            crumpet_fetch::runrecipe::write_files(recipe, &prefix)?;
+            crumpet_fetch::runrecipe::write_files(recipe, &prefix, chosen.is_none())?;
             if !recipe.winetricks.is_empty() {
                 crate::install::journal::note(format!(
                     "Putting in what it needs first: {}.",
                     recipe.winetricks.join(", ")
                 ));
-                let pieces: Vec<&str> = recipe.winetricks.iter().map(String::as_str).collect();
-                run_with(&runner, &prefix, Path::new("winetricks"), &pieces, &recipe_says, progress, &mut || false)?;
+                put_in_pieces(&recipe.winetricks, &prefix, &mut |pieces: &[&str]| {
+                    run_with(&runner, &prefix, Path::new("winetricks"), pieces, &recipe_says, progress, &mut || false)
+                })?;
             }
         }
         // None any more (it had one at an earlier install): nothing of it is left to be read.
@@ -1319,7 +1384,7 @@ pub fn add_to(
     seen: &dyn Fn(&Path) -> bool,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    let not_here = crate::said::game_first;
+    let not_here = || crate::said::needs_game(None);
     if !is_set_up(folder) {
         return Err(not_here());
     }
@@ -1387,6 +1452,65 @@ mod tests {
     }
 
     /// The EA app's own folders (seen on Arch, 2026-12-24).
+    #[test]
+    fn a_piece_that_cannot_be_had_does_not_keep_the_others_out() {
+        let prefix = dirs("pieces").cache.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let written = prefix.join("winetricks.log");
+        let pieces: Vec<String> = ["old", "font", "webview2"].map(String::from).to_vec();
+        // As umu does it: it stops at one that is in there already, and winetricks writes
+        // down each that went in, before it stops at one that it cannot have.
+        let mut ran = Vec::new();
+        let mut put_in = |lost: &[&str]| {
+            ran.clear();
+            let done = put_in_pieces(&pieces, &prefix, &mut |some| {
+                ran.push(some.join(" "));
+                let before = std::fs::read_to_string(&written).unwrap_or_default();
+                if some.iter().any(|piece| before.lines().any(|line| line == *piece)) {
+                    return Err(Error::Unsupported("already in there".to_string()));
+                }
+                for piece in some {
+                    if lost.contains(piece) {
+                        return Err(Error::Unsupported(format!("{piece} is gone")));
+                    }
+                    let before = std::fs::read_to_string(&written).unwrap_or_default();
+                    std::fs::write(&written, format!("{before}{piece}\n")).unwrap();
+                }
+                Ok(())
+            });
+            (done.map_err(|e| e.to_string()), ran.clone())
+        };
+        // None can be had: it is not installed without any.
+        let (said, _) = put_in(&["old", "font", "webview2"]);
+        assert!(said.unwrap_err().contains("is gone"));
+        // One cannot: the others go in one by one. Without WebView2 it is not gone on with.
+        let (said, ran) = put_in(&["old", "webview2"]);
+        assert!(said.unwrap_err().contains("webview2 is gone"));
+        assert_eq!(ran, ["old font webview2", "old", "font", "webview2"]);
+        // Tried again, what is in there is not asked for again.
+        assert_eq!(put_in(&["old"]), (Ok(()), ["old webview2", "old", "webview2"].map(String::from).to_vec()));
+        // Nor does the one that cannot be had stop an update, on its own.
+        assert_eq!(put_in(&["old"]), (Ok(()), vec!["old".to_string()]));
+        // All of them at once where all can be had, and nothing where all are in.
+        std::fs::remove_file(&written).unwrap();
+        assert_eq!(put_in(&[]), (Ok(()), vec!["old font webview2".to_string()]));
+        assert_eq!(put_in(&[]), (Ok(()), vec![]));
+        // One that was lost after others went in is all that is left out.
+        std::fs::remove_file(&written).unwrap();
+        assert_eq!(put_in(&["font"]).1, ["old font webview2", "font", "webview2"]);
+        // Stopped by the person, nothing more is put in.
+        std::fs::remove_file(&written).unwrap();
+        let mut asked = 0;
+        let stopped = put_in_pieces(&pieces, &prefix, &mut |some| {
+            asked += 1;
+            Err(match some.len() {
+                1 => Error::Cancelled,
+                _ => Error::Unsupported("old is gone".to_string()),
+            })
+        });
+        assert!(matches!(stopped, Err(Error::Cancelled)) && asked == 2);
+    }
+
     #[test]
     fn a_program_kept_below_its_version_is_found() {
         let dirs = dirs("by-version");
@@ -1466,7 +1590,7 @@ mod tests {
         // With no game set up there, nothing is run and nothing is fetched.
         assert!(!is_set_up(&folder));
         let refused = add_to(&dirs, &folder, Path::new("setup.exe"), &|_| true, &mut |_, _| true).unwrap_err();
-        assert!(refused.to_string().contains("Install the game first"), "{refused}");
+        assert!(refused.to_string().contains("needs its game"), "{refused}");
     }
 
     #[test]
@@ -1956,6 +2080,23 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert!(opened.starts_with("id=umu-ubisoftconnect store=ubisoft proton=standard dlls=nvapi"), "{opened}");
+        // Neither chosen nor their own, it is the launcher's own recipe that is followed. A
+        // settings file that is there is the person's by now, and stays.
+        std::fs::remove_file(own.join("ubisoft-connect.json")).unwrap();
+        let settings = prefix.join("drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml");
+        std::fs::write(&settings, "mine").unwrap();
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &every_piece_accepted(), &mut |_, _| true).unwrap();
+        assert!(std::fs::read_to_string(folder.join("told"))
+            .unwrap()
+            .contains(":: winetricks d3dcompiler_43 corefonts"));
+        assert_eq!(recipe_of(&folder).as_deref(), Some("ubisoft-connect"));
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "mine");
+        // Where nobody was asked about its licences (the command line), it is done without.
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap();
+        assert!(!std::fs::read_to_string(folder.join("told")).unwrap().contains("winetricks"));
+        assert_eq!(recipe_of(&folder), None);
         // The one they chose is gone: said, and no other is followed in its place.
         crumpet_fetch::runrecipe::choose(&dirs.config, &key_of(&folder), Some("gone")).unwrap();
         std::fs::write(folder.join("told"), "").unwrap();

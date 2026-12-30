@@ -157,7 +157,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
             .into());
     }
     if !platform.linux.as_ref().is_some_and(|linux| linux.flatpak) {
-        return Err(Told::new("Install Flatpak before adding this store.")
+        return Err(Told::new("This store needs Flatpak.")
             .detail("Its apps are Flatpaks, and Flatpak isn't on this device.")
             .action(Action::Install(Helper::Flatpak))
             .into());

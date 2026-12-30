@@ -4,7 +4,7 @@
 //! words wherever it happens.
 
 use crumpet_fetch::error::Error;
-use crumpet_fetch::told::{Action, Told, NAME};
+use crumpet_fetch::told::{Action, First, Told, NAME};
 
 /// The password was asked for and not given: the prompt was closed, or the system
 /// said no. Nobody is blamed; the way on is to try again.
@@ -29,9 +29,9 @@ pub fn password_refused_for_system() -> Error {
 /// image without `pkexec`: every install said the prompt "was closed or refused",
 /// and no prompt had been shown.)
 pub fn no_password_prompt() -> Error {
-    Told::new("Install polkit so this system can ask for your password.")
+    Told::new("This system has no way to ask for your password.")
         .detail(
-            "Installing and updating need pkexec (from polkit), which isn't installed. Install the package \"polkit\" (on some systems \"pkexec\"), then try again.",
+            "Installing and updating go through pkexec (from polkit) or sudo, and this system lets neither ask for your password.",
         )
         .action(Action::Install(crumpet_fetch::told::Helper::PasswordPrompt))
         .into()
@@ -325,11 +325,14 @@ pub fn sign_in_to_amazon_again() -> Error {
 }
 
 /// A game is played through its maker's launcher, which is not on the device. `page` is
-/// where the launcher is installed from here.
-pub fn launcher_first(launcher: &str, page: Option<crumpet_fetch::model::AppId>) -> Error {
-    Told::new(format!("Install {launcher} first."))
-        .detail(format!("{launcher} installs this game and runs it. Come back here once it is installed."))
-        .action(page.map_or(Action::None, Action::OpenPage))
+/// what the launcher is installed as from here: a client puts it in and goes on.
+pub fn needs_launcher(launcher: &str, page: Option<crumpet_fetch::model::AppId>) -> Error {
+    let first =
+        page.map(|id| Action::InstallFirst(First { name: launcher.to_string(), any: vec![id], ..First::default() }));
+    Told::new(format!("{NAME} needs {launcher}."))
+        .plain(format!("This game needs {launcher}."))
+        .detail(format!("{launcher} installs this game and runs it, and it isn't on this device."))
+        .action(first.unwrap_or(Action::None))
         .into()
 }
 
@@ -370,9 +373,27 @@ pub fn already_downloading() -> Error {
         .into()
 }
 
-/// Extra content, and the game it goes into is not on the device.
-pub fn game_first() -> Error {
-    Told::new("Install the game first.").detail("This is extra content for a game that isn't installed here.").into()
+/// Extra content, and the game it goes into is not on the device. `game` is that game,
+/// where it is known which: a client puts it in and goes on.
+pub fn needs_game(game: Option<(crumpet_fetch::model::AppId, &str)>) -> Error {
+    let first = game.map(|(id, build)| {
+        Action::InstallFirst(First { name: String::new(), any: vec![id], build: build.to_string() })
+    });
+    Told::new(format!("{NAME} needs its game."))
+        .plain("This needs its game.")
+        .detail("This is extra content for a game that isn't installed here.")
+        .action(first.unwrap_or(Action::None))
+        .into()
+}
+
+/// Extra content made for the game's other build: that one would take the place of the
+/// build that is here.
+pub fn for_the_other_build(windows: bool) -> Error {
+    Told::new(match windows {
+        true => "This is for the game's Windows version, and its Linux version is installed here.",
+        false => "This is for the game's Linux version, and its Windows version is installed here.",
+    })
+    .into()
 }
 
 /// Something this needs is not on the device, and can be put there.
@@ -466,7 +487,7 @@ mod tests {
         assert!(failed.log && failed.action == Action::TryAgain);
         // The technical words are under "More info", never in the line.
         let prompt = told(no_password_prompt());
-        assert_eq!(prompt.summary, "Install polkit so this system can ask for your password.");
+        assert_eq!(prompt.summary, "This system has no way to ask for your password.");
         assert!(!prompt.summary.contains("pkexec") && prompt.detail.contains("pkexec"));
         // Where the name is not known, a sentence of its own, never a stand-in word
         // in the name's place.
