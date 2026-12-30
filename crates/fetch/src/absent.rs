@@ -653,6 +653,10 @@ mod tests {
         }
         assert_eq!(why("linux-x64-arch", "video thing", &[game()]), None);
         assert_eq!(why("linux-x64-arch", "ableton live", &[]), None, "the page says that nothing was found");
+        // What is no place an app is offered at is not waited for.
+        for unheard in [SourceKind::Fonts, SourceKind::HuggingFace, SourceKind::Server, SourceKind::Sparkle] {
+            assert!(without(&[unheard], "linux-x64-arch", "ableton live", &found(&[game()])).is_some(), "{unheard:?}");
+        }
         for unheard in [SourceKind::GitHub, SourceKind::Flathub] {
             assert_eq!(without(&[unheard], "linux-x64-arch", "ableton live", &found(&[game()])), None);
         }

@@ -412,7 +412,7 @@ impl Backend {
     /// installing it fetches the lists. [Seen on Ubuntu 26.04's own image: Flatpak "isn't in
     /// this system's software sources", and no app of Flathub's could be installed.]
     fn without_lists(&self, name: &str, platform: &Platform) -> Option<SystemPackage> {
-        const SURE: [&str; 6] = ["flatpak", "snapd", "python3", "gamemode", "mangohud", "qbittorrent"]; // (not shown)
+        const SURE: [&str; 7] = ["flatpak", "snapd", "python3", "podman", "gamemode", "mangohud", "qbittorrent"]; // (not shown)
         let listless = matches!(self, Backend::Apt { .. } | Backend::Apk { .. }) && self.files().is_empty();
         let repo = platform.linux.as_ref().map(|linux| linux.distro.as_str()).filter(|distro| !distro.is_empty());
         (listless && SURE.contains(&name)).then(|| SystemPackage {
@@ -2065,6 +2065,7 @@ mod tests {
         let repos = SystemRepos::new(backend("lists"), platform.clone());
         assert!(repos.available_on(&platform));
         assert_eq!(repos.summary("flatpak").unwrap().id.to_string(), "apt:flatpak");
+        assert_eq!(repos.summary("podman").unwrap().id.to_string(), "apt:podman");
         let asset = &repos.releases("flatpak").unwrap()[0].assets[0];
         assert!(asset.name.starts_with("flatpak ("), "{}", asset.name);
         assert!(repos.summary("vlc").is_err());
