@@ -157,7 +157,7 @@ fn an_agreement_is_needed_and_can_be_taken_back() {
 fn the_demo_has_a_channel_of_its_own_a_makers_and_one_not_answered_for() {
     let ask = |steam: &str| {
         let known = crate::meta::Known { steam: Some(steam.into()), ..Default::default() };
-        let found = crate::meta::wikidata::identify(&crate::demo::DemoHttp, &known, "de", None).unwrap();
+        let found = crate::meta::wikidata::identify(&crate::demo::DemoHttp, &known, "de", None, true).unwrap();
         let mut identity = found.identity.unwrap();
         let sure = channels(&identity).to_vec();
         let name = identity.name.clone();

@@ -151,7 +151,7 @@ fn every_number_igdb_has_for_a_game_is_kept_once() {
     );
     let web = Web::with(&[("wbgetentities", &all)]);
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
-    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
     assert_eq!(found.identity.unwrap().ids.igdb, ["103329", "136604"]);
 }
 
@@ -176,7 +176,7 @@ fn a_channel_at_youtube_is_the_items_own_and_else_a_games_makers() {
     };
     let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
     let read = |web: &Web| {
-        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into())), true).unwrap();
         let channels = found.identity.unwrap().ids.youtube;
         channels.into_iter().map(|channel| (channel.id, channel.makers)).collect::<Vec<_>>()
     };
