@@ -343,7 +343,8 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cel
         S::Launchers => cell(Plain, "By its launcher"),
         S::Web | S::XboxCloud => cell(Plain, "Always current"),
         S::Gog | S::Amazon => cell(Mind, "You do it yourself"),
-        S::Torrent | S::Retro => Cell::default(),
+        // (What the free-to-play list leads to brings its own new versions, each in its way.)
+        S::Torrent | S::Retro | S::FreeToGame => Cell::default(),
         _ => cell(Plain, by_us),
     }
 }
@@ -681,5 +682,7 @@ mod tests {
         assert_eq!((of("Version")[0].text.as_str(), of("Version")[0].asking), ("2.0", false));
         assert_eq!(of("Updates")[0].text, "By Crumpet Test");
         assert_eq!((of("Updates")[1].reads, of("Copy protection")[1].reads), (Mind, Better));
+        let list = Side::new(listed("freetogame:5"), Answer::Waiting);
+        assert_eq!(updates(list.summary().id.source, None, "By Crumpet Test"), Cell::default());
     }
 }

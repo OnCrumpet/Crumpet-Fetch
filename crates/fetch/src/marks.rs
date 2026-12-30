@@ -113,6 +113,19 @@ impl Mark {
     }
 }
 
+/// These marks under the words over each group of them, in English, for a page that shows them.
+pub fn grouped(marks: &[Mark]) -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut groups: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for mark in marks {
+        let group = mark.group().label();
+        match groups.iter_mut().find(|(name, _)| *name == group) {
+            Some((_, labels)) => labels.push(mark.label()),
+            None => groups.push((group, vec![mark.label()])),
+        }
+    }
+    groups
+}
+
 /// The marks among the numbers Steam files a game under: each once, in the order they are
 /// shown in, whatever order Steam gave.
 pub fn of_steam(numbers: &[u32]) -> Vec<Mark> {
@@ -135,6 +148,15 @@ mod tests {
         assert_eq!(of_steam(&portal), [Captions, FamilySharing, RemotePlayTogether, DualShock, DualSense]);
         // What is shown elsewhere (cloud saves, achievements, controllers) is not a mark.
         assert!(of_steam(&[22, 23, 28, 18, 9999]).is_empty());
+    }
+
+    #[test]
+    fn marks_stand_under_the_words_over_their_group() {
+        let some = [Mark::Subtitles, Mark::Colors, *of_steam(&[62]).first().unwrap()];
+        let groups = grouped(&some);
+        assert_eq!(groups[0], ("Accessibility", vec!["Subtitles can be adjusted", "Does not rely on color alone"]));
+        assert_eq!((groups.len(), groups[1].0), (2, some[2].group().label()));
+        assert!(grouped(&[]).is_empty());
     }
 
     #[test]
