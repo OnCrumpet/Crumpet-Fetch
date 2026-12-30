@@ -58,7 +58,7 @@ built from that release's tag (the recipes repository's `scripts/readers.sh`).
 ## The support window
 
 The latest two minor versions of Crumpet Fetch, every release of each, and `main`.
-Now that is every 0.11 and `main`; once 0.12.0 is out, 0.11.x and 0.12.x. A file
+Now that is every 0.12, every 0.13 and `main`; once 0.14.0 is out, 0.13.x and 0.14.x. A file
 read only by releases that have left the window is frozen: it stays where it is and
 is no longer updated. Copies of those releases keep what it last held.
 
