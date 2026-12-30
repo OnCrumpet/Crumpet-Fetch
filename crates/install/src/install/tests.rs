@@ -1207,15 +1207,23 @@ mod planning_and_installing {
         let dirs = temp_dirs("running");
         std::fs::create_dir_all(&dirs.applications).unwrap();
         let program = dirs.applications.join("sleeper");
-        std::fs::copy("/bin/sleep", &program).unwrap();
-        let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
+        // (The shell, waiting for a line, by its own name: some systems' `sleep` is one program
+        // with many others, and ends at once under another name.)
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let mut running = super::super::not_while_busy(|| {
+            use std::os::unix::process::CommandExt;
+            let mut waits = std::process::Command::new(&program);
+            waits.arg0("sh").args(["-c", "read line"]).stdin(std::process::Stdio::piped()).spawn()
+        })
+        .unwrap();
         let refused = std::fs::write(&program, b"x").is_err();
         let new = dirs.applications.join("new");
         std::fs::write(&new, b"new").unwrap();
         let copied = appimage::copy_into_place(&new, &program);
+        let still = running.try_wait().unwrap().is_none();
         let _ = running.kill();
         let _ = running.wait();
-        assert!(refused, "the test would show nothing");
+        assert!(refused && still, "the test would show nothing");
         copied.unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), b"new");
     }
@@ -2440,9 +2448,39 @@ mod gog_games {
         for os in ["linux", "windows"] {
             let mut extra = game(os);
             extra.url = gog::name_of_add_on(9, os, 8);
-            let refused =
-                gog::carry_out(&gog, &dirs, &extra, &opened, &[], false, &mut |_, _| true).unwrap_err().to_string();
-            assert!(refused.contains("needs its game"), "{os}: {refused}");
+            let refused = |dirs: &crate::install::Dirs| {
+                gog::carry_out(&gog, dirs, &extra, &opened, &[], false, &mut |_, _| true).unwrap_err().told("")
+            };
+            // What runs a game for Windows needs Python, and that comes before everything else.
+            let python = crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Python);
+            assert_eq!(refused(&dirs).action == python, os == "windows", "{os}");
+            let mut dirs = crate::install::Dirs { programs: vec![dirs.cache.join("bin")], ..dirs.clone() };
+            std::fs::create_dir_all(&dirs.programs[0]).unwrap();
+            std::fs::write(dirs.programs[0].join("python3"), "").unwrap();
+            // The game itself is named, in the build that this is for.
+            let first = crumpet_fetch::told::First {
+                name: String::new(),
+                any: vec![crumpet_fetch::model::AppId::new(crumpet_fetch::model::SourceKind::Gog, "8")],
+                build: os.to_string(),
+            };
+            assert_eq!(refused(&dirs).action, crumpet_fetch::told::Action::InstallFirst(first), "{os}");
+            // It is here in its other build: that one is not put in over it unasked.
+            dirs.applications = dirs.cache.join(format!("other-{os}"));
+            let other = match os {
+                "linux" => {
+                    let folder = crate::winrun::folder_for(&dirs, &gog::name_of(8, "windows"));
+                    std::fs::create_dir_all(folder.join("prefix/drive_c")).unwrap();
+                    crate::winrun::write_launcher(&folder, Path::new("/x/umu-run"), &folder.join("prefix/a.exe"))
+                        .unwrap();
+                    crate::winrun::is_set_up(&folder)
+                }
+                _ => {
+                    let folder = dirs.applications.join("GOG").join("8");
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join("start.sh"), "").is_ok()
+                }
+            };
+            assert!(other && refused(&dirs) == crate::said::for_the_other_build(os == "windows").told(""), "{os}");
         }
         assert!(gog.asked.lock().unwrap().is_empty());
         let outcome = gog::carry_out(&gog, &dirs, &asset, &opened, &[], false, &mut |_, _| true);
@@ -2714,6 +2752,7 @@ fn one_password_fetches_the_lists_and_adds_flathub() {
     assert_eq!(around_install(None, false), None);
     let run = |lists: Option<&str>, flathub: bool, package: &str| {
         let text = around_install(lists, flathub).unwrap().replace("flatpak remote-add", "echo added");
+        let text = format!("umask 077; {text}"); // (The person keeps what they make to themselves.)
         let out = std::process::Command::new("sh").args(["-c", &text, "sh", "sh", "-c", package]).output().unwrap();
         (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
     };
@@ -2721,6 +2760,104 @@ fn one_password_fetches_the_lists_and_adds_flathub() {
     let (code, said) = run(Some("false; "), true, "echo package");
     assert!(code == Some(0) && said.starts_with("package\nadded") && said.contains(FLATHUB_REPO), "{said}");
     assert_eq!(run(None, true, "exit 100"), (Some(100), String::new()));
+    // What is made for everyone can be read by everyone.
+    assert!(run(None, true, "umask").1.starts_with("0022\n"));
+    // Flathub could not be added: Flatpak is in all the same, and that is what was asked.
+    let text = around_install(None, true).unwrap().replace("flatpak remote-add", "false");
+    assert!(std::process::Command::new("sh").args(["-c", &text, "sh", "true"]).status().unwrap().success());
+}
+
+/// What the password prompt is asked to run, as an install of `package` does it.
+#[cfg(unix)]
+fn asked_as_administrator(tag: &str, host: &crate::os::FakeHost, command: &str, url: &str) -> String {
+    let mut dirs = planning_and_installing::temp_dirs(tag);
+    let root = dirs.cache.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&root).unwrap();
+    dirs.elevate = root.join("pkexec");
+    crate::test_program::a_program(&dirs.elevate, "#!/bin/sh\necho \"$*\" > \"$(dirname \"$0\")/asked\"\n");
+    let plan = InstallPlan {
+        action: Action::RunCommand,
+        verb: "Install".to_string(),
+        steps: Vec::new(),
+        command: Some(command.to_string()),
+    };
+    let asset = Asset { name: "it".to_string(), url: url.to_string(), ..Asset::default() };
+    let open = |_: &Path| -> Result<()> { Ok(()) };
+    execute_on(host, &plan, &asset, &crumpet_fetch::demo::DemoHttp, &dirs, &open, &[], &mut |_, _| true).unwrap();
+    let asked = std::fs::read_to_string(root.join("asked")).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    asked
+}
+
+/// A package on a new system: its lists before it, its turn waited for, and Flathub with
+/// Flatpak, all in the one thing the password is asked for.
+#[test]
+#[cfg(unix)]
+fn a_package_is_installed_with_all_that_belongs_to_it() {
+    let host = crate::os::FakeHost::default();
+    let apt = "sudo apt-get install -y flatpak";
+    let asked = asked_as_administrator("with-lists", &host, apt, FLATHUB_REPO);
+    assert!(asked.contains("apt-get update"), "{asked}");
+    assert!(asked.contains("flatpak remote-add --if-not-exists flathub"), "{asked}");
+    assert!(asked.trim_end().ends_with("sh apt-get install -o DPkg::Lock::Timeout=120 -y flatpak"), "{asked}");
+    let asked = asked_as_administrator("with-lists-only", &host, apt, "https://packages.example.org/");
+    assert!(asked.contains("apt-get update") && !asked.contains("flathub"), "{asked}");
+    let asked = asked_as_administrator("with-apk", &host, "sudo apk add flatpak", FLATHUB_REPO);
+    assert!(asked.contains("apk update") && asked.trim_end().ends_with("sh apk add flatpak"), "{asked}");
+    // Lists that are new enough are left as they are.
+    let lists = "/var/lib/apt/lists";
+    let mut fresh = host.file(&format!("{lists}/x_Packages"), "Package: x");
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    fresh.modified.insert(lists.to_string(), now);
+    let asked = asked_as_administrator("no-lists", &fresh, apt, "https://packages.example.org/");
+    assert_eq!(asked.trim_end(), "apt-get install -o DPkg::Lock::Timeout=120 -y flatpak");
+}
+
+/// Steam's Flatpak brings what controllers need the first time, not with an update, which
+/// nobody may be there for; and Cancel while the password is asked for holds.
+#[test]
+#[cfg(unix)]
+fn steam_from_flathub_brings_what_controllers_need_the_first_time() {
+    let install = |host: &crate::os::FakeHost, here: bool, goes_on: bool| {
+        let (dirs, log) = a_flatpak("steam-devices");
+        std::fs::write(log.with_file_name("flathub"), "").unwrap();
+        if here {
+            std::fs::create_dir_all(dirs.flatpak_roots[0].join("app/com.valvesoftware.Steam")).unwrap();
+        }
+        let plan =
+            InstallPlan { action: Action::Flatpak, verb: "Install".to_string(), steps: Vec::new(), command: None };
+        let asset = Asset { name: "com.valvesoftware.Steam".to_string(), ..Asset::default() };
+        let open = |_: &Path| -> Result<()> { Ok(()) };
+        if !goes_on {
+            // (With no Flatpak there, starting it all the same would say another thing.)
+            std::fs::remove_file(&dirs.flatpak).unwrap();
+        }
+        let done =
+            execute_on(host, &plan, &asset, &crumpet_fetch::demo::DemoHttp, &dirs, &open, &[], &mut |_, _| goes_on);
+        let installed = std::fs::read_to_string(&log).unwrap_or_default().contains("install ");
+        let _ = std::fs::remove_dir_all(dirs.cache.parent().unwrap());
+        (
+            done.map(|_| ()).map_err(|e| matches!(e, Error::Cancelled)),
+            installed,
+            host.streamed.lock().unwrap().join("\n"),
+        )
+    };
+    let new = || {
+        let check = "sh -c test -e /dev/uinput && ! { test -r /dev/uinput && test -w /dev/uinput; }";
+        crate::os::FakeHost::default().program("apt-get").command(check, 0, "").command(
+            "apt-cache show steam-devices",
+            0,
+            "Package: steam-devices",
+        )
+    };
+    let (done, installed, asked) = install(&new(), false, true);
+    assert!(
+        done.is_ok() && installed && asked.contains("apt-get update") && asked.contains("steam-devices"),
+        "{asked}"
+    );
+    assert_eq!(install(&new(), true, true), (Ok(()), true, String::new()), "an update");
+    let (done, installed, asked) = install(&new(), false, false);
+    assert!(done == Err(true) && !installed && asked.contains("steam-devices"), "{done:?} {asked}");
 }
 
 /// Fetching the lists before a package may fail in part (one maker's server is down) and says
@@ -2755,4 +2892,5 @@ fn a_package_waits_for_the_one_before_it_and_is_never_stopped_half_way() {
         let args = [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat();
         assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &args), "{args:?}");
     }
+    assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &["apk", "add", "flatpak"]));
 }

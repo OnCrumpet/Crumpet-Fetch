@@ -351,10 +351,19 @@ impl Platform {
     /// for a desktop's window system, and a phone's has no place for its windows.
     /// [Not tried there: left out, since nothing was seen to work.]
     pub fn could_run_windows(&self) -> bool {
+        self.suits_windows() && (on_path("python3") || on_path("umu-run"))
+    }
+
+    /// Could they be, once Python is here? A client puts it in then, and calls
+    /// [`offer_windows`](Platform::offer_windows) again.
+    pub fn needs_python_for_windows(&self) -> bool {
+        self.suits_windows() && !self.runs_windows() && !self.could_run_windows()
+    }
+
+    fn suits_windows(&self) -> bool {
         self.os == Os::Linux
             && self.arch == Arch::X86_64
             && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu && !linux.ubuntu_touch)
-            && (on_path("python3") || on_path("umu-run"))
     }
 
     /// Offer Windows programs here from now on, or stop: only where they could run.

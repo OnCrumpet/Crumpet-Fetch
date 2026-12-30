@@ -493,7 +493,7 @@ impl std::io::Read for Following {
 /// prompt or as it is)? Stopping one half way can leave the system broken, so such
 /// a program is never stopped once started (see `run_watched`).
 pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
-    const MANAGERS: [&str; 13] = [
+    const MANAGERS: [&str; 14] = [
         "pacman",
         "apt-get",
         "apt",
@@ -502,6 +502,7 @@ pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
         "dnf5",
         "yum",
         "zypper",
+        "apk",
         "rpm-ostree",
         "rpm",
         "snap",

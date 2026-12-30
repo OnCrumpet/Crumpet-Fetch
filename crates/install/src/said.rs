@@ -6,6 +6,15 @@
 use crumpet_fetch::error::Error;
 use crumpet_fetch::told::{Action, First, Told, NAME};
 
+/// What sets Windows programs up on Linux is a Python program.
+pub fn windows_needs_python() -> Error {
+    needs(
+        "Windows programs need Python 3.",
+        "Python 3 is what sets them up here, and it isn't on this device.",
+        crumpet_fetch::told::Helper::Python,
+    )
+}
+
 /// The password was asked for and not given: the prompt was closed, or the system
 /// said no. Nobody is blamed; the way on is to try again.
 pub fn password_not_given() -> Error {
