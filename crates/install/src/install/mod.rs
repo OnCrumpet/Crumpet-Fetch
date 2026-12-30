@@ -530,8 +530,8 @@ fn execute_step(
         });
     }
 
-    // Teacake checks that a file is signed, not who by: only F-Droid's signed list says that
-    // this is the file it should be.
+    // Teacake checks that a file is signed, not who by: only the checksum its source gives
+    // says that this is the file it should be.
     if plan.action == Action::AndroidApp && checkable_digest(asset).is_none() {
         return Err(Error::Unsupported("There is no checksum for this app, so it was not installed.".to_string()));
     }
@@ -784,7 +784,7 @@ fn execute_step(
             })
         }
         Action::AndroidApp => {
-            let started_by = crate::teacake::install(http, dirs, asset, &dest, progress);
+            let started_by = crate::teacake::install(http, dirs, app, asset, &dest, progress);
             // The engine has its own copy, or will not take it.
             let _ = std::fs::remove_file(&dest);
             let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(&dest));
