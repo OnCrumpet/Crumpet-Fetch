@@ -2911,7 +2911,7 @@ impl Catalog {
         if id.source.lists_nothing() {
             return UpdateStatus::Unknown(match id.source {
                 SourceKind::Amazon => crate::source::theirs::NO_MORE_UPDATES.to_string(),
-                _ => "This game runs on Microsoft's computers.".to_string(),
+                _ => "nobody looks for updates of a website".to_string(), // (not shown)
             });
         }
         let source = match self.source(id.source) {
