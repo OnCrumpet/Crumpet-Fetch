@@ -19,7 +19,7 @@
 //! ```
 //!
 //! The games stay, start and can be removed as before. All else of Nile's goes with the
-//! sign-in.
+//! sign-in, and Amazon's own parts go with the last of the games ([`game_removed`]).
 //!
 //! **While Amazon is asked**, Nile has a folder of its own with the sign-in in it. On Linux
 //! that is in the session's own place in memory (`$XDG_RUNTIME_DIR`), never on a disk;
@@ -33,9 +33,10 @@ use crate::install::Dirs;
 use crate::side_program::{self, private};
 use crumpet_fetch::error::Result;
 use crumpet_fetch::library::Library;
+use crumpet_fetch::model::same_app;
 use crumpet_fetch::turn::{lock_of, Turn};
 use crumpet_fetch_accounts::amazon_account::for_nile;
-use crumpet_fetch_accounts::secrets::{Keeper, AMAZON};
+use crumpet_fetch_accounts::secrets::{Keeper, Place, AMAZON};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -70,11 +71,10 @@ const LONGEST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// What came of a sign-in to Amazon that was still kept. It is gone from here either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Forgotten {
-    /// This device is no longer on the account's list, or its key was worth nothing to
-    /// Amazon any more.
+    /// Amazon said that this device is no longer on the account's list.
     TakenOff,
-    /// Amazon could not be told. The person can take "Amazon Games" off the list of
-    /// devices in their account.
+    /// Amazon could not be told, did not take the key any more, or there was no key to tell
+    /// it with. The person can take "Amazon Games" off the list of devices in their account.
     NotTold,
 }
 
@@ -86,9 +86,9 @@ pub enum Forgotten {
 /// Where nobody ever signed in this looks for four files and is done. Otherwise it goes on in
 /// a thread of its own, and waits for nothing: another app that is at it already is left to
 /// it. While the key is still there and Nile is too, Amazon is asked to take this device off
-/// the account. If Amazon cannot be reached or the keyring is locked, all stays as it is for
-/// a later start, for a week; at the first start after that it is tried once more, and
-/// then the key goes regardless. Without Nile, which is not fetched for this, it goes at once.
+/// the account. If Amazon cannot be reached, or the keyring is locked or not there, all stays
+/// as it is for a later start, for a week; at the first start after that it is tried once
+/// more, and then the key goes regardless. Without Nile, which is not fetched for this, it goes at once.
 ///
 /// `came_to` is called from that thread, and only if there was a sign-in and it is gone.
 pub fn forget_amazon(
@@ -134,8 +134,16 @@ fn forget_now(dirs: &Dirs, file: &Path, keeper: &Keeper, now: u64) -> Option<For
         let _ = std::fs::remove_file(lock_of(&first_try));
         return None;
     }
+    let account = library.as_ref().map(|library| library.amazon.is_some());
     let came_to = match keeper.look(AMAZON) {
-        Some(None) => None,
+        // The library has the account, and its key is not to be found. Where only the private
+        // file answers, the system's keyring may be back at the next start, with the key.
+        Some(None)
+            if account != Some(false) && keeper.place() == Place::File && !tried_long_enough(&first_try, now) =>
+        {
+            return None;
+        }
+        Some(None) => (account == Some(true)).then_some(Forgotten::NotTold),
         Some(Some(key)) => match tell_amazon(dirs, &key) {
             Told::Done => Some(Forgotten::TakenOff),
             Told::Never => Some(Forgotten::NotTold),
@@ -149,8 +157,7 @@ fn forget_now(dirs: &Dirs, file: &Path, keeper: &Keeper, now: u64) -> Option<For
     keeper.forget(AMAZON);
     let _ = std::fs::remove_dir_all(dirs.config.join(WINDOW));
     clear_away(dirs);
-    let games_here = library.is_some_and(|library| library.library.iter().any(|app| app.id.starts_with("amazon:")));
-    clear_niles_own(dirs, games_here);
+    clear_niles_own(dirs, games_here(dirs, library.as_ref(), None));
     forget_in_library(file, keeper);
     let _ = std::fs::remove_file(&first_try);
     drop(turn);
@@ -188,6 +195,40 @@ fn forget_in_library(file: &Path, keeper: &Keeper) {
     let _ = library.save(file);
 }
 
+/// May a game of Amazon's be here still, but for `gone`, the one just removed? Only a library
+/// that was read can say that there is none, and it may be a new one, begun after another
+/// was damaged: so what is on the disk counts as well.
+fn games_here(dirs: &Dirs, library: Option<&Library>, gone: Option<&str>) -> bool {
+    let is_one = |id: &str| id.starts_with("amazon:") && !gone.is_some_and(|gone| same_app(gone, id));
+    let Some(library) = library else { return true };
+    if library.library.iter().any(|app| is_one(&app.id)) {
+        return true;
+    }
+    let within = |folder: &str| std::fs::read_dir(dirs.applications.join(folder)).into_iter().flatten().flatten();
+    // On Windows, each in a folder by its key.
+    let by_key =
+        |entry: std::fs::DirEntry| entry.path().is_dir() && !entry.file_name().to_string_lossy().starts_with('.');
+    // On Linux, one whose launcher tells it where Amazon's parts are.
+    let told = |entry: std::fs::DirEntry| {
+        let launcher = std::fs::read(crate::winrun::launcher_of(&entry.path())).unwrap_or_default();
+        String::from_utf8_lossy(&launcher).contains("AMAZON_GAMES_SDK_PATH=") // (not shown)
+    };
+    within("Amazon").any(by_key) || within("Windows").any(told)
+}
+
+/// An app was removed. After the last of Amazon's games, nothing looks for Amazon's own parts
+/// any more, and they go too.
+pub(crate) fn game_removed(dirs: &Dirs, library: &Library, id: &str) {
+    if !id.starts_with("amazon:") || games_here(dirs, Some(library), Some(id)) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(data(dirs).join(SDK));
+    // (Each only if nothing is left in it: a sign-in may still be waiting to be ended.)
+    for folder in [data(dirs), home(dirs), dirs.applications.join("Amazon")] {
+        let _ = std::fs::remove_dir(folder);
+    }
+}
+
 /// All that is Nile's, but for the parts of Amazon's that games look for (while any are here).
 fn clear_niles_own(dirs: &Dirs, games_here: bool) {
     for folder in [data(dirs), home(dirs)] {
@@ -212,17 +253,17 @@ fn clear_niles_own(dirs: &Dirs, games_here: bool) {
 /// What Amazon said when it was asked to take this device off the account.
 #[derive(Debug, PartialEq, Eq)]
 enum Told {
-    /// It did, or no longer takes the key, which comes to the same.
+    /// It said that it did.
     Done,
     /// It was not reached, or it said that it could not.
     NotNow,
-    /// There is nothing to ask it with.
+    /// There is nothing to ask it with: no Nile, or a key that Amazon does not take.
     Never,
 }
 
 fn tell_amazon(dirs: &Dirs, key: &str) -> Told {
     let Some(sign_in) = for_nile(key).filter(|_| program(dirs).is_file()) else { return Told::Never };
-    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let until = std::time::Instant::now() + patience();
     let Ok(room) = Room::open(dirs, &sign_in) else { return Told::NotNow };
     let (mut done, mut refused) = (false, false);
     let mut hear = |line: &str| {
@@ -233,11 +274,23 @@ fn tell_amazon(dirs: &Dirs, key: &str) -> Told {
             .any(|code| line.contains(&format!("Failed to refresh the token <Response [{code}]"))); // (not shown)
         Ok(())
     };
-    let ended = room.run(dirs, &["auth", "--logout"], &mut hear, &mut || std::time::Instant::now() < until);
-    match refused || (done && ended.is_ok()) {
-        true => Told::Done,
-        false => Told::NotNow,
+    // (Nile says that it is done only once Amazon has said so, and has nothing more to ask it
+    // then. So that counts, however Nile itself ends; and without it, nothing does.)
+    let _ = room.run(dirs, &["auth", "--logout"], &mut hear, &mut || std::time::Instant::now() < until);
+    match (done, refused) {
+        (true, _) => Told::Done,
+        (_, true) => Told::Never,
+        _ => Told::NotNow,
     }
+}
+
+/// How long Nile may take to ask.
+fn patience() -> Duration {
+    #[cfg(test)]
+    if let Some(patience) = tests::PATIENCE.get() {
+        return patience;
+    }
+    Duration::from_secs(30)
 }
 
 /// The folder one run of Nile has for itself: gone when this is.
@@ -325,7 +378,10 @@ fn in_memory() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
-        let folder = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        let named = std::env::var_os("XDG_RUNTIME_DIR");
+        #[cfg(test)]
+        let named = tests::MEMORY.with_borrow(|memory| memory.clone()).or(named);
+        let folder = PathBuf::from(named?);
         let meta = std::fs::metadata(&folder).ok()?;
         (folder.is_absolute() && meta.mode() & 0o077 == 0).then_some(folder)
     }
@@ -358,5 +414,5 @@ fn clear_away(dirs: &Dirs) {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests;
+#[cfg(test)]
+pub(crate) mod tests;
