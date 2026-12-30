@@ -1451,7 +1451,12 @@ pub(crate) fn remove_if(
     kept.mend(dirs)?;
     let its = |one: &Installed| one.id == add_on.id && one.game == add_on.game && one.versions == add_on.versions;
     let Some(one) = kept.installed.iter().find(|one| its(one)).cloned() else {
-        return Err(Error::NotFound("This add-on isn't installed any more.".to_string()));
+        // (Another window may have put it into more versions of World of Warcraft meanwhile.)
+        let still_there = kept.installed.iter().any(|one| one.id == add_on.id && one.game == add_on.game);
+        return Err(match still_there {
+            true => changed_meanwhile(),
+            false => Error::NotFound("This add-on isn't installed any more.".to_string()),
+        });
     };
     if !may(&kept.installed) {
         return Ok(None);

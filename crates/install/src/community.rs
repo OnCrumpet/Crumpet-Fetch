@@ -325,9 +325,13 @@ pub fn remove(dirs: &Dirs, platform: &Platform, id: &AppId, going: &mut dyn FnMu
         }
         return Ok(None);
     }
+    remove_of(&addons::installed(dirs)?, dirs, &text)
+}
+
+/// The same for a game's add-on, with what was `there` when it was looked at.
+pub(crate) fn remove_of(there: &[addons::Installed], dirs: &Dirs, id: &str) -> Result<Option<String>> {
     let (mut gone, mut stuck, mut said) = (Vec::new(), Vec::new(), Vec::new());
-    let there = addons::installed(dirs)?;
-    for one in there.iter().filter(|one| one.id == text) {
+    for one in there.iter().filter(|one| one.id == id) {
         let its = with_all_they_need(&addons::installed(dirs)?, &one.game, |other| other.id == one.id);
         match take_out(dirs, one, |_| true) {
             Ok(out) => gone.extend(out.now()),
@@ -341,6 +345,10 @@ pub fn remove(dirs: &Dirs, platform: &Platform, id: &AppId, going: &mut dyn FnMu
         }
     }
     said.extend(what_is_left(&gone));
+    // (Another window may have taken one of them out since.)
+    if let Ok(now) = addons::installed(dirs) {
+        stuck.retain(|(one, _)| now.iter().any(|other| other.id == one.id && other.game == one.game));
+    }
     let Some((one, why)) = stuck.into_iter().next() else {
         return Ok((!said.is_empty()).then(|| said.join(" ")));
     };
@@ -436,7 +444,8 @@ pub(crate) fn take_out_unused_of(
             Err(_) => {
                 let there = addons::installed(dirs).map_err(|_| Vec::new())?;
                 let left = there.iter().rev().filter(|one| is_unused(one, &there));
-                return Err(left.map(|one| one.name.clone()).collect());
+                let names: Vec<String> = left.map(|one| one.name.clone()).collect();
+                return if names.is_empty() { Ok(()) } else { Err(names) };
             }
         }
     }

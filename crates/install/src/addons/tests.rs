@@ -1871,6 +1871,24 @@ fn what_is_in_some_versions_of_the_game_is_one_add_on_and_does_for_the_others() 
     device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
     let all = installed(&device.dirs).unwrap();
     assert_eq!(all.iter().map(|one| (one.versions.len(), one.brought)).collect::<Vec<_>>(), [(1, false); 2]);
+    // While it is to be taken out, another window puts it into one more version: it is not
+    // said to be out then.
+    let everywhere = || crate::community::remove_of(&installed(&device.dirs).unwrap(), &device.dirs, &id);
+    everywhere().unwrap();
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    let before = installed(&device.dirs).unwrap();
+    device.put(&bags(&both), &game, plain_zip(&BAGS)).unwrap();
+    let told = crate::community::remove_of(&before, &device.dirs, &id).unwrap_err().told("it");
+    assert_eq!((told.action, installed(&device.dirs).unwrap()[0].versions.len()), (Action::TryAgain, 2));
+    // The other way round, it is out of all of them once the last that is known is out.
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    let before = installed(&device.dirs).unwrap();
+    assert_eq!(before.len(), 2);
+    remove(&device.dirs, &before[0]).unwrap();
+    assert_eq!(crate::community::remove_of(&before, &device.dirs, &id).unwrap(), None);
+    assert_eq!(installed(&device.dirs).unwrap(), []);
+    device.put(&bags(&both), &game, plain_zip(&BAGS)).unwrap();
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
     // One that has it in only some of its versions goes in, as nothing was taken out.
     remove(&device.dirs, &all[0]).unwrap();
     let one = Package { needs: vec![(bags(&both).id, String::new())], ..package("one", "1", Place::Warcraft(both)) };
