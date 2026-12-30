@@ -571,6 +571,9 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path) -> Result<()> {
     let old = into.with_extension("replaced");
     let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
     let placed = (|| -> Result<()> {
+        if in_use(into) {
+            return Err(crate::said::close_the_game_first());
+        }
         if let Some(parent) = into.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -580,7 +583,7 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path) -> Result<()> {
             std::fs::rename(&old, into)?;
         }
         if there(&old) {
-            if !carry_over(&old, into) {
+            if !keep_the_persons(&old, into) {
                 return Err(Error::Unsupported(format!(
                     "What is left in {} from an earlier install could not be moved into the game's folder.",
                     old.display()
@@ -601,7 +604,7 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path) -> Result<()> {
         }
         // Emptied only once everything of the person's is out of it: what could not
         // be moved stays where it is, for the next install to try again.
-        if was_there && carry_over(&old, into) {
+        if was_there && keep_the_persons(&old, into) {
             let _ = std::fs::remove_dir_all(&old);
         }
         Ok(())
@@ -611,6 +614,53 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path) -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Is a program running that is in this folder, or that was started from it? Its files are not
+/// to be taken away under it: what it saves after that is saved into the folder that goes.
+/// (Asked of Linux alone. Windows itself does not let such a folder be moved.)
+pub(super) fn in_use(folder: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let Ok(folder) = std::fs::canonicalize(folder) else { return false };
+    let own = std::process::id().to_string();
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|process| {
+        let name = process.file_name();
+        let is_one = name.to_str().is_some_and(|name| name != own && name.bytes().all(|b| b.is_ascii_digit()));
+        // (Another person's programs do not say, and have no business in this folder.)
+        is_one
+            && ["exe", "cwd"] // (not shown)
+                .iter()
+                .any(|what| std::fs::read_link(process.path().join(what)).is_ok_and(|at| at.starts_with(&folder)))
+    })
+}
+
+/// The one folder that all of a game is in, where it is: many an archive holds one folder and
+/// nothing beside it, but for what a Mac adds.
+pub(super) fn only_folder(of: &Path) -> Option<PathBuf> {
+    let macs = |name: &str| name.starts_with("._") || matches!(name, "__MACOSX" | ".DS_Store"); // (not shown)
+    let mut inside = std::fs::read_dir(of).ok()?.flatten().filter(|entry| !macs(&entry.file_name().to_string_lossy()));
+    let only = inside.next().filter(|only| only.file_type().is_ok_and(|kind| kind.is_dir()))?;
+    inside.next().is_none().then(|| only.path())
+}
+
+/// [`carry_over`] between the folders the game itself is in. That folder is often called after
+/// the version ("Glasswing-1.0"): what the person saved in the old one belongs in the new one,
+/// where the game looks for it, and the rest of the old one is not kept beside it.
+fn keep_the_persons(old: &Path, new: &Path) -> bool {
+    let (mut old, mut new) = (old.to_path_buf(), new.to_path_buf());
+    for _ in 0..3 {
+        let has = |folder: &Path, one: &Path| one.file_name().is_some_and(|name| folder.join(name).exists());
+        match (only_folder(&old), only_folder(&new)) {
+            (Some(one), Some(other)) => (old, new) = (one, other),
+            // One of the two versions was packed without such a folder.
+            (Some(one), None) if !has(&new, &one) => return carry_over(&one, &new),
+            (None, Some(other)) if !has(&old, &other) => return carry_over(&old, &other),
+            _ => break,
+        }
+    }
+    carry_over(&old, &new)
 }
 
 /// Move into `new` everything in `old` that `new` has nothing of the same name for,

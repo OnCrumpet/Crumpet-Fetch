@@ -33,8 +33,9 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::model::Asset;
 use crumpet_fetch::platform::Os;
+use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::itch_account;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -49,6 +50,27 @@ pub fn folder_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
     let inside = program.strip_prefix(&games).ok()?;
     let Component::Normal(first) = inside.components().next()? else { return None };
     (inside.components().count() > 1).then(|| games.join(first))
+}
+
+/// Everything of this app's that installing it put here: the game's own folder, and the one
+/// with a Windows beside it. A game that had a version for Linux and then only one for
+/// Windows (or the other way round) has both, since what the person saved is in the older.
+/// (`None` for an app of another source.)
+pub(super) fn folders_of(dirs: &Dirs, id: &str) -> Option<[PathBuf; 2]> {
+    use crumpet_fetch::model::{AppId, SourceKind};
+    AppId::parse(id).filter(|app| app.source == SourceKind::Itch)?;
+    let windows = crate::winrun::folder_for_app(dirs, id, None);
+    Some([dirs.applications.join("itch").join(windows.file_name()?), windows]) // (not shown)
+}
+
+/// Remove one of these folders. Whether it was there, and is not any more.
+pub(super) fn remove_folder(folder: &Path) -> bool {
+    let gone = std::fs::remove_dir_all(folder).is_ok();
+    // (The mark that says that somebody is installing it, unless somebody is.)
+    if Turn::now(folder).is_some() {
+        let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(folder));
+    }
+    gone
 }
 
 /// Where a file can be fetched from now, by the sign-in that is lent. The address is a key of
@@ -82,6 +104,14 @@ pub fn carry_out(
     let own = crate::winrun::folder_for_app(dirs, &id, None);
     let own = dirs.applications.join("itch").join(own.file_name().unwrap_or_default()); // (not shown)
     let home = if through_proton { &windows } else { &own };
+    // Two apps of Crumpet's may be told to install it at once: they would unpack into one folder,
+    // each clearing away what the other has begun.
+    std::fs::create_dir_all(dirs.applications.join("itch"))?; // (not shown)
+    let _alone = Turn::now(&own).ok_or_else(crate::said::already_downloading)?;
+    // (Said before the many megabytes, and asked again before anything is replaced.)
+    if super::gog::in_use(&home.join("game")) {
+        return Err(crate::said::close_the_game_first());
+    }
     // What runs it, before the game's many megabytes and not after.
     let runner = match through_proton {
         true => Some(crate::winrun::get_ready(http, dirs, progress)?),
@@ -90,9 +120,11 @@ pub fn carry_out(
     let staged = super::staged_for(&dirs.downloads, asset);
     super::journal::note("Asking itch.io where the file is.");
     let address = address_of(http, &file)?;
-    let sum = http.download_resuming(&address, &staged, progress)?;
+    let sum = crumpet_fetch::http::download_signed(http, &address, &staged, progress)?;
     super::journal::note(format!("Fetched, SHA-256 {sum}. itch.io gives nothing to check it against.")); // (not shown)
-    let set = Setting { http, dirs, asset, open, accepted, home, runner: runner.as_deref(), os: file.os, id: &id };
+    let older = own.join(START).is_file() || crate::winrun::launcher_of(&windows).is_file();
+    let set =
+        Setting { older, http, dirs, asset, open, accepted, home, runner: runner.as_deref(), os: file.os, id: &id };
     let done = set.up(&staged, progress);
     let _ = std::fs::remove_file(&staged);
     done
@@ -111,6 +143,8 @@ struct Setting<'a> {
     runner: Option<&'a Path>,
     os: Os,
     id: &'a str,
+    /// A version of it is here already, with what starts it.
+    older: bool,
 }
 
 impl Setting<'_> {
@@ -121,8 +155,15 @@ impl Setting<'_> {
         let _ = std::fs::remove_dir_all(&fresh);
         std::fs::create_dir_all(&fresh)?;
         let start = match crumpet_fetch::source::itch::unpacks(&name) {
-            true => unpack(staged, &name, &fresh, progress)
-                .map(|()| said_by_its_maker(&fresh, self.os).or_else(|| guess(&fresh, self.os, self.id))),
+            true => unpack(staged, &name, &fresh, MOST, progress).and_then(|()| {
+                match start_in(&fresh, self.os, self.id) {
+                    // Put over one that can be started, it would leave nothing that can.
+                    None if self.older || start_in(&into, self.os, self.id).is_some() => {
+                        Err(crate::said::nothing_starts_it())
+                    }
+                    start => Ok(start),
+                }
+            }),
             // One program that is the whole game, or its installer.
             false => move_to(staged, &fresh.join(&name)).and_then(|()| {
                 starts(&fresh.join(&name), self.os).ok_or_else(|| {
@@ -140,6 +181,17 @@ impl Setting<'_> {
                 return Err(e);
             }
         };
+        let is_installer = |start: &Start| {
+            self.os == Os::Windows
+                && start.words.is_empty()
+                && crate::winrun::installer_kind(&fresh.join(&start.program)) != crate::winrun::Installer::Unknown
+        };
+        let installer = start.as_ref().is_some_and(is_installer);
+        if let (Some(runner), Some(start), true) = (self.runner, &start, installer) {
+            let launcher = self.install(runner, start, &fresh, &into, progress);
+            let _ = std::fs::remove_dir_all(&fresh);
+            return Ok(done("Fetched from itch.io and set up to run through Proton.", &launcher?, true));
+        }
         // What was there is replaced only now that the new one is whole.
         super::gog::put_in_place(&fresh, &into)?;
         let Some(start) = start else {
@@ -153,20 +205,7 @@ impl Setting<'_> {
         };
         let program = into.join(&start.program);
         super::journal::note(format!("Started by {}.", start.program.display())); // (not shown)
-        let installer = self.os == Os::Windows
-            && start.words.is_empty()
-            && crate::winrun::installer_kind(&program) != crate::winrun::Installer::Unknown;
         match (self.runner, self.os) {
-            (Some(_), _) if installer => {
-                let url = &self.asset.url;
-                let launcher =
-                    crate::winrun::install_in(self.home, self.http, self.dirs, url, &program, self.accepted, progress)?;
-                // (It has done its work, unless it turned out to be the game.)
-                if !std::fs::read_to_string(&launcher).is_ok_and(|text| text.contains(&*program.to_string_lossy())) {
-                    let _ = std::fs::remove_dir_all(&into);
-                }
-                Ok(done("Fetched from itch.io and set up to run through Proton.", &launcher, true))
-            }
             (Some(runner), _) => {
                 std::fs::create_dir_all(self.home.join("prefix"))?; // (not shown)
                 let from = program.parent();
@@ -186,6 +225,35 @@ impl Setting<'_> {
                 Ok(done("Fetched from itch.io into your Applications folder.", &launcher, true))
             }
         }
+    }
+}
+
+impl Setting<'_> {
+    /// Run the installer that lies in `fresh`, in the game's own Windows. What an older version
+    /// has in `into` is not touched by it: the person's saved games may be there.
+    fn install(
+        &self,
+        runner: &Path,
+        start: &Start,
+        fresh: &Path,
+        into: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+    ) -> Result<PathBuf> {
+        let (installer, url) = (fresh.join(&start.program), &self.asset.url);
+        let launcher =
+            crate::winrun::install_in(self.home, self.http, self.dirs, url, &installer, self.accepted, progress)?;
+        // Where nothing was installed it was the game itself, with an installer's marks. A copy of
+        // it alone was put beside its Windows: it is started where its own files are.
+        let alone = self.home.join(installer.file_name().unwrap_or_default());
+        if crate::winrun::started_by(self.home).as_ref() != Some(&alone) {
+            return Ok(launcher);
+        }
+        let words: Vec<String> = crate::winrun::launcher_words(self.home).into_iter().skip(2).collect();
+        super::gog::put_in_place(fresh, into)?;
+        let program = into.join(&start.program);
+        let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &words, program.parent())?;
+        let _ = std::fs::remove_file(alone);
+        Ok(launcher)
     }
 }
 
@@ -244,6 +312,15 @@ fn cannot_unpack() -> Error {
     Error::Unsupported("This archive can't be unpacked here. You can download it from the game's page instead.".into())
 }
 
+/// The most that is taken out of an archive.
+#[derive(Clone, Copy)]
+struct Most {
+    bytes: u64,
+    files: usize,
+}
+
+const MOST: Most = Most { bytes: super::gog::MOST_BYTES, files: super::gog::MOST_FILES };
+
 /// Files being taken out of an archive into a folder made anew for them. What an archive says
 /// of a file is only its name, what is in it, and that it is a link: never whose it is.
 struct Unpacking<'a> {
@@ -252,7 +329,21 @@ struct Unpacking<'a> {
     links: Vec<(PathBuf, String)>,
     written: u64,
     files: usize,
+    most: Most,
     progress: &'a mut dyn FnMut(u64, Option<u64>) -> bool,
+}
+
+/// Does this name mean something else than a file of that name to Windows: a device ("CON",
+/// "com1.txt"), a second stream of a file ("a.txt:b"), or the name without its end ("a.")?
+fn means_another(part: &str) -> bool {
+    let part = part.to_uppercase();
+    let stem = part.split('.').next().unwrap_or_default().trim_end();
+    let numbered = |of: &str| stem.strip_prefix(of).is_some_and(|rest| rest.chars().count() == 1);
+    part.contains(':')
+        || part.ends_with(['.', ' '])
+        || matches!(stem, "CON" | "PRN" | "AUX" | "NUL")
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// A name that stays in the folder: plain words only, and none that means a device or a
@@ -262,17 +353,7 @@ fn plain(name: &Path) -> Option<PathBuf> {
     for part in name.components() {
         match part {
             Component::Normal(part) => {
-                let odd = cfg!(windows) && {
-                    let part = part.to_string_lossy().to_ascii_uppercase();
-                    let stem = part.split('.').next().unwrap_or_default().trim_end().to_string();
-                    let numbered = |of: &str| stem.strip_prefix(of).is_some_and(|rest| rest.chars().count() == 1);
-                    part.contains(':')
-                        || part.ends_with(['.', ' '])
-                        || matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                        || numbered("COM")
-                        || numbered("LPT")
-                };
-                if odd {
+                if cfg!(windows) && means_another(&part.to_string_lossy()) {
                     return None;
                 }
                 inside.push(part);
@@ -288,7 +369,7 @@ impl Unpacking<'_> {
     /// One more thing from the archive: too many are no game.
     fn count(&mut self) -> Result<()> {
         self.files += 1;
-        if self.files > super::gog::MOST_FILES {
+        if self.files > self.most.files {
             return Err(cannot_unpack());
         }
         Ok(())
@@ -315,7 +396,7 @@ impl Unpacking<'_> {
                 start.extend(piece[..read].iter().take(4 - start.len()));
             }
             self.written += read as u64;
-            if self.written > super::gog::MOST_BYTES {
+            if self.written > self.most.bytes {
                 return Err(cannot_unpack());
             }
             out.write_all(&piece[..read])?;
@@ -339,9 +420,15 @@ impl Unpacking<'_> {
 }
 
 /// Take an archive (one `source::itch::unpacks` knows the name of) out into `fresh`.
-fn unpack(archive: &Path, name: &str, fresh: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
+fn unpack(
+    archive: &Path,
+    name: &str,
+    fresh: &Path,
+    most: Most,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<()> {
     let name = name.to_ascii_lowercase();
-    let mut to = Unpacking { fresh, links: Vec::new(), written: 0, files: 0, progress };
+    let mut to = Unpacking { fresh, links: Vec::new(), written: 0, files: 0, most, progress };
     let file = std::fs::File::open(archive)?;
     if name.ends_with(".zip") {
         unzip(file, &mut to)?;
@@ -350,7 +437,7 @@ fn unpack(archive: &Path, name: &str, fresh: &Path, progress: &mut dyn FnMut(u64
         let packed: Box<dyn Read> = if name.ends_with("gz") {
             Box::new(flate2::read::MultiGzDecoder::new(file))
         } else if name.ends_with("bz2") {
-            Box::new(bzip2_rs::DecoderReader::new(file))
+            Box::new(Streams::new(Box::new(file)))
         } else {
             // (At most 512 MB kept in mind to unpack with: `xz -9` asks for 64.)
             Box::new(lzma_rust2::XzReader::new_mem_limit(file, true, 512 << 10))
@@ -359,6 +446,86 @@ fn unpack(archive: &Path, name: &str, fresh: &Path, progress: &mut dyn FnMut(u64
     }
     let links = std::mem::take(&mut to.links);
     super::gog::make_links(fresh, links)
+}
+
+/// A `.bz2` that is several of them one after another, as programs write it that pack on
+/// several processors at once: the library reads the first and takes it for the whole.
+struct Streams {
+    from: Rc<RefCell<Pieces>>,
+    now: bzip2_rs::DecoderReader<Piece>,
+}
+
+/// What is packed, given out up to where the next stream begins.
+struct Pieces {
+    from: Box<dyn Read>,
+    held: Vec<u8>,
+    /// Has any of this stream been given out: is its own beginning behind?
+    begun: bool,
+    ended: bool,
+}
+
+struct Piece(Rc<RefCell<Pieces>>);
+
+/// "BZh", how large its blocks are, and the mark of a block or of the end: ten bytes that
+/// come up by chance in nothing of a size that is ever unpacked.
+fn a_stream_begins(bytes: &[u8]) -> bool {
+    matches!(bytes, [b'B', b'Z', b'h', b'1'..=b'9', mark @ ..]
+        if mark.starts_with(&[0x31, 0x41, 0x59, 0x26, 0x53, 0x59]) || mark.starts_with(&[0x17, 0x72, 0x45, 0x38, 0x50, 0x90]))
+}
+const ITS_BEGINNING: usize = 10;
+
+impl Pieces {
+    /// Have `wanted` bytes at hand, if there are so many left.
+    fn hold(&mut self, wanted: usize) -> std::io::Result<()> {
+        while self.held.len() < wanted && !self.ended {
+            let had = self.held.len();
+            self.held.resize(had + 64 * 1024, 0);
+            let read = self.from.read(&mut self.held[had..]);
+            self.held.truncate(had + *read.as_ref().unwrap_or(&0));
+            self.ended = read? == 0;
+        }
+        Ok(())
+    }
+}
+
+impl Read for Piece {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut pieces = self.0.borrow_mut();
+        pieces.hold(buf.len() + ITS_BEGINNING)?;
+        let most = buf.len().min(pieces.held.len());
+        let next = (usize::from(!pieces.begun)..most).find(|at| a_stream_begins(&pieces.held[*at..]));
+        let given = next.unwrap_or(most);
+        buf[..given].copy_from_slice(&pieces.held[..given]);
+        pieces.held.drain(..given);
+        pieces.begun |= given > 0;
+        Ok(given)
+    }
+}
+
+impl Streams {
+    fn new(from: Box<dyn Read>) -> Streams {
+        let from = Rc::new(RefCell::new(Pieces { from, held: Vec::new(), begun: false, ended: false }));
+        Streams { now: bzip2_rs::DecoderReader::new(Piece(from.clone())), from }
+    }
+}
+
+impl Read for Streams {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let read = self.now.read(buf)?;
+            if read > 0 || buf.is_empty() {
+                return Ok(read);
+            }
+            let mut pieces = self.from.borrow_mut();
+            pieces.hold(ITS_BEGINNING)?;
+            if !a_stream_begins(&pieces.held) {
+                return Ok(0);
+            }
+            pieces.begun = false;
+            drop(pieces);
+            self.now = bzip2_rs::DecoderReader::new(Piece(self.from.clone()));
+        }
+    }
 }
 
 fn unzip(file: std::fs::File, to: &mut Unpacking) -> Result<()> {
@@ -506,19 +673,35 @@ fn starts(file: &Path, os: Os) -> Option<u8> {
     }
 }
 
-/// What the game's own `.itch.toml` says starts it here: a program in its folder. The first
-/// that fits this system, "play" before any other.
-fn said_by_its_maker(folder: &Path, os: Os) -> Option<Start> {
-    let top = top_of(folder);
-    let mut text = String::new();
-    let manifest = top.join(".itch.toml"); // (not shown)
-    beginning(&manifest)?;
-    std::fs::File::open(&manifest).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
+/// What starts the game in this folder: what its maker calls "play"; else what looks most like
+/// it, told what its maker wants it told; else whatever else its maker lists (which may be an
+/// editor for its levels).
+fn start_in(folder: &Path, os: Os, id: &str) -> Option<Start> {
+    let mut said = said_by_its_maker(folder, os);
+    if let Some(play) = said.iter().position(|(name, _)| name == "play") {
+        return Some(said.swap_remove(play).1);
+    }
+    let guessed = guess(folder, os, id);
+    let listed = said.iter().position(|(_, start)| guessed.as_ref().is_none_or(|guess| guess.program == start.program));
+    listed.map(|at| said.swap_remove(at).1).or(guessed)
+}
+
+/// What the game's own `.itch.toml` lists that can be started here, each with its name:
+/// programs in its folder that fit this system.
+fn said_by_its_maker(folder: &Path, os: Os) -> Vec<(String, Start)> {
+    let read = || {
+        let top = top_of(folder);
+        let mut text = String::new();
+        let manifest = top.join(".itch.toml"); // (not shown)
+        beginning(&manifest)?;
+        std::fs::File::open(&manifest).ok()?.take(64 * 1024).read_to_string(&mut text).ok()?;
+        Some((top, text))
+    };
+    let Some((top, text)) = read() else { return Vec::new() };
     let platform = if os == Os::Windows { "windows" } else { "linux" }; // (not shown)
     let ending = if os == Os::Windows { ".exe" } else { "" }; // (not shown)
-    let mut actions = actions_in(&text);
-    actions.sort_by_key(|action| action.name != "play"); // (not shown)
-    actions.into_iter().filter(|action| action.platform.is_empty() || action.platform == platform).find_map(|action| {
+    let here = |action: &ItchAction| action.platform.is_empty() || action.platform == platform;
+    let start = |action: ItchAction| {
         let said = action.path.replace("{{EXT}}", ending); // (not shown)
         let said = said.strip_prefix("./").unwrap_or(&said);
         let program = super::gog::spelled_inside(&top, said)?;
@@ -528,19 +711,18 @@ fn said_by_its_maker(folder: &Path, os: Os) -> Option<Start> {
         if !std::fs::canonicalize(&program).ok()?.starts_with(whole) {
             return None;
         }
-        Some(Start { program: program.strip_prefix(folder).ok()?.to_path_buf(), words: action.args })
-    })
+        let program = program.strip_prefix(folder).ok()?.to_path_buf();
+        Some((action.name, Start { program, words: action.args.unwrap_or_default() }))
+    };
+    actions_in(&text).into_iter().filter(here).filter_map(start).collect()
 }
 
-/// The folder the game itself is in: many an archive holds one folder and nothing beside it.
+/// The folder the game itself is in (see `gog::only_folder`).
 fn top_of(folder: &Path) -> PathBuf {
     let mut top = folder.to_path_buf();
     for _ in 0..3 {
-        let mut inside = std::fs::read_dir(&top).into_iter().flatten().flatten();
-        match (inside.next(), inside.next()) {
-            (Some(only), None) if only.file_type().is_ok_and(|kind| kind.is_dir()) => top = only.path(),
-            _ => break,
-        }
+        let Some(only) = super::gog::only_folder(&top) else { break };
+        top = only;
     }
     top
 }
@@ -551,7 +733,8 @@ struct ItchAction {
     name: String,
     path: String,
     platform: String,
-    args: Vec<String>,
+    /// `None` where they could not be read: how it is started is then not known.
+    args: Option<Vec<String>>,
 }
 
 /// The `[[actions]]` of an `.itch.toml`. Read here, for five words of a file that has a dozen:
@@ -565,7 +748,7 @@ fn actions_in(text: &str) -> Vec<ItchAction> {
         if line.starts_with('[') {
             in_one = line.split('#').next().unwrap_or_default().trim().replace(' ', "") == "[[actions]]"; // (not shown)
             if in_one && found.len() < 50 {
-                found.push(ItchAction::default());
+                found.push(ItchAction { args: Some(Vec::new()), ..Default::default() });
             }
             continue;
         }
@@ -583,12 +766,11 @@ fn actions_in(text: &str) -> Vec<ItchAction> {
             "name" => action.name = word(),
             "path" => action.path = word(),
             "platform" => action.platform = word(),
-            "args" => action.args = words_in(&value).unwrap_or_default(),
+            "args" => action.args = words_in(&value),
             _ => {}
         }
     }
-    // (With words that could not be read, it is not known how it is started.)
-    found.retain(|action| !action.path.is_empty());
+    found.retain(|action| !action.path.is_empty() && action.args.is_some());
     found
 }
 

@@ -129,7 +129,11 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
             remove_placed(dirs, &left);
         }
     }
-    gone
+    // A game of itch.io's, all of it: one that was only unpacked, since nothing in it could be
+    // started, is started by nothing, and is not the store's to start, but it did put it there.
+    let only_unpacked = |folder: &Path| entry.path.as_deref() == folder.join("game").to_str(); // (not shown)
+    let itchs = super::itch::folders_of(dirs, &entry.id).into_iter().flatten();
+    itchs.fold(gone, |gone, folder| (super::itch::remove_folder(&folder) && only_unpacked(&folder)) || gone)
 }
 
 /// Is this what another app in the library than `id` is started by? Earlier versions
@@ -141,9 +145,11 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 
 /// A newer version of the app `id` is in place under another name: remove the file of
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
-/// started by it. Whether it went.
+/// started by it. Whether it went. Never a game of itch.io's: what started the older version is
+/// in the folder where the newer one is now, or, where that one runs through Proton instead, in
+/// one with what the person saved, which goes when they remove the app.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && remove_placed(dirs, old)
+    !started_by_another(library, id, old) && super::itch::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
@@ -180,7 +186,7 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     }
     // One from itch.io.
     if let Some(folder) = super::itch::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
+        return super::itch::remove_folder(&folder);
     }
     match unpacked_folder(program) {
         Some(folder) => std::fs::remove_dir_all(folder).is_ok(),
