@@ -105,6 +105,12 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
     for (what, words, answer) in [
         (What::Gog, "one-time-code_1", "one-time-code_1".to_string()),
         (What::Epic, "0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef".into()),
+        (What::Streaming, " abcdEFGH0123456789abcdEFGH0123456789 ", "abcdEFGH0123456789abcdEFGH0123456789".into()),
+        (
+            What::Server,
+            r#"{"address":" nas:8096 ","name":"ana","password":" kept as it is "}"#,
+            r#"{"address":"nas:8096","name":"ana","password":" kept as it is "}"#.into(),
+        ),
     ] {
         let waiting = FromPhone::start_on(here, what, "en", "Look at your TV", "Sent.").unwrap();
         assert_eq!(waiting.code(), None, "this is no address of a home network, and the page would refuse it");
@@ -117,6 +123,35 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
             assert!(get(&sent).contains("Sent."));
             assert_eq!(taken(&waiting), Some(came));
         }
+    }
+}
+
+/// What stays good for long is taken only as it was asked for: sealed to this TV's public key,
+/// for this kind. And a store's code never that way, for the released TVs know only the key.
+#[test]
+fn what_was_sealed_another_way_is_passed_over() {
+    let here = IpAddr::from([127, 0, 0, 1]);
+    let server = r#"{"address":"nas:8096","name":"ana","password":"made up"}"#;
+    let (key, code) = ("abcdEFGH0123456789abcdEFGH0123456789", "one-time-code_1");
+    for (what, words) in [(What::Streaming, key), (What::Server, server), (What::Gog, code)] {
+        let waiting = FromPhone::start_on(here, what, "en", "Look at your TV", "Sent.").unwrap();
+        let shown = waiting.address();
+        assert_eq!((shown.contains("&p="), shown.contains("&k=")), (what.lasts(), !what.lasts()), "{shown}");
+        // The same place, but a key or a public key of somebody who has not seen the code.
+        let other = if what.lasts() { Seal::new() } else { Seal::lasting(what.name()) }.unwrap();
+        let to = shown.split_once("#to=").unwrap().1.split_once('&').unwrap().0;
+        let mut others = vec![other.address(to, what.name(), "en")];
+        if what.lasts() {
+            // Or sealed for the other kind.
+            let kind = if what == What::Server { "&s=streaming" } else { "&s=server" };
+            others.push(shown.replace(&format!("&s={}", what.name()), kind));
+        }
+        for address in others {
+            assert!(get(&crate::sealed::as_the_page_would(&address, words).unwrap()).contains("Sent."));
+            assert_eq!(taken(&waiting), Some(Sent::MadeUp), "{address}");
+        }
+        assert!(get(&crate::sealed::as_the_page_would(shown, words).unwrap()).contains("Sent."));
+        assert_eq!(taken(&waiting), Some(Sent::Answer(words.into())));
     }
 }
 
@@ -136,6 +171,48 @@ fn an_address_no_home_network_has_offers_no_codes() {
     }
 }
 
+/// Which sign-in a typed code is for is in its first letter: a new one must not be read as
+/// Steam's, whose letters are an address to go to at once.
+#[test]
+fn every_kind_has_a_number_of_its_own() {
+    // The numbers and names are written out: a TV and a page of different ages must agree on them,
+    // so none may ever change. (The page is held to the same by `signin-typed.json`.)
+    let all = [
+        (What::Gog, 0, "gog", false),
+        (What::Epic, 1, "epic", false),
+        (What::Amazon, 2, "amazon", false),
+        (What::Streaming, 4, "streaming", true),
+        (What::Server, 5, "server", true),
+    ];
+    assert_eq!(STEAM, 3);
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signin-typed.json");
+    let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let mut kinds = vec![serde_json::json!({ "s": "steam", "number": 3, "lasts": false, "code": said["steam"] })];
+    for (what, number, name, lasts) in all {
+        assert_eq!((what.number(), what.name(), what.lasts()), (number, name, lasts));
+        let code = Typed::new(what, ip(192, 168, 1, 20), 49_200, 0x123_4567_89ab).unwrap().shown();
+        kinds.push(serde_json::json!({ "s": name, "number": number, "lasts": lasts, "code": code }));
+    }
+    kinds.sort_by_key(|kind| kind["number"].as_u64());
+    assert_eq!(said["kinds"], serde_json::json!(kinds));
+    for (what, ..) in all {
+        let code = Typed::new(what, ip(10, 0, 0, 5), 49_200, 7).unwrap().shown();
+        assert!(as_the_page_would(&code, "words").unwrap().starts_with("http://10.0.0.5:49200/"), "{what:?}");
+    }
+}
+
+#[test]
+fn what_is_said_of_a_server_is_an_address_at_least_and_the_password_is_in_no_log() {
+    let said = OwnServer::of(r#"{"address":"nas"}"#).unwrap();
+    assert_eq!((said.address.as_str(), said.name.as_str(), said.password.as_str()), ("nas", "", ""));
+    for not in ["nas", "{}", r#"{"address":"  "}"#, r#"{"address":"a\nb"}"#] {
+        assert_eq!(OwnServer::of(not), None, "{not}");
+    }
+    assert_eq!(OwnServer::of(&format!(r#"{{"address":"{}"}}"#, "a".repeat(301))), None);
+    let whole = OwnServer::of(r#"{"address":"nas","name":"ana","password":"hush"}"#).unwrap();
+    assert!(!format!("{whole:?}").contains("hush"));
+}
+
 /// Amazon's page has to be opened with what the TV will hand on with the code.
 #[test]
 fn amazons_answer_comes_with_what_the_page_opened_it_with() {
@@ -143,7 +220,7 @@ fn amazons_answer_comes_with_what_the_page_opened_it_with() {
     let line = What::Amazon.answer(&seal, "ABCDEFGHIJ").unwrap();
     let said = crate::amazon_account::signed_in(&line).unwrap();
     assert_eq!((said.code.as_str(), said.serial.len(), said.verifier.len()), ("ABCDEFGHIJ", 32, 64));
-    assert_eq!((said.serial, said.verifier), amazon(seal.key()));
+    assert_eq!((said.serial, said.verifier), amazon(seal.key().unwrap()));
     assert_eq!(What::Amazon.answer(&seal, "-x --help"), None);
 }
 

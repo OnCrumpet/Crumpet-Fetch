@@ -17,6 +17,7 @@ use super::{Credit, Matched, CC_BY_SA_4};
 use crate::error::Result;
 use crate::http::{url_encode, Http};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// A few lines about the app, and where they are from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,10 +54,15 @@ struct Page {
 
 /// The opening of the article the item links to.
 pub fn about(http: &dyn Http, identity: &Identity, language: &str) -> Result<Option<About>> {
+    opening(http, &identity.wikipedia, language)
+}
+
+/// The same from the articles by language, for an item that is no app.
+pub(crate) fn opening(http: &dyn Http, articles: &BTreeMap<String, String>, language: &str) -> Result<Option<About>> {
     let language = language_code(language);
     let Some((code, title)) = [language.as_str(), "en"]
         .iter()
-        .find_map(|code| identity.wikipedia.get(*code).map(|title| (code.to_string(), title.clone())))
+        .find_map(|code| articles.get(*code).map(|title| (code.to_string(), title.clone())))
     else {
         return Ok(None);
     };

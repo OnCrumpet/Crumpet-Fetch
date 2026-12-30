@@ -3,8 +3,8 @@
 //!
 //! Scanning needs a camera. For whoever has none at hand, or sits at a computer, the TV
 //! also shows the address of the same small page ([`crate::sealed::PAGE`]) and sixteen
-//! letters to type into it. Both lead to the same place: the page, a key only this TV
-//! has, and the TV's own address on the home network. See `sealed` for what the page does
+//! letters to type into it. Both lead to the same place: the page, a key of this TV's
+//! alone, and the TV's own address on the home network. See `sealed` for what the page does
 //! with them and what that rests on.
 //!
 //! **What the sixteen letters hold** (80 bits, the first letter first, five bits a letter):
@@ -28,6 +28,23 @@
 //! address, most of a year for a `172` one and a few weeks for a `10` one (reckoned, not
 //! tried), and what it would find is a one-time code that was used a moment after it was
 //! sent. Finding it within the ten minutes that the code is good takes thousands of cards.
+//!
+//! That last comfort is not there for a key ([`What::Streaming`]) or the password of a server
+//! ([`What::Server`]): those stay good (`What::lasts`). Scanned, they are sealed to a public
+//! key of the TV's, and nothing that goes by or stays behind opens them (see `sealed`). Sixteen
+//! letters have no room for one, so typed they are sealed with the key made of the letters:
+//!
+//! - What the history of the phone or computer keeps is the page's address with nothing after
+//!   it, for the letters are typed into a box, and the TV's address with the place asked for
+//!   and the sealed words. No key is in there. But it is the same that goes by on the network,
+//!   so secrets can be tried against it at the same cost, and for as long as the history is
+//!   kept.
+//! - So for these two the scanned code is the safer of the two ways, by far at a `10` address.
+//!
+//! The key can be renewed at Movie of the Night and only looks up what is on where. The
+//! password goes to the server next, and to one at a plain `http` address it goes over the
+//! same network unsealed, which no sealing here can mend.
+//!
 //! Somebody guessing at the TV itself is hung up on after a few tries (`handoff`).
 //!
 //! **Steam** needs none of that: its sign-in is approved in Steam's own app, at an address
@@ -40,6 +57,7 @@
 use crate::handoff::{self, Handoff, Page};
 use crate::sealed::Seal;
 use crate::{epic_account, gog_account};
+use crumpet_fetch::watch::streaming;
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -55,12 +73,46 @@ const SALT: &[u8] = b"crumpet-market typed sign-in"; // (not shown)
 /// The letters of a typed code: no I, L, O or U, which are taken for others.
 const LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
-/// Which store is signed in to.
+/// Which store is signed in to, or what else is easier typed on another device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum What {
     Gog,
     Epic,
     Amazon,
+    /// The person's own key for where movies and TV shows can be watched (`watch::streaming`).
+    Streaming,
+    /// Where their own media server is, and who they are there ([`OwnServer`]).
+    Server,
+}
+
+/// What the page sends of a media server. The name and the password are empty where the
+/// person gave only the address: Jellyfin then has a code of its own to type.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OwnServer {
+    pub address: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl OwnServer {
+    /// Out of what came; `None` for what is none.
+    pub fn of(answer: &str) -> Option<OwnServer> {
+        let mut said: OwnServer = serde_json::from_str(answer).ok()?;
+        said.address = said.address.trim().to_string();
+        said.name = said.name.trim().to_string();
+        let sane = |text: &str| text.len() <= 300 && !text.chars().any(char::is_control);
+        (!said.address.is_empty() && [&said.address, &said.name, &said.password].into_iter().all(|text| sane(text)))
+            .then_some(said)
+    }
+}
+
+// (By hand, so that no log ever holds the password.)
+impl std::fmt::Debug for OwnServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnServer").field("address", &self.address).finish_non_exhaustive()
+    }
 }
 
 /// What a typed code for Steam begins with, where the others have [`What::number`].
@@ -72,15 +124,30 @@ impl What {
             What::Gog => 0,
             What::Epic => 1,
             What::Amazon => 2,
+            // (3 is Steam's.)
+            What::Streaming => 4,
+            What::Server => 5,
         }
     }
 
     /// Its name in the address the page is opened with.
     fn name(self) -> &'static str {
         match self {
-            What::Gog => "gog",       // (not shown)
-            What::Epic => "epic",     // (not shown)
-            What::Amazon => "amazon", // (not shown)
+            What::Gog => "gog",             // (not shown)
+            What::Epic => "epic",           // (not shown)
+            What::Amazon => "amazon",       // (not shown)
+            What::Streaming => "streaming", // (not shown)
+            What::Server => "server",       // (not shown)
+        }
+    }
+
+    /// Does what the phone sends stay good for long after? Then it is sealed so that nothing in
+    /// the phone's history opens it ([`Seal::lasting`]). The page's script says the same of each.
+    fn lasts(self) -> bool {
+        match self {
+            // (A one-time code, used up a moment later.)
+            What::Gog | What::Epic | What::Amazon => false,
+            What::Streaming | What::Server => true,
         }
     }
 
@@ -91,10 +158,12 @@ impl What {
             What::Gog => gog_account::code_of(&serde_json::json!({ "code": words }).to_string()),
             What::Epic => epic_account::code_of(words),
             What::Amazon => {
-                let (serial, verifier) = amazon(seal.key());
+                let (serial, verifier) = amazon(seal.key()?);
                 let line = serde_json::json!({ "code": words, "serial": serial, "verifier": verifier }).to_string();
                 crate::amazon_account::signed_in(&line).map(|_| line)
             }
+            What::Streaming => Some(words.trim().to_string()).filter(|key| streaming::looks_like_a_key(key)),
+            What::Server => OwnServer::of(words).and_then(|said| serde_json::to_string(&said).ok()),
         }
     }
 }
@@ -230,7 +299,8 @@ impl FromPhone {
         if !reached_by_the_page(ip) {
             return Err(std::io::Error::other("no home network")); // (not shown)
         }
-        let seal = Seal::new().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let seal = if what.lasts() { Seal::lasting(what.name()) } else { Seal::new() };
+        let seal = seal.map_err(|e| std::io::Error::other(e.to_string()))?;
         let waiting = handoff::start_on(ip, page.clone())?;
         let address = seal.address(waiting.url().trim_start_matches("http://"), what.name(), language);
         let typed = type_in(ip, what, &page);

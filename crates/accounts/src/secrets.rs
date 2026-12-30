@@ -93,14 +93,22 @@ pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
 /// The sign-ins to the signed stores the person added, all under one name (see
 /// `store_account`).
 pub const ADDED_STORES: &str = "added-stores"; // (not shown)
-const STORES: [(&str, &str); 7] = [
-    (AMAZON, "Amazon Games sign-in"),         // (not shown)
-    (EPIC, "Epic Games sign-in"),             // (not shown)
-    (GOG, "GOG sign-in"),                     // (not shown)
-    (STEAM_KEY, "Steam Web API key"),         // (not shown)
-    (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
-    (ITAD_KEY, "IsThereAnyDeal API key"),     // (not shown)
-    (ADDED_STORES, "Stores you added"),       // (not shown)
+/// The person's own key for the Streaming Availability API, which only reads: what
+/// `crumpet_fetch::watch` asks with. Without one it goes by what needs none.
+pub const STREAMING_KEY: &str = "streaming-availability-api-key"; // (not shown)
+/// The person's own Jellyfin, Emby and Plex servers, all under one name (see
+/// `media_server`).
+pub const MEDIA_SERVERS: &str = "media-servers"; // (not shown)
+const STORES: [(&str, &str); 9] = [
+    (AMAZON, "Amazon Games sign-in"),                  // (not shown)
+    (EPIC, "Epic Games sign-in"),                      // (not shown)
+    (GOG, "GOG sign-in"),                              // (not shown)
+    (STEAM_KEY, "Steam Web API key"),                  // (not shown)
+    (STEAMGRIDDB_KEY, "SteamGridDB API key"),          // (not shown)
+    (ITAD_KEY, "IsThereAnyDeal API key"),              // (not shown)
+    (ADDED_STORES, "Stores you added"),                // (not shown)
+    (STREAMING_KEY, "Streaming Availability API key"), // (not shown)
+    (MEDIA_SERVERS, "Your media servers"),             // (not shown)
 ];
 
 /// What the person sees an entry called in their keyring's own list.

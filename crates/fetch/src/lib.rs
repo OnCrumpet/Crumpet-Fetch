@@ -20,6 +20,7 @@
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`version`]  – is this release newer than the installed one?
+//! * [`watch`]    – movies and TV: what streaming services have, and the person's own servers
 //! * [`demo`]     – fictional offline catalog for demos and tests
 
 pub mod absent;
@@ -105,6 +106,7 @@ pub mod torrent_match;
 pub mod torrent_search;
 pub mod turn;
 pub mod version;
+pub mod watch;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

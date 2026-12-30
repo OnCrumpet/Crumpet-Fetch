@@ -167,6 +167,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
+    /// GET with a key of the person's own in a header of this name, for a service that
+    /// takes it there. Neither is kept here: what may be is behind a cache of the caller's,
+    /// which goes by the address and never sees the key.
+    fn get_with_key(&self, url: &str, _header: &str, _key: &str) -> Result<String> {
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
+    }
+
     /// Speak to a program the person runs themselves and signs in to (their torrent
     /// client): send a form, with the session's cookie once there is one. Answers
     /// with what it said, and the cookie it handed out, if it did. Never cached,
@@ -1063,6 +1070,20 @@ impl Http for NetHttp {
         read_text(&mut self.call_trying(url, Some(ANSWER_DEADLINE), 0, None, false, false)?)
     }
 
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        // (Stopping at a redirect: a header of any name would go along to wherever it leads.)
+        let request = self.stopping_for(url).get(url).header(header, key).header("Accept", "application/json");
+        let request = request.config().timeout_global(Some(ANSWER_DEADLINE)).build();
+        let answer = request.call();
+        // (And what a redirect itself says is no answer: any key would seem to be taken.)
+        match &answer {
+            Ok(answer) if answer.status().is_redirection() => {
+                Err(Error::Status { code: answer.status().as_u16(), url: url.to_string() })
+            }
+            _ => text_of(url, answer),
+        }
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         let request =
             self.agent_for(url).get(url).header("Authorization", authorization).header("Accept", "application/json");
@@ -1758,6 +1779,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.talk(url, form, cookie)
     }
 
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        self.inner.get_with_key(url, header, key)
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         self.inner.get_signed(url, authorization)
     }
@@ -1928,6 +1953,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
         (**self).get_private(url)
     }
 
+    fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
+        (**self).get_with_key(url, header, key)
+    }
+
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         (**self).get_signed(url, authorization)
     }
@@ -2046,6 +2075,39 @@ mod tests {
         assert_eq!(http.inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(http.asking.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A key goes to the address it is for and no further, and being sent on from there is
+    /// not an answer to it: any key would seem to be a good one.
+    #[test]
+    #[cfg(feature = "net")]
+    fn a_key_is_not_carried_on_to_where_a_redirect_leads() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let (mut stream, mut bytes) = (stream.unwrap(), [0; 2048]);
+                let read = stream.read(&mut bytes).unwrap_or(0);
+                let request = String::from_utf8_lossy(&bytes[..read]).to_string();
+                let answer = match request.starts_with("GET /there ") {
+                    true => "HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n[]",
+                    false => {
+                        "HTTP/1.1 302 Found\r\nlocation: /there\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}"
+                    }
+                };
+                heard.lock().unwrap().push(request);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        let http = NetHttp::with_options(None, "https://api.github.com", false);
+        let sent_on = http.get_with_key(&format!("http://127.0.0.1:{port}/here"), "X-Key", "s3cret");
+        assert!(matches!(sent_on, Err(Error::Status { code: 302, .. })), "{sent_on:?}");
+        assert_eq!(asked.lock().unwrap().len(), 1, "it went on");
+        assert_eq!(http.get_with_key(&format!("http://127.0.0.1:{port}/there"), "X-Key", "s3cret").unwrap(), "[]");
+        assert!(asked.lock().unwrap()[1].to_lowercase().contains("x-key: s3cret"));
     }
 
     /// A stand-in GitHub that says the hour's allowance is used up, and another

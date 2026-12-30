@@ -1,9 +1,17 @@
 {
- "about": "One typed code taken apart, that the page's script and Crumpet Fetch must both agree on. Read by site/signin/check.mjs and, as a copy (tests/fixtures/signin-typed.json), by the test in Crumpet Fetch's crates/accounts/src/phone. It leads nowhere real.",
+ "about": "One typed code taken apart, and every kind of code (\"kinds\": its number, which the first letter holds, its name in the page's address, whether what is sent stays good for long, and a code of that kind), that the page's script and Crumpet Fetch must both agree on. Read by site/signin/check.mjs and, as a copy (tests/fixtures/signin-typed.json), by the tests in Crumpet Fetch's crates/accounts/src/phone. It leads nowhere real.",
  "code": "81G0-4A14-D2PF-2DBX",
  "steam": "C8H4-88F8-ZF9G-4AG0",
  "to": "192.168.1.20:49200/4f5400e421a60ad623bc882b73297743",
  "key": "d0805c2b4fb349ed89e5580ce21646b191083018965fbf965282cbd6fb5cded5",
  "serial": "E7330B68592DDA72778BC97D94547CBE",
- "verifier": "172c1ad763875c8a7964bffd7d3b3f8dc5921c2fd5124db7b6d040fecb55fdb9"
+ "verifier": "172c1ad763875c8a7964bffd7d3b3f8dc5921c2fd5124db7b6d040fecb55fdb9",
+ "kinds": [
+  {"s": "gog", "number": 0, "lasts": false, "code": "01G0-4A14-D2PF-2DBJ"},
+  {"s": "epic", "number": 1, "lasts": false, "code": "41G0-4A14-D2PF-2DBA"},
+  {"s": "amazon", "number": 2, "lasts": false, "code": "81G0-4A14-D2PF-2DBX"},
+  {"s": "steam", "number": 3, "lasts": false, "code": "C8H4-88F8-ZF9G-4AG0"},
+  {"s": "streaming", "number": 4, "lasts": true, "code": "G1G0-4A14-D2PF-2DBT"},
+  {"s": "server", "number": 5, "lasts": true, "code": "M1G0-4A14-D2PF-2DB4"}
+ ]
 }
