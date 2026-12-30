@@ -46,8 +46,8 @@ pub struct FDroid {
     language: Arc<RwLock<String>>,
     /// Which apps its website lists as games, once all of those lists were read.
     games: Mutex<Option<Arc<Games>>>,
-    /// Lists nothing but games (see [`FDroid::only_games`]).
-    only_games: Option<Platform>,
+    /// The Linux its apps are to run on (see [`FDroid::through_teacake`]).
+    linux: Option<Platform>,
 }
 
 /// Is this a file of F-Droid's own repository, by its address?
@@ -75,44 +75,32 @@ impl FDroid {
             index: None,
             language: Default::default(),
             games: Default::default(),
-            only_games: None,
+            linux: None,
         }
     }
 
-    /// List only the games, for a Linux that runs them through Teacake. An Android app of
-    /// another kind has a better one made for a computer; most of these games have none.
+    /// List only what does something on this Linux, which runs Android apps through Teacake.
     /// (One asked for by its own address is still told of.)
-    pub fn only_games(mut self, here: &Platform) -> FDroid {
-        self.only_games = Some(here.clone());
+    pub fn through_teacake(mut self, here: &Platform) -> FDroid {
+        self.linux = Some(here.clone());
         self
     }
 
-    /// Those of these that may be listed: all, or those known to be games. Helpers and
-    /// launchers for games are none themselves.
+    /// Those of these that may be listed: all on a phone, and on a Linux those that run
+    /// there, by the index. Until that is here nobody can say, and a TV, where most have no
+    /// use, is then shown none.
     pub(crate) fn listed(&self, mut apps: Vec<AppSummary>) -> Vec<AppSummary> {
-        let Some(here) = self.only_games.as_ref().filter(|_| !apps.is_empty()) else { return apps };
+        let Some(here) = self.linux.as_ref().filter(|_| !apps.is_empty()) else { return apps };
         self.file_games(&mut apps);
-        apps.retain(|app| {
-            app.game_kind.is_some()
-                && !crate::categories::is_no_game(app.game_kind)
-                && self.has_one_for(here, &app.id.key)
+        let index = self.index.as_ref().filter(|repo| repo.kept()).map(|repo| (repo, repo.listing()));
+        apps.retain(|app| match &index {
+            // (Of the games' helpers, those are for the games of a phone.)
+            _ if app.game_kind == Some("launchers") => false,
+            // (One too new for the index that is kept cannot be installed by it either.)
+            Some((repo, rows)) => rows.get(&app.id.key).is_some_and(|row| crate::fdroid::suits_linux(repo, row, here)),
+            None => here.form_factor != crate::platform::FormFactor::Tv,
         });
         apps
-    }
-
-    /// Has this app a file that Teacake can run on this device? By the index; until that is
-    /// here nobody can say, and a TV, where most cannot be played, is then shown none.
-    fn has_one_for(&self, here: &Platform, key: &str) -> bool {
-        let Some((repo, _, app)) = self.kept(key) else {
-            return here.form_factor != crate::platform::FormFactor::Tv;
-        };
-        let releases = crate::fdroid::releases_of(repo, &app, &self.language());
-        let mut files = releases.iter().flat_map(|release| &release.assets).filter_map(|asset| asset.info.as_ref());
-        // (Flatpak may be missing: that is said on the app's page, with the way to it.)
-        files.any(|info| {
-            let verdict = crate::compat::through_teacake(info, here);
-            verdict.usable() || verdict.note.as_deref() == Some(crate::compat::NO_FLATPAK)
-        })
     }
 
     /// Read versions and files from F-Droid's signed index, kept under `cache`, in
@@ -505,20 +493,18 @@ impl Source for FDroid {
     }
 
     fn lists_kind(&self, key: &str) -> bool {
-        let wanted = self.only_games.is_none() || key == "games"; // (not shown)
-        wanted
-            && !crate::categories::map::names_under(
-                &crate::categories::map::fdroid_names(),
-                crate::categories::map::fdroid,
-                key,
-                None,
-            )
-            .is_empty()
+        !crate::categories::map::names_under(
+            &crate::categories::map::fdroid_names(),
+            crate::categories::map::fdroid,
+            key,
+            None,
+        )
+        .is_empty()
     }
 
     fn file_games(&self, apps: &mut [AppSummary]) {
         // From the index where it is here: no request at all, and no page can be missing.
-        if let Some(repo) = self.index.as_ref().filter(|repo| self.only_games.is_some() && repo.kept()) {
+        if let Some(repo) = self.index.as_ref().filter(|repo| self.linux.is_some() && repo.kept()) {
             let listing = repo.listing();
             for app in apps.iter_mut().filter(|app| app.id.source == SourceKind::FDroid) {
                 if let Some(row) = listing.get(&app.id.key) {
@@ -583,8 +569,8 @@ impl Source for FDroid {
     /// What it added lately: five or six megabytes to learn, so only when the person
     /// has come to the end of the home page, not at every start.
     fn later_collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {
-        // (Games are few among them: as many are asked for as there are.)
-        let most = if self.only_games.is_some() { usize::MAX } else { limit };
+        // (Not all of them suit a Linux: as many are asked for as there are.)
+        let most = if self.linux.is_some() { usize::MAX } else { limit };
         let mut new = self.listed(self.newly_added(most));
         new.truncate(limit);
         if new.is_empty() {
@@ -803,9 +789,11 @@ mod tests {
         assert!(new[0].categories.contains(&"chat"), "{:?}", new[0].categories);
         assert_eq!(new[2].icon_url, None, "a picture outside the repository is not taken");
         assert_eq!(new[1].summary, "");
-        // None of them is a game: a Linux that runs only those has no such list.
+        // A TV that knows of none whether it has a use there has no such list.
         let linux = Platform::preset("linux-x64-arch").unwrap();
-        assert!(FDroid::new(Arc::new(Repo)).only_games(&linux).later_collections(10).is_empty());
+        let on = |here: &Platform| FDroid::new(Arc::new(Repo)).through_teacake(here).later_collections(10).len();
+        let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..linux.clone() };
+        assert_eq!((on(&linux), on(&tv)), (1, 0));
     }
 
     #[test]
@@ -893,21 +881,20 @@ mod tests {
         let asked = site.asked.load(SeqCst);
         fdroid.file_games(&mut found());
         assert_eq!(site.asked.load(SeqCst), asked, "and once all are here, no more");
-        // On a Linux that runs them through Teacake, the games are all that is listed.
+        // A Linux that runs them through Teacake lists the other apps too.
         let names = |apps: Vec<AppSummary>| apps.into_iter().map(|app| app.name).collect::<Vec<_>>();
         let of_fdroid = || found().into_iter().filter(|app| app.id.source == SourceKind::FDroid).collect::<Vec<_>>();
         assert_eq!(names(fdroid.listed(of_fdroid())).len(), 3, "a phone lists every app");
         assert!(fdroid.lists_kind("music"));
         let pc = Platform::preset("linux-x64-arch").unwrap();
-        let fdroid = FDroid::new(site.clone()).only_games(&pc);
-        assert_eq!(names(fdroid.listed(of_fdroid())), ["org.example.jigsaw", "org.example.maze"]);
-        assert!(fdroid.lists_kind("games") && !fdroid.lists_kind("music"));
-        assert_eq!(names(fdroid.search("example", 9).unwrap()), ["org.example.maze"]);
-        assert_eq!(names(FDroid::new(site.clone()).search("example", 9).unwrap()).len(), 2);
+        let fdroid = FDroid::new(site.clone()).through_teacake(&pc);
+        assert_eq!(names(fdroid.listed(of_fdroid())).len(), 3);
+        assert!(fdroid.lists_kind("games") && fdroid.lists_kind("music"));
+        assert_eq!(names(fdroid.search("example", 9).unwrap()), ["org.example.clock", "org.example.maze"]);
         assert!(fdroid.browse("games", None, 9).is_some());
-        // On a TV most cannot be played, and which can is in the index, which is not here.
+        // On a TV most have no use, and which have is in the index, which is not here.
         let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..pc };
-        let on_tv = FDroid::new(site).only_games(&tv);
+        let on_tv = FDroid::new(site).through_teacake(&tv);
         assert!(on_tv.listed(of_fdroid()).is_empty() && on_tv.browse("games", None, 9).is_none());
     }
 
