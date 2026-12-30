@@ -2722,3 +2722,23 @@ fn one_password_fetches_the_lists_and_adds_flathub() {
     assert!(code == Some(0) && said.starts_with("package\nadded") && said.contains(FLATHUB_REPO), "{said}");
     assert_eq!(run(None, true, "exit 100"), (Some(100), String::new()));
 }
+
+/// Fetching the lists before a package may fail in part (one maker's server is down) and says
+/// so: that is not what an install that then fails has failed of, unless the lists are what
+/// it lacked.
+#[test]
+#[cfg(unix)]
+fn a_list_that_could_not_be_fetched_is_not_blamed_for_everything() {
+    let lists = "echo 'W: Failed to fetch https://a.example: Temporary failure resolving' 2>&1; ";
+    let run = |says: &str| {
+        let text = around_install(Some(lists), false).unwrap();
+        let package = format!("echo '{says}' >&2; exit 100");
+        let args = ["-c", text.as_str(), "sh", "sh", "-c", package.as_str()];
+        run_program(Path::new("sh"), &args, "Flatpak", &mut |_, _| true).unwrap_err().told("Flatpak").detail
+    };
+    let cut_off = run("E: dpkg was interrupted, you must manually run dpkg --configure -a");
+    assert_eq!(cut_off, crate::said::cut_off().told("Flatpak").detail);
+    let offline = crate::said::offline("Flatpak", "E: Unable to locate package flatpak").told("Flatpak").detail;
+    assert_eq!(run("E: Unable to locate package flatpak"), offline);
+    assert_ne!(run("E: Unmet dependencies"), offline);
+}
