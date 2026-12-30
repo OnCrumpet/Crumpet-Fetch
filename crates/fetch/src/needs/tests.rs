@@ -344,4 +344,6 @@ fn what_is_said_of_something_else_is_not_held_against_a_computer() {
     four.cores = Some(2);
     let quad = of("256 mb video memory", "Intel Core 2 Quad Q6600 2.4 GHz");
     assert_eq!(verdict(&quad, &four, Part::Processor), Some(Verdict::CannotTell), "four cores, by its name");
+    let first = of("256 mb video memory", "Core 2 Quad Q6600 2.4 GHz");
+    assert_eq!(verdict(&first, &four, Part::Processor), Some(Verdict::CannotTell), "also as the first word");
 }
