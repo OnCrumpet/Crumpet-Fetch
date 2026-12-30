@@ -1253,6 +1253,9 @@ fn meadow_says(question: &str) -> Option<String> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(said) = music::subsonic(url) {
+            return Ok(said);
+        }
         if let Some(answer) = music::get(url) {
             return Ok(answer);
         }
@@ -1913,6 +1916,9 @@ impl Http for DemoHttp {
     fn get_private(&self, url: &str) -> Result<String> {
         if url.starts_with(watch::SERVER) {
             return self.get(url);
+        }
+        if let Some(said) = music::subsonic(url) {
+            return Ok(said);
         }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.

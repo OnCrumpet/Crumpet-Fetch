@@ -148,8 +148,17 @@ fn many(place: usize) -> usize {
     }
 }
 
+thread_local! {
+    /// The published files are not to be had, for whoever tries what is said then: on this
+    /// thread alone, as tests run side by side.
+    pub static GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The published files.
 pub(super) fn published(url: &str) -> Option<Changed> {
+    if GONE.get() {
+        return None;
+    }
     let text = match url.strip_prefix(PUBLISHED)? {
         "/music-v1.txt.zst" => list(),
         "/songs-v1/00.txt.zst" => songs(),
@@ -246,6 +255,65 @@ pub(super) fn on_server(at: &str) -> Option<String> {
     Some(json!({ "TotalRecordCount": items.len(), "Items": items }).to_string())
 }
 
+/// The demo's other server, which speaks OpenSubsonic: the same person is on it, with the same
+/// password, or with this key.
+pub const SERVER: &str = "http://192.168.1.21:4533";
+pub const SERVER_KEY: &str = "demo-music-key"; // (not shown)
+
+/// What that server answers. `None` where something else is asked.
+pub(super) fn subsonic(url: &str) -> Option<String> {
+    use super::watch::{SERVER_NAME, SERVER_PASSWORD};
+    use crate::music::subsonic::{key_proof, proof, refusal};
+    let (question, said) = url.strip_prefix(SERVER)?.strip_prefix("/rest/")?.split_once(".view?")?;
+    let answer = |status: &str, more: Value| {
+        let mut inside = json!({ "status": status, "version": "1.16.1", "type": "navidrome",
+                                 "serverVersion": "0.58.0", "openSubsonic": true });
+        inside.as_object_mut()?.extend(more.as_object()?.clone());
+        Some(json!({ "subsonic-response": inside }).to_string())
+    };
+    let part = |name: &str| said.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('='));
+    // (Which ways to sign in it has, it tells anyone.)
+    if question == "getOpenSubsonicExtensions" {
+        let extensions = json!([{ "name": "apiKeyAuthentication", "versions": [1] }]);
+        return answer("ok", json!({ "openSubsonicExtensions": extensions }));
+    }
+    let by_key = part("apiKey").is_some();
+    let known = match part("s") {
+        Some(salt) => said.ends_with(&proof(SERVER_NAME, SERVER_PASSWORD, salt)),
+        None => said.ends_with(&key_proof(SERVER_KEY)),
+    };
+    if !known {
+        let code = if by_key { refusal::WRONG_KEY } else { refusal::WRONG_PASSWORD };
+        return answer("failed", json!({ "error": { "code": code, "message": "no" } }));
+    }
+    let own = || ALBUMS.iter().enumerate().filter(|(place, _)| place % 3 == 1);
+    match question {
+        "ping" => answer("ok", json!({})),
+        "tokenInfo" => answer("ok", json!({ "tokenInfo": { "username": SERVER_NAME } })),
+        "getArtists" => {
+            let mut places: Vec<usize> = own().map(|(_, album)| album.1[0]).collect();
+            places.sort();
+            places.dedup();
+            let of = |place: usize| {
+                json!({ "id": format!("ar{place}"), "name": ARTISTS[place].0, "albumCount": 1,
+                        "musicBrainzId": artist_id(place).to_string() })
+            };
+            let artists: Vec<Value> = places.into_iter().map(of).collect();
+            answer("ok", json!({ "artists": { "index": [{ "name": "#", "artist": artists }] } }))
+        }
+        "getAlbumList2" => {
+            let of = |(place, album): (usize, &Record)| {
+                json!({ "id": format!("al{place}"), "name": album.0, "artist": ARTISTS[album.1[0]].0,
+                        "songCount": many(place), "year": album.3[..4].parse::<u16>().ok() })
+            };
+            // (All of them at once; the next page has none.)
+            let albums: Vec<Value> = if part("offset") == Some("0") { own().map(of).collect() } else { Vec::new() };
+            answer("ok", json!({ "albumList2": { "album": albums } }))
+        }
+        _ => answer("failed", json!({ "error": { "code": 70, "message": "not found" } })),
+    }
+}
+
 const PHOTOS: &str = "https://upload.wikimedia.org/demo/artist/"; // (not shown)
 
 /// An artist's photo, or an album's cover on the server at home: drawn.
@@ -340,6 +408,15 @@ mod tests {
         let theirs = Theirs { shelves: vec![shelf::read(&http, &server).unwrap()], ..Theirs::default() };
         let rows = front::rows(&theirs);
         assert_eq!(rows[0], Row::Own);
+        // (The other server has other albums, and no covers.)
+        let other = Server {
+            software: Software::Subsonic,
+            address: SERVER.into(),
+            token: crate::music::subsonic::proof(watch::SERVER_NAME, watch::SERVER_PASSWORD, "abcdef"),
+            ..server.clone()
+        };
+        let other = shelf::read(&http, &other).unwrap();
+        assert!(other.albums.len() > 3 && other.albums.iter().all(|album| !album.pictured));
         for row in rows.iter().chain(&front::found(&theirs, "harbour")) {
             let shown = row.read(&list, &theirs);
             // (No song has a harbour in it.)
