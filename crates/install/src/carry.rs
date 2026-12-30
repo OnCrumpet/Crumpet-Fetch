@@ -21,7 +21,7 @@ use crumpet_fetch::catalog::Catalog;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{InstalledApp, Library};
-use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption};
+use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
 use crumpet_fetch::told::{self, First, Helper, Told};
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::gog_keys::Working;
@@ -124,7 +124,8 @@ pub fn look_up(
     let found = first::look_up(first, catalog, accepted, pieces);
     let waits = found.as_ref().is_err_and(|told| told.action == told::Action::Install(Helper::Flatpak));
     let mut platform = catalog.platform.clone();
-    let Some(linux) = platform.linux.as_mut().filter(|_| waits) else { return found };
+    let off = catalog.disabled.contains(&SourceKind::Flathub);
+    let Some(linux) = platform.linux.as_mut().filter(|_| waits && !off) else { return found };
     // As it is to be asked once Flatpak is in.
     linux.flatpak = true;
     let mut then = Catalog::new(platform, catalog.http(), Default::default());
