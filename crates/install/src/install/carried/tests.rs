@@ -3,6 +3,7 @@ use super::super::gog::in_use;
 use super::super::gog::{put_in_place, Kept};
 use super::*;
 use std::cell::{Cell, RefCell};
+use std::time::Duration;
 
 type Happening = Box<dyn FnOnce()>;
 
@@ -1008,21 +1009,6 @@ fn an_old_version_deleted_half_way_is_not_looked_at_again() {
     assert!(seen.get() > 0, "it is given that name before it is deleted");
 }
 
-/// Its own time and that of a large file: writing one takes a while.
-#[test]
-fn a_large_file_does_not_end_the_time_a_game_was_unpacked_in() {
-    let place = Place::new("window");
-    let large = std::fs::create_dir_all(place.game()).and_then(|()| std::fs::File::create(place.game().join("large")));
-    large.unwrap().set_len(100_000_000).unwrap();
-    for (name, seconds) in [("a", 0), ("large", 60), ("b", 61), ("c", 62), ("save", 400), ("save2", 401)] {
-        let file = std::fs::File::options().create(true).truncate(false).write(true).open(place.game().join(name));
-        file.unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
-    }
-    let Written(from, to) = Written::of(&place.game());
-    let since = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
-    assert_eq!((since(from), since(to)), (0, 62));
-}
-
 /// Anything, in any order, cut anywhere: whatever the person wrote is somewhere, once each.
 #[test]
 fn nothing_the_person_wrote_is_lost_whatever_happens_in_whatever_order() {
@@ -1130,14 +1116,17 @@ fn a_game_is_not_updated_while_it_runs() {
     let ways = [works, runs, told(&place.game().join("game.exe")), told(&other.join("game.exe"))];
     for (number, mut way) in ways.into_iter().enumerate() {
         let mut running = way.stdin(Stdio::piped()).stderr(Stdio::null()).spawn().expect("it starts");
-        let refused = in_use(&place.game());
+        // (The system says what a program was told only a moment after it has begun.)
+        let begun = std::time::Instant::now();
+        while !in_use(&place.game()) && begun.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let (fresh, brought) = place.unpacked(&[("run", "two")]);
         let update = put_in_place(&fresh, &place.game(), brought);
         let still_runs = running.try_wait().unwrap().is_none();
         let _ = running.kill();
         running.wait().unwrap();
         assert!(still_runs, "{number}: it did not run at all");
-        assert!(refused, "{number}");
         assert!(update.unwrap_err().to_string().contains("Close the game first"), "{number}");
         assert_eq!(place.read("run"), "one");
     }

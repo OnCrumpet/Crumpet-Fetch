@@ -17,8 +17,9 @@
 //!
 //! **Where it is not known** whose a file is, both are kept, the new version's is read, and the
 //! person is told. That is so for a game that Crumpet Fetch 0.14 or before unpacked, or updated
-//! since, and whose installer is gone (see `gog::write_down`): all there is to go by then is
-//! when its files were written (see `Written`), and that is not enough to throw one away.
+//! since, and whose installer is gone (see `write_down`): each file that is another in the new
+//! version is then there twice. When it was written says nothing for sure, since a folder that
+//! was copied has other times.
 //!
 //! **Cut short anywhere** (the power goes, the program is killed), everything is in the old
 //! folder or in the new one, and doing it again brings the rest. Nothing is deleted before what
@@ -28,7 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 /// The list of what a game brought, in the game's folder: it goes where the folder goes. While
 /// it is written it has more behind its name.
@@ -356,87 +357,43 @@ fn sum_of(file: &Path) -> std::io::Result<u32> {
     }
 }
 
-/// When a game was unpacked of which there is no list: from the first of its files to the last.
-/// They were written one right after another, so most of a game's files have no more between
-/// them than writing them took. What was written at another time may be the person's.
-struct Written(SystemTime, SystemTime);
-
-impl Written {
-    fn of(folder: &Path) -> Written {
-        let mut times = Vec::new();
-        let mut folders = vec![folder.to_path_buf()];
-        while let Some(here) = folders.pop() {
-            for entry in std::fs::read_dir(here).into_iter().flatten().flatten() {
-                let Ok(there) = entry.metadata() else { continue };
-                match there.modified() {
-                    _ if there.is_dir() => folders.push(entry.path()),
-                    Ok(at) if there.is_file() => times.push((at, there.len())),
-                    _ => {}
-                }
-            }
-        }
-        times.sort_unstable();
-        let mut most = (0, Written(SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH));
-        let mut now = 0;
-        for (index, (at, size)) in times.iter().enumerate() {
-            // A slow disk takes a second for a megabyte.
-            let took = Duration::from_secs(3 + size / 1_000_000);
-            let goes_on = index > 0 && at.duration_since(times[index - 1].0).is_ok_and(|since| since <= took);
-            now = if goes_on { now + 1 } else { 1 };
-            if now > most.0 {
-                most = (now, Written(times[index + 1 - now].0, *at));
-            }
-        }
-        most.1
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Whose {
     TheGames,
     ThePersons,
-    /// Nobody knows. It was written with the rest of the game, but so is everything in a folder
-    /// that was copied.
-    PerhapsTheGames,
-    /// Nobody knows. It was written after the game was unpacked, or it was there before.
-    PerhapsThePersons,
+    /// Nobody knows.
+    Perhaps,
 }
 
-/// A version's folder, and what is known of the files that came with it.
+/// A version's folder, and what is known of the files that came with it: is that everything?
 struct Version<'a> {
     folder: &'a Path,
     brought: Brought,
-    /// Where that is not everything.
-    written: Option<Written>,
+    is_all: bool,
 }
 
 impl Version<'_> {
     fn of(folder: &Path) -> Version<'_> {
         let (brought, is_all) = Brought::of(folder);
-        Version { folder, brought, written: (!is_all).then(|| Written::of(folder)) }
+        Version { folder, brought, is_all }
     }
 
     fn whose(&self, inside: &Path) -> Whose {
         let path = self.folder.join(inside);
-        let Ok(there) = std::fs::symlink_metadata(&path) else { return Whose::ThePersons };
-        if there.file_type().is_symlink() {
+        if is_link(&path) {
             let Ok(to) = std::fs::read_link(&path) else { return Whose::ThePersons };
             // A game's own links never lead out of it (see `gog::make_links`).
             if !super::gog::stays_inside(inside, &to) {
                 return Whose::ThePersons;
             }
             let link = (place_in_list(inside), in_list(&to.to_string_lossy()));
-            let is_known = self.brought.links.contains(&link) || self.written.is_some();
-            return if is_known { Whose::TheGames } else { Whose::PerhapsThePersons };
+            let is_known = self.brought.links.contains(&link) || !self.is_all;
+            return if is_known { Whose::TheGames } else { Whose::Perhaps };
         }
-        match (self.brought.has(self.folder, inside), &self.written) {
-            (Known::Yes, _) => Whose::TheGames,
-            (Known::NobodyKnows, _) => Whose::PerhapsThePersons,
-            (Known::No, None) => Whose::ThePersons,
-            (Known::No, Some(Written(from, to))) => match there.modified() {
-                Ok(at) if *from <= at && at <= *to => Whose::PerhapsTheGames,
-                _ => Whose::PerhapsThePersons,
-            },
+        match self.brought.has(self.folder, inside) {
+            Known::Yes => Whose::TheGames,
+            Known::No if self.is_all => Whose::ThePersons,
+            _ => Whose::Perhaps,
         }
     }
 
@@ -579,14 +536,11 @@ impl Moving<'_> {
         }
         let is_the_new_ones = always_the_games(here) || is_program(&from) || is_program(&to);
         let (nothing_in_it, nothing_in_new) = (is_empty(&from), is_empty(&to));
-        // Written with the rest of the game, and nothing that a person has: two of each of the
-        // largest files could fill the disk.
-        let is_large = !can_be_a_save(&from) && !nothing_in_new;
-        if was == Whose::PerhapsTheGames && (is_large || here == Path::new(GAME_INFO)) {
+        // (It has the version in it, so each has another, and nothing of the person's.)
+        if was == Whose::Perhaps && here == Path::new(GAME_INFO) {
             return;
         }
-        let brought =
-            !self.moved.contains(here) && matches!(self.is.whose(here), Whose::TheGames | Whose::PerhapsTheGames);
+        let brought = !self.moved.contains(here) && self.is.whose(here) == Whose::TheGames;
         let is_the_one = match (nothing_in_it, nothing_in_new) {
             _ if is_the_new_ones => false,
             (true, false) => false,
