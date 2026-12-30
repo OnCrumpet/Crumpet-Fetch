@@ -37,6 +37,9 @@ pub struct Cell {
     pub off: String,
     /// Its source has not answered yet.
     pub asking: bool,
+    /// Its text is somebody's name for something (a publisher, a licence, a version), and is
+    /// not to be translated. Its note is.
+    pub name: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,15 +154,19 @@ pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
         (Answer::Waiting, _) => Cell { asking: true, ..Cell::default() },
     });
     mark_versions(&ids, &mut versions);
+    let named = |mut cells: Vec<Cell>| {
+        cells.iter_mut().for_each(|cell| cell.name = !cell.text.is_empty());
+        cells
+    };
     let size = |bytes: Option<u64>| cell(Plain, &human_size(bytes.unwrap_or(0)));
     vec![
         Row { price: true, ..row("Price", prices) },
         row("Runs here", answered(&|side, details| runs_here(details, side.nothing_here, side.blocked.as_ref()))),
-        row("Version", versions),
+        row("Version", named(versions)),
         row("Last update", answered(&|_, details| last_update(details, now))),
         row("Checked", of_each(&|side| reviewed(side.summary(), side.option(), side.own(), system))),
         row("Sandbox", of_each(&|side| sandbox(side.summary(), side.option(), side.own(), system))),
-        row("Published by", answered(&|side, _| publisher(side.summary(), system))),
+        row("Published by", named(answered(&|side, _| publisher(side.summary(), system)))),
         row("Updates", of_each(&|side| updates(side.summary().id.source, side.option(), by_us))),
         row("Copy protection", of_each(&|side| copy_protection(side.summary().id.source))),
         row(
@@ -180,7 +187,7 @@ pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
         row("Takes up", answered(&|_, details| size(details.summary.installed_size.or(details.summary.space)))),
         row("Rating", answered(&|side, _| cell(Plain, &side.rating))),
         row("Used by", answered(&|side, _| cell(Plain, &side.used))),
-        row("Licence", answered(&|side, _| cell(Plain, &side.licence))),
+        row("Licence", named(answered(&|side, _| cell(Plain, &side.licence)))),
     ]
 }
 
@@ -215,7 +222,7 @@ pub fn worth_showing(rows: Vec<Row>, asking: bool) -> (Vec<Row>, Vec<(&'static s
     let (mut shown, mut same) = (Vec::new(), Vec::new());
     for row in rows {
         let Some(first) = row.cells.first().cloned() else { continue };
-        if row.cells.iter().all(|cell| cell.text.is_empty()) {
+        if row.cells.iter().all(|cell| cell.text.is_empty() && cell.note.is_empty()) {
             continue;
         }
         let alike = |cell: &Cell| {
@@ -659,6 +666,12 @@ mod tests {
         assert_eq!(said("Licence"), plain("MIT", "GPL"));
         assert_eq!(said("Updates")[0].0, "By Crumpet Test");
         assert!(rows.iter().filter(|row| row.price).map(|row| row.name).eq(["Price"]));
+        // What somebody gave it as a name is not to be translated.
+        let names = rows.iter().filter(|row| row.cells.iter().any(|cell| cell.name)).map(|row| row.name);
+        assert!(names.eq(["Version", "Published by", "Licence"]));
+        // Nothing but a note is something to show.
+        let noted = Row { name: "Price", price: true, cells: vec![cell_with(Plain, "", "Not now"), Cell::default()] };
+        assert_eq!(worth_showing(vec![noted], false).0.len(), 1);
     }
 
     /// A source that has not answered is said to be asked still, and one that could not be
