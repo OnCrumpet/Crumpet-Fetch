@@ -16,12 +16,13 @@ use crate::install::finish::{self, Done, Finished, Keeper, Step};
 use crate::install::stage::{self, Stage};
 use crate::install::{self, journal, Action, Dirs, Outcome};
 use crate::needs;
-use crumpet_fetch::agreements::Agreement;
+use crumpet_fetch::agreements::{Accepted, Agreement};
+use crumpet_fetch::catalog::Catalog;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption};
-use crumpet_fetch::told::{First, Told};
+use crumpet_fetch::told::{self, First, Helper, Told};
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::gog_keys::Working;
 use crumpet_fetch_accounts::{epic_account, gog_account, store_account};
@@ -109,6 +110,26 @@ pub fn line_up(
         lined.all.insert(0, Wanted::of(&found.details, &found.option, &found.version, &found.name));
     }
     Ok(lined)
+}
+
+/// [`first::look_up`] for a client that lines up all of it before the first goes in: what
+/// comes through Flatpak is found where there is no Flatpak yet, too, and [`line_up`] puts
+/// that in before it, by [`first::missing`].
+pub fn look_up(
+    first: &First,
+    catalog: &Catalog,
+    accepted: &[Accepted],
+    pieces: &dyn Fn(&AppId, &str, &str) -> Vec<String>,
+) -> std::result::Result<first::Found, Box<Told>> {
+    let found = first::look_up(first, catalog, accepted, pieces);
+    let waits = found.as_ref().is_err_and(|told| told.action == told::Action::Install(Helper::Flatpak));
+    let mut platform = catalog.platform.clone();
+    let Some(linux) = platform.linux.as_mut().filter(|_| waits) else { return found };
+    // As it is to be asked once Flatpak is in.
+    linux.flatpak = true;
+    let mut then = Catalog::new(platform, catalog.http(), Default::default());
+    then.set_parental(catalog.parental);
+    first::look_up(first, &then, accepted, pieces)
 }
 
 /// What is done about FUSE, which most AppImages need to start.
