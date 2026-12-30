@@ -30,7 +30,7 @@ fn within(finder: &mut Finder, apps: &Path, flatpak: bool) {
         }
         let Some(number) = game.get("id").and_then(|id| id.as_u64()) else { continue };
         let ask = Ask::Address(format!("itch://games/{number}")); // (not shown)
-        let through = Through { flatpak, folder: Some(folder), ..Through::new(Launcher::Itch, ask) };
+        let through = Through { flatpak, folder: Some(folder), only_page: true, ..Through::new(Launcher::Itch, ask) };
         // (itch's number of a game is the same wherever it was installed from.)
         finder.add(id_at(Launcher::Itch, false, &number.to_string()), said(game, "title"), through);
     }

@@ -69,7 +69,8 @@ fn within(finder: &mut Finder, home: &Path, flatpak: bool) {
 
     let amazon = finder.json(HEROIC, &home.join("nile_config/nile/installed.json")).unwrap_or_default();
     if amazon.as_array().is_some_and(|games| !games.is_empty()) {
-        let owned = finder.json(HEROIC, &home.join("nile_config/nile/library.json")).unwrap_or_default();
+        let owned =
+            finder.json_of(HEROIC, &home.join("nile_config/nile/library.json"), MOST_OF_A_LIBRARY).unwrap_or_default();
         for game in listed(Some(&amazon)) {
             let app = said(game, "id");
             let Some(folder) = whole_path(said(game, "path")) else { continue };
@@ -97,6 +98,7 @@ fn within(finder: &mut Finder, home: &Path, flatpak: bool) {
         let added = add(finder, "sideload", app, id_at(HEROIC, flatpak, app), said(game, "title"), folder);
         if let Some(copy) = added.and_then(|at| finder.found.copies.get_mut(at)) {
             copy.cover = picture(cover);
+            copy.through.iter_mut().for_each(|through| through.own_name = true);
         }
     }
 }
@@ -124,7 +126,7 @@ fn gog_name(finder: &mut Finder, folder: &Path) -> String {
         .find_map(|dir| gog::noted_in(finder, HEROIC, &dir))
         .map(|(_, name)| name);
     let line = || {
-        let text = read_file(&folder.join("gameinfo")).ok().flatten()?;
+        let text = read_file(&folder.join("gameinfo"), MOST_BYTES).ok().flatten()?;
         String::from_utf8_lossy(&text).lines().next().map(str::to_string)
     };
     noted.or_else(line).filter(|name| !name.trim().is_empty()).unwrap_or_else(|| folder_name(folder))

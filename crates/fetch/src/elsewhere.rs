@@ -29,7 +29,7 @@
 //! * GOG Galaxy's and Heroic's own notes of who is signed in.
 //!
 //! What is read may be broken, or written by somebody who means harm: a file is read up to
-//! [`MOST_BYTES`], an entry that makes no sense is left out and the rest is kept, a
+//! [`MOST_BYTES`] (or [`MOST_OF_A_LIBRARY`]), an entry that makes no sense is left out and the rest is kept, a
 //! path in it is not followed out of its folder, and nothing of it is ever put on a
 //! shell's line.
 
@@ -52,9 +52,11 @@ use crate::told::{Action, Told};
 use registry::Registry;
 use std::path::{Component, Path, PathBuf};
 
-/// The largest file read. (Heroic's list of everything an account owns has been seen to
-/// run to some megabytes.)
-pub const MOST_BYTES: u64 = 64 * 1024 * 1024;
+/// The largest file read. (What is read takes many times its size in memory.)
+pub const MOST_BYTES: u64 = 8 * 1024 * 1024;
+/// The same for a list of everything an account owns, with all a store says of each:
+/// Lutris's database and Heroic's list of Amazon's games.
+pub const MOST_OF_A_LIBRARY: u64 = 64 * 1024 * 1024;
 /// So many entries of one list, and so many folders in one, are looked at.
 const MOST_ENTRIES: usize = 20_000;
 /// The longest name shown, in letters.
@@ -252,13 +254,18 @@ pub struct Through {
     pub program: Option<PathBuf>,
     /// Where the game itself is, where that is said.
     pub folder: Option<PathBuf>,
-    /// It is a console's game: it is not taken for a store's game of that name.
+    /// Its name does not say which game it is: a person typed it (a shortcut in Steam, a
+    /// program in Bottles, a game added to Heroic by hand), or it is a console's game, which
+    /// bears the name of another. It is never taken for a store's game of that name.
     pub own_name: bool,
+    /// The launcher can only be asked to show the game's page, where the person starts it:
+    /// a client writes "Open in itch" there and not "Play".
+    pub only_page: bool,
 }
 
 impl Through {
     pub(crate) fn new(launcher: Launcher, ask: Ask) -> Through {
-        Through { launcher, flatpak: false, ask, program: None, folder: None, own_name: false }
+        Through { launcher, flatpak: false, ask, program: None, folder: None, own_name: false, only_page: false }
     }
 
     /// The one line said where a game Crumpet installed has "Update" and "Uninstall".
@@ -342,8 +349,12 @@ impl Places {
             windows: var("SystemRoot").unwrap_or_default(), // (not shown)
             applications,
             programs: match os {
-                // (Where Debian and Ubuntu put Lutris, and which is not on every PATH there.)
-                Os::Linux => dirs.programs.iter().cloned().chain(["/usr/games".into()]).collect(), // (not shown)
+                // (Where Debian and Ubuntu put Lutris, and where Snap puts Steam. Neither is on
+                // every PATH there.)
+                Os::Linux => {
+                    dirs.programs.iter().cloned().chain(["/usr/games".into(), "/snap/bin".into()]).collect()
+                    // (not shown)
+                }
                 _ => dirs.programs.clone(),
             },
             flatpak: dirs.flatpak.clone(),
@@ -378,13 +389,14 @@ impl Places {
     /// Does a program that was not installed with Flatpak open addresses of this kind?
     fn opened(&self, scheme: &str) -> bool {
         match self.os {
-            Os::Windows => self.registry.has(&format!("HKEY_CLASSES_ROOT\\{scheme}")), // (not shown)
+            // (Where Windows would not say, the launcher is not said to be gone.)
+            Os::Windows => self.registry.has(&format!("HKEY_CLASSES_ROOT\\{scheme}")).unwrap_or(true), // (not shown)
             Os::MacOs => false,
             _ => {
                 let said = format!("x-scheme-handler/{scheme}");
                 let entries = self.applications.iter().flat_map(|dir| files_in(dir));
                 entries.filter(|path| path.extension().is_some_and(|end| end == "desktop")).any(|path| {
-                    let text = read_file(&path).ok().flatten().unwrap_or_default();
+                    let text = read_file(&path, MOST_BYTES).ok().flatten().unwrap_or_default();
                     let text = String::from_utf8_lossy(&text);
                     let types = text.lines().filter_map(|line| line.strip_prefix("MimeType="));
                     types.flat_map(|types| types.split(';')).any(|one| one.trim() == said)
@@ -409,7 +421,8 @@ fn this_system() -> Os {
 pub struct Found {
     /// For [`crate::games::joined`]. Each is installed.
     pub copies: Vec<Copy>,
-    /// What is there but could not be read: a program's games are missing for it.
+    /// What could not be read, though it is there or may be: a program's games are missing
+    /// for it. A file, or on Windows a key of the registry.
     pub unread: Vec<(Launcher, PathBuf)>,
 }
 
@@ -486,17 +499,26 @@ fn how(places: &Places, through: &Through) -> Option<Start> {
     let from_flathub =
         launcher.flatpak().filter(|id| crate::source::flathub::can_be_started(&places.flatpak_roots, id));
     if launcher == Launcher::Steam {
-        // (Only its address: whoever opens it knows to wait for a Steam that is starting.)
+        // Whoever opens Steam's address hands it to its own program first and to the Flatpak
+        // next. So where both are here, the Flatpak's games are asked of it by name: the
+        // other Steam knows nothing of them.
+        let program = places.on_path(launcher.programs());
+        if through.flatpak && program.is_some() {
+            let id = from_flathub?.to_string();
+            let args = ["run".to_string(), id].into_iter().chain(words()).collect();
+            return Some(Start::Program { program: places.flatpak.clone(), args, folder: None });
+        }
+        // (Else only its address: whoever opens it knows to wait for a Steam that is starting.)
         let here = match (through.flatpak, places.os) {
             (true, _) => from_flathub.is_some(),
             (false, Os::Windows) => places.steam_roots.iter().any(|root| root.join("steam.exe").is_file()),
             (false, Os::MacOs) => places.bundle(launcher).is_some(),
-            _ => places.on_path(launcher.programs()).is_some(),
+            _ => program.is_some(),
         };
+        // (A menu entry alone is no match for a Flatpak, which would get the address.)
+        let opened = || !through.flatpak && from_flathub.is_none() && places.opened("steam");
         return match &through.ask {
-            Ask::Address(address) if here || (!through.flatpak && places.opened("steam")) => {
-                Some(Start::Address(address.clone()))
-            }
+            Ask::Address(address) if here || opened() => Some(Start::Address(address.clone())),
             _ => None,
         };
     }
@@ -543,7 +565,11 @@ impl Finder<'_> {
     /// A file's bytes. `None` where there is none; one that is there and cannot be read
     /// is noted.
     fn read(&mut self, launcher: Launcher, path: &Path) -> Option<Vec<u8>> {
-        read_file(path).unwrap_or_else(|_| {
+        self.read_of(launcher, path, MOST_BYTES)
+    }
+
+    fn read_of(&mut self, launcher: Launcher, path: &Path, most: u64) -> Option<Vec<u8>> {
+        read_file(path, most).unwrap_or_else(|_| {
             self.unread(launcher, path);
             None
         })
@@ -553,8 +579,21 @@ impl Finder<'_> {
         self.found.unread.push((launcher, path.to_path_buf()));
     }
 
+    /// What the registry has under a key. Where it would not say, that is noted for the
+    /// launchers whose games are looked for there.
+    fn registry(&mut self, launchers: &[Launcher], key: &str) -> Vec<registry::Section> {
+        self.places.registry.under(key).unwrap_or_else(|_| {
+            launchers.iter().for_each(|launcher| self.unread(*launcher, Path::new(key)));
+            Vec::new()
+        })
+    }
+
     fn json(&mut self, launcher: Launcher, path: &Path) -> Option<serde_json::Value> {
-        let bytes = self.read(launcher, path)?;
+        self.json_of(launcher, path, MOST_BYTES)
+    }
+
+    fn json_of(&mut self, launcher: Launcher, path: &Path, most: u64) -> Option<serde_json::Value> {
+        let bytes = self.read_of(launcher, path, most)?;
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
         let read = serde_json::from_slice(bytes);
         if read.is_err() {
@@ -589,9 +628,9 @@ fn folder_name(folder: &Path) -> String {
     folder.file_name().unwrap_or_default().to_string_lossy().into_owned()
 }
 
-/// The bytes of an ordinary file of no more than [`MOST_BYTES`]. `Ok(None)` where there is
-/// nothing by that name.
-fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+/// The bytes of an ordinary file of no more than `most`. `Ok(None)` where there is nothing
+/// by that name.
+fn read_file(path: &Path, most: u64) -> std::io::Result<Option<Vec<u8>>> {
     use std::io::{Error, ErrorKind, Read};
     let about = match std::fs::metadata(path) {
         Ok(about) => about,
@@ -599,11 +638,11 @@ fn read_file(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
         Err(e) => return Err(e),
     };
     // (Not a pipe, which would be waited for.)
-    if !about.is_file() || about.len() > MOST_BYTES {
+    if !about.is_file() || about.len() > most {
         return Err(Error::from(ErrorKind::InvalidData));
     }
     let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(MOST_BYTES).read_to_end(&mut bytes)?;
+    std::fs::File::open(path)?.take(most).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
 

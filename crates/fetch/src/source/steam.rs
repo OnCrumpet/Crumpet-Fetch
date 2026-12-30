@@ -104,8 +104,13 @@ pub fn roots(os: Os) -> Vec<PathBuf> {
 
 /// Where Steam keeps its library, for the person running the store.
 pub fn default_libraries(os: Os) -> Vec<PathBuf> {
+    libraries_of(&roots(os))
+}
+
+/// The same for a Steam in one of these folders.
+pub fn libraries_of(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut libraries: Vec<PathBuf> = Vec::new();
-    for root in &roots(os) {
+    for root in roots {
         libraries.push(root.join("steamapps"));
         // Games on other drives: each is a "path" line in this file.
         let listed = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();

@@ -17,7 +17,8 @@ pub(super) fn find(finder: &mut Finder) {
 const KEYS: [&str; 2] = ["HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\GOG.com", "HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com"]; // (not shown)
 
 fn on_windows(finder: &mut Finder) {
-    let sections: Vec<registry::Section> = KEYS.iter().flat_map(|key| finder.places.registry.under(key)).collect();
+    let sections: Vec<registry::Section> =
+        KEYS.iter().flat_map(|key| finder.registry(&[Launcher::GogGalaxy], key)).collect();
     let ends = |section: &registry::Section, end: &str| section.key.to_lowercase().ends_with(end);
     let galaxy = sections.iter().find(|section| ends(section, "\\galaxyclient\\paths"));
     let program = galaxy.and_then(|paths| whole_path(paths.get("client"))).map(|dir| dir.join("GalaxyClient.exe")); // (not shown)
@@ -54,7 +55,8 @@ fn on_a_mac(finder: &mut Finder) {
     for app in finder.places.applications.iter().flat_map(|dir| folders_in(dir)) {
         let Some((id, name)) = noted_in(finder, Launcher::GogGalaxy, &app.join("Contents/Resources")) else { continue }; // (not shown)
         let address = format!("goggalaxy://openGameView/{id}"); // (not shown)
-        let through = Through { folder: Some(app), ..Through::new(Launcher::GogGalaxy, Ask::Address(address)) };
+        let through =
+            Through { folder: Some(app), only_page: true, ..Through::new(Launcher::GogGalaxy, Ask::Address(address)) };
         finder.add(AppId::new(SourceKind::Gog, id), &name, through);
     }
 }

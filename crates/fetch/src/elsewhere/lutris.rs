@@ -32,13 +32,14 @@ pub(super) fn find(finder: &mut Finder) {
 
 fn within(finder: &mut Finder, data: &Path, cache: &Path, flatpak: bool) {
     let list = data.join("lutris/pga.db");
-    let Some(db) = finder.read(LUTRIS, &list) else { return };
+    let Some(db) = finder.read_of(LUTRIS, &list, MOST_OF_A_LIBRARY) else { return };
     let Some(games) = table(&db, "games") else {
         finder.unread(LUTRIS, &list);
         return;
     };
     let hidden = hidden(&db);
     let services = table(&db, "service_games");
+    let libraries = crate::source::steam::libraries_of(&finder.places.steam_roots);
     for row in games.rows.iter().take(MOST_ENTRIES) {
         let text = |column: &str| games.get(row, column).text();
         let number = |column: &str| games.get(row, column).number();
@@ -58,6 +59,19 @@ fn within(finder: &mut Finder, data: &Path, cache: &Path, flatpak: bool) {
             ..Through::new(LUTRIS, Ask::Address(format!("lutris:rungameid/{id}"))) // (not shown)
         };
         let store = in_a_store(text("service"), text("service_id"), services.as_ref());
+        // What Steam or Flatpak installed for Lutris is taken off without Lutris hearing of
+        // it: whether it is here is asked of them. (Lutris also installs a game of Steam's
+        // another way, into a folder it names.)
+        let gone = store.as_ref().is_some_and(|id| match id.source {
+            SourceKind::Flathub => !crate::source::flathub::can_be_started(&finder.places.flatpak_roots, &id.key),
+            SourceKind::Steam if matches!(text("runner"), "" | "steam") => {
+                !crate::source::steam::is_installed(&libraries, &id.key)
+            }
+            _ => false,
+        });
+        if gone {
+            continue;
+        }
         let key = store.unwrap_or_else(|| id_at(LUTRIS, flatpak, &id.to_string()));
         let Some(copy) = finder.add(key, text("name"), through) else { continue };
         // (In hours.)

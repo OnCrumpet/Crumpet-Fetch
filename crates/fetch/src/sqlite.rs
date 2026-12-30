@@ -10,6 +10,12 @@
 
 use std::collections::HashSet;
 
+/// The most columns a row is read with: what SQLite itself takes, as it comes.
+const MOST_COLUMNS: usize = 2_000;
+/// The most values read of one table. In a file one may take a single byte, and in memory
+/// each takes thirty times as much.
+const MOST_VALUES: usize = 4_000_000;
+
 /// A value in a row.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -81,6 +87,9 @@ fn record(payload: &[u8]) -> Option<Vec<Value>> {
     let header_end = usize::try_from(varint(payload, &mut at)?).ok()?;
     let mut kinds = Vec::new();
     while at < header_end {
+        if kinds.len() == MOST_COLUMNS {
+            return None;
+        }
         kinds.push(varint(payload, &mut at)?);
     }
     let mut at = header_end;
@@ -121,6 +130,8 @@ struct Reader<'a> {
     seen: HashSet<usize>,
     /// How many bytes of rows may still be read. A sound file has no more than its length.
     left: usize,
+    /// How many values may still be read.
+    values: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -138,7 +149,7 @@ impl<'a> Reader<'a> {
         }
         // (SQLite itself takes no file that keeps more than this free.)
         let usable = page_size.checked_sub(db[20] as usize).filter(|usable| *usable >= 480)?;
-        Some(Reader { db, page_size, usable, seen: HashSet::new(), left: db.len() })
+        Some(Reader { db, page_size, usable, seen: HashSet::new(), left: db.len(), values: MOST_VALUES })
     }
 
     fn page(&mut self, number: usize) -> Option<&'a [u8]> {
@@ -195,6 +206,8 @@ impl<'a> Reader<'a> {
                     let (Some(len), Some(number)) = (varint(page, &mut at), varint(page, &mut at)) else { continue };
                     let Ok(len) = usize::try_from(len) else { continue };
                     if let Some(row) = self.payload(page, at, len).as_deref().and_then(record) {
+                        let Some(values) = self.values.checked_sub(row.len()) else { return };
+                        self.values = values;
                         out.push((number as i64, row));
                     }
                 }
@@ -356,6 +369,49 @@ mod tests {
         page[256..260].copy_from_slice(&(leaf as u32).to_be_bytes());
         circle.extend(page);
         assert_eq!(rows_from(&circle, top), there);
+    }
+
+    /// A page that names one long row many times is unpacked no further than the file is long,
+    /// and one of rows with nothing in them no further than there is memory for.
+    #[test]
+    fn a_small_file_does_not_become_a_large_one() {
+        let page_of = |payload: &[u8]| {
+            let size = 4096;
+            let mut db = of_lutris();
+            let top = db.len() / size + 1;
+            let mut cell = vec![0x80 | (payload.len() >> 7) as u8, payload.len() as u8 & 0x7f, 1];
+            cell.extend(payload);
+            let (at, times) = (size - cell.len(), 400usize);
+            let mut page = vec![0; size];
+            page[0] = 13;
+            page[3..5].copy_from_slice(&(times as u16).to_be_bytes());
+            for n in 0..times {
+                page[8 + 2 * n..10 + 2 * n].copy_from_slice(&(at as u16).to_be_bytes());
+            }
+            page[at..].copy_from_slice(&cell);
+            db.extend(page);
+            (db, top)
+        };
+        // A header of three bytes, and one text of 3000 letters.
+        let kind = 3000 * 2 + 13;
+        let long = [&[3u8, 0x80 | (kind >> 7) as u8, (kind & 0x7f) as u8][..], &[b'x'; 3000]].concat();
+        let (db, top) = page_of(&long);
+        let mut rows = Vec::new();
+        Reader::new(&db).unwrap().rows(top, 0, &mut rows);
+        assert_eq!(rows.len(), db.len() / long.len());
+
+        // More columns than SQLite makes, and as many as it does with no room left for them.
+        let nothing = |columns: usize| {
+            let header = columns + 2;
+            [&[0x80 | (header >> 7) as u8, header as u8 & 0x7f][..], &vec![0; columns]].concat()
+        };
+        assert_eq!(record(&nothing(MOST_COLUMNS)).map(|row| row.len()), Some(MOST_COLUMNS));
+        assert_eq!(record(&nothing(MOST_COLUMNS + 1)), None);
+        let (db, top) = page_of(&nothing(1000));
+        let (mut reader, mut rows) = (Reader::new(&db).unwrap(), Vec::new());
+        reader.values = 2_500;
+        reader.rows(top, 0, &mut rows);
+        assert_eq!(rows.len(), 2);
     }
 
     #[test]

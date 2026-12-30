@@ -21,7 +21,8 @@ pub(super) fn find(finder: &mut Finder) {
     if finder.places.os != Os::Windows {
         return;
     }
-    let programs: Vec<Section> = UNINSTALL.iter().flat_map(|key| finder.places.registry.under(key)).collect();
+    let listed_there = [Launcher::BattleNet, Launcher::Ea, Launcher::Rockstar, Launcher::Riot];
+    let programs: Vec<Section> = UNINSTALL.iter().flat_map(|key| finder.registry(&listed_there, key)).collect();
     let battle_net_is = programs.iter().find(|one| one.get("UninstallString").contains("-uid=battle.net")); // (not shown)
     let program = battle_net_is.and_then(|one| whole_path(one.get("InstallLocation"))); // (not shown)
     battle_net(finder, program.map(|folder| folder.join("Battle.net.exe"))); // (not shown)
@@ -170,12 +171,16 @@ fn unmarked(said: &str) -> String {
 }
 
 /// The EA app puts a note with each game that says what it is called and by what number it
-/// is asked for.
+/// is asked for. No other program does, so the note is what tells its games from the rest
+/// of what Windows can uninstall. (What uninstalls them is kept elsewhere:
+/// `C:\Program Files\Common Files\EAInstaller\<game>\Cleanup.exe`.)
 fn ea(finder: &mut Finder, programs: &[Section]) {
     for program in programs {
         let Some(folder) = whole_path(program.get("InstallLocation")) else { continue }; // (not shown)
         let note = folder.join("__Installer/installerdata.xml");
-        if !program.get("UninstallString").contains("__Installer") {
+        // (Asked first: a folder of another program's that may not be looked into is no game of
+        // EA's that is missing.)
+        if !note.is_file() {
             continue;
         }
         let Some(bytes) = finder.read(Launcher::Ea, &note) else { continue };
@@ -196,7 +201,8 @@ fn ubisoft(finder: &mut Finder, programs: &[Section]) {
         "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher\\Installs", // (not shown)
         "HKEY_LOCAL_MACHINE\\SOFTWARE\\Ubisoft\\Launcher\\Installs",              // (not shown)
     ];
-    for install in keys.iter().flat_map(|key| finder.places.registry.under(key)) {
+    let installs: Vec<Section> = keys.iter().flat_map(|key| finder.registry(&[Launcher::Ubisoft], key)).collect();
+    for install in installs {
         let number = install.name();
         let Some(folder) = whole_path(install.get("InstallDir")) else { continue }; // (not shown)
         if !number.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -284,7 +290,7 @@ fn amazon(finder: &mut Finder) {
 /// Legacy Games' launcher has no way to be asked for a game. It writes down which file of
 /// the game is the one to start, and its own shortcuts start that.
 fn legacy(finder: &mut Finder) {
-    for game in finder.places.registry.under("HKEY_CURRENT_USER\\Software\\Legacy Games") {
+    for game in finder.registry(&[Launcher::LegacyGames], "HKEY_CURRENT_USER\\Software\\Legacy Games") {
         // (not shown)
         let (id, file) = (game.get("InstallerUUID"), game.get("GameExe")); // (not shown)
         let Some(folder) = whole_path(game.get("InstDir")) else { continue }; // (not shown)
@@ -306,7 +312,7 @@ fn legacy(finder: &mut Finder) {
 /// each, which says where it is, and a file there says what it is.
 fn xbox(finder: &mut Finder) {
     let key = "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\GamingServices\\PackageRepository\\Root"; // (not shown)
-    for game in finder.places.registry.under(key) {
+    for game in finder.registry(&[Launcher::Xbox], key) {
         let folder = game.get("Root").trim_start_matches(r"\\?\"); // (not shown)
         let Some(folder) = whole_path(folder) else { continue };
         let Some(bytes) = finder.read(Launcher::Xbox, &folder.join("MicrosoftGame.config")) else { continue }; // (not shown)

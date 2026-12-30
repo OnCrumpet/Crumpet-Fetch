@@ -1745,7 +1745,12 @@ fn elsewhere(
                 games.into_iter().find(|(copy, _)| copy.id.to_string() == *id).ok_or("No launcher here has it.")?;
             let how = start(&places, through).map_err(|e| e.told(&copy.name).summary)?;
             install::launch_through(&how).map_err(|e| e.to_string())?;
-            println!("Asked {} to start {}.", through.launcher.name(), copy.name);
+            match through.only_page {
+                true => {
+                    println!("Asked {} to show the page of {}. Start it there.", through.launcher.name(), copy.name)
+                }
+                false => println!("Asked {} to start {}.", through.launcher.name(), copy.name),
+            }
             Ok(())
         }
         (None, None) => {
@@ -1758,6 +1763,7 @@ fn elsewhere(
                     println!("    {}", folder.display());
                 }
                 match start(&places, through) {
+                    Ok(Start::Address(address)) if through.only_page => println!("    Its page opens by {address}"),
                     Ok(Start::Address(address)) => println!("    Starts by {address}"),
                     Ok(Start::Program { program, args, .. }) => println!("    Starts by {program:?} {args:?}"),
                     Err(e) => println!("    {}", e.told(&copy.name).summary),
