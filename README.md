@@ -18,7 +18,7 @@ chose. It has no interface of its own. Crumpet Market is one; anyone can write a
 | `crates/cli` (`crumpet-fetch-cli`) | the `crumpet-fetch` command: all of it from a terminal |
 | `crates/signin` (`crumpet-fetch-signin`) | the small browser window for signing in to a store on Linux |
 | `crates/listen` (`crumpet-fetch-listen`) | the player for radio, podcasts and other sound: decoding, pausing, going to a place, the speakers |
-| `server` | Crumpet's server, small and in JavaScript: it asks what is only given to somebody with a secret key (shops' catalogs, for physical copies) and keeps the keys to itself ([how to run it](server/README.md)) |
+| `server` | Crumpet's server, small and in JavaScript: it asks what is only given to somebody with a secret key (shops' catalogs, for physical copies, streams on Twitch and Kick, and YouTube's videos) and keeps the keys to itself ([how to run it](server/README.md)) |
 
 Each builds on the ones above it and on nothing below, so a client takes what it needs:
 one that only looks things up needs finding alone.

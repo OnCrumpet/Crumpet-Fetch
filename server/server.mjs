@@ -5,6 +5,11 @@
 //   HOST                   127.0.0.1: this machine only. 0.0.0.0 for your home network
 //   SHOPIFY_CLIENT_ID      your key (see README.md)
 //   SHOPIFY_CLIENT_SECRET
+//   TWITCH_CLIENT_ID       the same from Twitch
+//   TWITCH_CLIENT_SECRET
+//   KICK_CLIENT_ID         the same from Kick
+//   KICK_CLIENT_SECRET
+//   YOUTUBE_KEY            a key from Google
 //   AGENT_PROFILE          a public address of agent.json, where this machine has none
 //   TRY_WITHOUT_KEY=1      to try it: ten results, and not for everyday use
 

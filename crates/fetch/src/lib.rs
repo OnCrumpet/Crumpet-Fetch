@@ -20,6 +20,8 @@
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
 //! * [`listings`] – physical copies for sale: games, films and records, from shops
+//! * [`live`]     – who is streaming a game right now, on Twitch and Kick
+//! * [`videos`]   – an app's newest videos on YouTube, from its own or its maker's channel
 //! * [`server`]   – Crumpet's server, which has the keys an app cannot keep, and where it is
 //! * [`makers`]   – `crumpet.json`, what an app's makers say of it in their project
 //! * [`marks`]    – what a store ticks off on a game's page: accessibility, sound, controllers
@@ -76,6 +78,7 @@ pub mod launchers;
 pub mod library;
 pub mod listen;
 pub mod listings;
+pub mod live;
 pub mod looked;
 pub mod made;
 pub mod makers;
@@ -131,6 +134,7 @@ pub mod torrent_search;
 pub mod trackers;
 pub mod turn;
 pub mod version;
+pub mod videos;
 pub mod windows_arm;
 
 pub use catalog::Catalog;

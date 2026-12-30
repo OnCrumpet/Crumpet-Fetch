@@ -120,6 +120,7 @@ fn a_game_is_found_by_its_steam_id_and_read_through() {
     assert_eq!(identity.series, ["Hades"]);
     assert_eq!(identity.how_long_to_beat, "https://howlongtobeat.com/game/62941");
     assert_eq!(identity.ids.itad.as_deref(), Some("hades"));
+    assert_eq!(identity.ids.igdb, ["113112"], "the number, not IGDB's name for it");
     assert!(identity.game);
     let pegi = identity.ratings.iter().find(|rating| rating.board == "PEGI").unwrap();
     assert_eq!((pegi.rating.as_str(), pegi.age), ("PEGI 12", Some(12)));
@@ -135,6 +136,111 @@ fn a_game_is_found_by_its_steam_id_and_read_through() {
     assert!(about.text.starts_with("Hades is a 2020 roguelike"));
     assert_eq!(about.credit.link, "https://en.wikipedia.org/wiki/Hades_(video_game)");
     assert_eq!((about.credit.licence.as_str(), about.credit.matched), ("CC BY-SA 4.0", Matched::Wikidata));
+}
+
+#[test]
+fn every_number_igdb_has_for_a_game_is_kept_once() {
+    let one = |number: &str| {
+        format!(
+            r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"x"}}}},"qualifiers":{{"P9043":[{{"datavalue":{{"value":"{number}"}}}}]}}}}"#
+        )
+    };
+    let numbers = ["103329", "136604", "103329", "not a number"].map(one).join(",");
+    let all = format!(
+        r#"{{"entities":{{"Q2":{{"id":"Q2","labels":{{"en":{{"value":"Lantern"}}}},"claims":{{"P5794":[{numbers}]}}}}}}}}"#
+    );
+    let web = Web::with(&[("wbgetentities", &all)]);
+    let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let found = wikidata::identify(&web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+    assert_eq!(found.identity.unwrap().ids.igdb, ["103329", "136604"]);
+}
+
+#[test]
+fn a_channel_at_youtube_is_the_items_own_and_else_a_games_makers() {
+    let id = |n: usize| format!("UC{n:022}");
+    let channel = |n: usize, more: &str| {
+        format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{}"}}}}{more}}}"#, id(n))
+    };
+    let named = |name: &str| format!(r#","qualifiers":{{"P1810":[{{"datavalue":{{"value":"{name}"}}}}]}}"#);
+    let ended = r#","qualifiers":{"P582":[{"datavalue":{"value":{"time":"+2020-01-01T00:00:00Z"}}}]}"#;
+    let points = |to: &str| format!(r#"{{"rank":"normal","mainsnak":{{"datavalue":{{"value":{{"id":"{to}"}}}}}}}}"#);
+    let page = |channels: &[String], class: &str| {
+        format!(
+            r#"{{"entities":{{"Q2":{{"id":"Q2","labels":{{"en":{{"value":"Lantern"}}}},"claims":{{"P31":[{}],"P178":[{}],"P123":[{},{}],"P2397":[{}]}}}}}}}}"#,
+            points(class),
+            points("Q31"),
+            points("Q31"),
+            points("Q32"),
+            channels.join(",")
+        )
+    };
+    let lantern = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let read = |web: &Web| {
+        let found = wikidata::identify(web, &lantern, "en", Some(&Choice::Item("Q2".into()))).unwrap();
+        let channels = found.identity.unwrap().ids.youtube;
+        channels.into_iter().map(|channel| (channel.id, channel.makers)).collect::<Vec<_>>()
+    };
+    // One YouTube made up, one that is no more, one that is no id, and its own two.
+    let own = [
+        channel(1, &named("Lantern - Topic")),
+        channel(2, ended),
+        r#"{"rank":"normal","mainsnak":{"datavalue":{"value":"@lantern"}}}"#.to_string(),
+        channel(3, &named("Lantern")),
+        channel(4, ""),
+        channel(3, ""),
+    ];
+    let with_own = page(&own, "Q7889");
+    let web = Web::with(&[("wbgetentities", &with_own)]);
+    assert_eq!(read(&web), [(id(3), false), (id(4), false)]);
+    assert_eq!(web.asked("wbgetclaims"), 0, "nobody else's is wanted");
+
+    // Without its own: whoever made it, then whoever published it, one of each and asked once.
+    let made = format!(r#"{{"claims":{{"P2397":[{},{}]}}}}"#, channel(5, ""), channel(6, ""));
+    let none = page(&own[..2], "Q7889");
+    let web = Web::with(&[("wbgetentities", &none), ("entity=Q31&", &made)]);
+    assert_eq!(read(&web), [(id(5), true)], "and one that does not answer loses nothing");
+    assert_eq!((web.asked("entity=Q31&property=P2397"), web.asked("entity=Q32&")), (1, 1));
+    // An app's makers make much else, and are not asked.
+    let app = page(&[], "Q7397");
+    let web = Web::with(&[("wbgetentities", &app), ("entity=Q31&", &made)]);
+    assert!(read(&web).is_empty() && web.asked("wbgetclaims") == 0);
+}
+
+#[test]
+fn a_makers_channel_that_did_not_come_is_asked_for_again_soon() {
+    let dir = temp("channels");
+    let known = Known { app: "own:lantern".into(), name: "Lantern".into(), ..Known::default() };
+    let choices = dir.join("choices.json");
+    choose(&choices, &known.app, Some(Choice::Item("Q2".into()))).unwrap();
+    let ask = Ask { language: "en".into(), country: "US".into(), choices, ..Ask::default() };
+    let id = format!("UC{:022}", 5);
+    let game = r#"{"entities":{"Q2":{"id":"Q2","labels":{"en":{"value":"Lantern"}},"claims":{
+        "P31":[{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q7889"}}}}],
+        "P178":[{"rank":"normal","mainsnak":{"datavalue":{"value":{"id":"Q31"}}}}]}}}}"#;
+    let made =
+        format!(r#"{{"claims":{{"P2397":[{{"rank":"normal","mainsnak":{{"datavalue":{{"value":"{id}"}}}}}}]}}}}"#);
+    let well = || Web::with(&[("wbgetentities", game), ("entity=Q31&", &made)]);
+    let ill = || Web { down: vec!["wbgetclaims".into()], ..well() };
+    let channels =
+        |web: &Web, now: u64| gather_at(web, &dir, &known, &ask, now, &|_| {}).identity.unwrap().ids.youtube.len();
+
+    let now = 1_800_000_000;
+    assert_eq!(channels(&ill(), now), 0);
+    let soon = well();
+    assert_eq!((channels(&soon, now + 60), soon.asked("wbget")), (0, 0), "not at every page opened");
+    assert_eq!(channels(&well(), now + 3600), 1);
+    // It is known now, for as long as the rest is, and stays where asking again fails.
+    let later = well();
+    assert_eq!((channels(&later, now + 3 * 3600), later.asked("wbget")), (1, 0));
+    assert_eq!(channels(&ill(), now + 30 * DAY), 1);
+
+    // A maker that Wikidata no longer has: that is an answer, and it has no channel.
+    let none = r#"{"error":{"code":"no-such-entity","info":"Could not find an entity with the ID"}}"#;
+    let without = || Web::with(&[("wbgetentities", game), ("entity=Q31&", none)]);
+    assert_eq!(channels(&without(), now + 60 * DAY), 0);
+    let later = without();
+    assert_eq!((channels(&later, now + 60 * DAY + 2 * 3600), later.asked("wbget")), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A made-up item, as Wikidata writes one.
@@ -482,6 +588,8 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let dir = temp("gather");
     let mut pages: Vec<(&str, &str)> = [&HADES_PAGES[..], &safety::LISTS].concat();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
+    // (Its maker has no channel at YouTube.)
+    pages.push(("wbgetclaims", r#"{"claims":{}}"#));
     let found = r#"{"found":true,"game":{"id":"018d937f-33f0-7200-80fc-87f769196c84","slug":"hades","title":"Hades"}}"#;
     pages.push(("api.isthereanydeal.com/games/lookup/v1?key=the-key&appid=1145360", found));
     pages.push(("api.isthereanydeal.com/games/prices/v3?key=the-key&country=US", ITAD_PRICES));

@@ -1,7 +1,7 @@
 // Physical copies for sale (games, films, records), from Shopify's Global Catalog. What the
 // app does with the answer is in crates/fetch/src/listings.rs.
 
-import { answered, ask, fairly, forgetAlso, rest, Trouble, within } from "./common.mjs";
+import { answered, ask, fairly, forgetAlso, NO_KEY, rest, Trouble, within } from "./common.mjs";
 
 const CATALOG = "https://catalog.shopify.com/api/ucp/mcp";
 const TOKENS = "https://api.shopify.com/auth/access_token";
@@ -21,9 +21,6 @@ forgetAlso(() => {
   token = { value: "", until: 0 };
   quiet = refused = 0;
 });
-
-// What an app is told apart from the shops not answering: trying again does not help.
-const NO_KEY = 501;
 
 // ---- Shopify's Global Catalog ----
 

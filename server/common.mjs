@@ -19,6 +19,10 @@ export class Trouble extends Error {
   }
 }
 
+// What an app is told where there is no key, or one that was refused: trying again does not
+// help, unlike where nobody answers (503).
+export const NO_KEY = 501;
+
 // ---- answers, kept in memory (Cloudflare has a cache of its own beside it) ----
 
 const answers = new Map();
@@ -57,26 +61,56 @@ export async function answered({ about, wanted, seconds, ctx }, make) {
 // Nobody may use up everybody's share. (Cloudflare counts, in its memory, by address;
 // without it there is one person's own network to serve.)
 export async function fairly(request, env) {
-  const from = request.headers.get("cf-connecting-ip");
-  if (from) await within(env.LIMITER, household(from));
+  forgetOld();
+  const from = whose(request);
+  if (from) await within(env.LIMITER, from);
 }
 
 // All that is asked of one service in everybody's name, together (at each of Cloudflare's
-// places, which count for themselves): `within(env.TOGETHER, "x")`.
+// places, which count for themselves): `within(env.TOGETHER, "x")`, or a limit
+// of its own in wrangler.toml for who counts by the day.
 export async function within(limiter, key) {
   if (limiter && !(await limiter.limit({ key })).success) throw new Trouble(429, "Too many questions.", 60);
 }
 
 // Who counts as one: an address, and of the newer kind its first 56 bits, since a home has all
 // the addresses behind those to itself and could ask from another one each time. (Some have
-// more: `within` holds for them too.)
-function household(address) {
-  if (!address.includes(":")) return address;
+// more, and count as several.)
+export function whose(request) {
+  const address = request.headers.get("cf-connecting-ip") ?? "";
+  if (!address.includes(":") || address.includes(".")) return address;
   const [front, back = []] = address.split("::").map((half) => half.split(":").filter(Boolean));
   const parts = [...front, ...Array(Math.max(8 - front.length - back.length, 0)).fill("0"), ...back];
   const bits = parts.slice(0, 4).map((part) => parseInt(part, 16));
   bits[3] &= 0xff00;
   return bits.map((part) => part.toString(16)).join(":") + "::";
+}
+
+// The same for what is asked of somebody who counts by the day: at most `most` times an hour
+// from one address. (Counted in the memory of whichever copy of this server answers, so it
+// is a brake and not a wall. It is gone from there with the first question after that hour.)
+const HOUR = 60 * 60 * 1000;
+export const MOST_ADDRESSES = 20_000;
+const counted = new Map();
+
+// (The oldest come first. Where there are too many, those go before their hour is over.)
+function forgetOld() {
+  for (const [old, { until }] of counted) {
+    if (until > Date.now() && counted.size < MOST_ADDRESSES) break;
+    counted.delete(old);
+  }
+}
+
+export function sparingly(about, request, most) {
+  const from = whose(request);
+  if (!from) return;
+  const key = `${about} ${from}`;
+  const now = Date.now();
+  forgetOld();
+  const here = counted.get(key) ?? { times: 0, until: now + HOUR };
+  if (here.times >= most) throw new Trouble(429, "Too many questions.", Math.ceil((here.until - now) / 1000));
+  here.times += 1;
+  counted.set(key, here);
 }
 
 // ---- asking others ----
@@ -97,6 +131,7 @@ export async function ask(url, options, who) {
 
 // ---- for the tests: as though the server had just started ----
 
-const afresh = [() => answers.clear()];
+export const remembered = () => counted.size;
+const afresh = [() => answers.clear(), () => counted.clear()];
 export const forgetAlso = (what) => afresh.push(what);
 export const forget = () => afresh.forEach((what) => what());

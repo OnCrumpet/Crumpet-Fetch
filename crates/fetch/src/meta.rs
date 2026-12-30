@@ -632,6 +632,13 @@ impl Record {
         self.failed.remove(section.key());
     }
 
+    /// It was answered, but not all of it: asked again as though it had failed, not only
+    /// when it has grown old.
+    fn soon_again(&mut self, section: Section, now: u64) {
+        self.checked.remove(section.key());
+        self.failed(section, now);
+    }
+
     fn failed(&mut self, section: Section, now: u64) {
         self.failed.insert(section.key().to_string(), now);
     }
@@ -757,10 +764,21 @@ fn gather_at(
     let inputs = without(wikidata::inputs(known, &ask.language, choice.as_ref()));
     if !ask.leave_out.contains(&Section::Identity) && record.due(Section::Identity, &inputs, now) {
         match wikidata::identify(http, known, &ask.language, choice.as_ref(), ask_repology) {
-            Ok(found) => {
+            Ok(mut found) => {
+                let unsure =
+                    found.identity.as_mut().is_some_and(|identity| std::mem::take(&mut identity.channels_unsure));
+                // (Its makers' channels known from before stay where they did not all come.)
+                if let (true, Some(now), Some(before)) = (unsure, &mut found.identity, &record.meta.identity) {
+                    if now.item == before.item && before.ids.youtube.len() > now.ids.youtube.len() {
+                        now.ids.youtube = before.ids.youtube.clone();
+                    }
+                }
                 record.meta.identity = found.identity;
                 record.meta.candidates = found.candidates;
                 record.done(Section::Identity, &inputs, now);
+                if unsure {
+                    record.soon_again(Section::Identity, now);
+                }
             }
             Err(_) => record.failed(Section::Identity, now),
         }

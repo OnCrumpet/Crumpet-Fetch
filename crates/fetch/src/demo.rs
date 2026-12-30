@@ -926,6 +926,12 @@ fn flatpak_appstream(app: &DemoFlatpak) -> Value {
     })
 }
 
+thread_local! {
+    /// How often the made-up server was asked for videos, on this thread: for tests, of
+    /// what must not be asked before somebody agreed to it.
+    pub static VIDEOS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
 pub static DOWNLOAD_STEP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(60);
 
@@ -1173,6 +1179,14 @@ fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
         "movies": if (id / 10) % 2 == 1 { json!([ { "name": "Trailer", "thumbnail": format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/docs/screenshot-3.jpg"),
                      "mp4": { "max": format!("https://video.akamai.steamstatic.com/store_trailers/{id}/movie_max.mp4") } } ]) } else { json!([]) },
     } } })
+}
+
+/// The drawn stand-in for a screenshot that this is the address of.
+fn drawn(url: &str) -> Option<Vec<u8>> {
+    let at = url.find("/docs/screenshot-")?;
+    let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
+    let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    Some(mock_screenshot(seed, variant))
 }
 
 pub struct DemoHttp;
@@ -1431,6 +1445,116 @@ fn copies(game: &str, currency: &str) -> Value {
         one("Nintendo Switch", "Example Games", 4499, "new"),
         one("Xbox Live Key", "24EXAMPLEKEYS", 999, "new"),
     ] })
+}
+
+/// A made-up Wikidata, which knows Steam's made-up games and two things of each: its
+/// number at IGDB, here the same as Steam's, and its channel at YouTube, named by the same
+/// number. Copper Road has none: its maker does.
+fn wikidata(url: &str) -> Option<Value> {
+    let asked = url.strip_prefix(crate::meta::wikidata::API)?;
+    let game = |id: &str| STEAM_GAMES.iter().find(|game| game.0.to_string() == id);
+    if let Some((_, id)) = asked.split_once("haswbstatement%3AP1733%3D") {
+        let game = game(id.split('&').next()?)?;
+        return Some(json!({ "query": { "search": [{ "title": format!("Q{}", game.0) }] } }));
+    }
+    let text = |property: &str, value: &str| json!({ "snaktype": "value", "property": property, "datavalue": { "value": value, "type": "string" } });
+    let channel = |whose: &str| {
+        let id = format!("UC{whose:0>22}");
+        json!([{ "mainsnak": text("P2397", &id), "type": "statement", "rank": "normal" }])
+    };
+    if asked.starts_with("?action=wbgetclaims&entity=Q41&") {
+        return Some(json!({ "claims": { "P2397": channel("41") } }));
+    }
+    let item = asked.strip_prefix("?action=wbgetentities&ids=")?.split('&').next()?;
+    if item == "Q41" {
+        return Some(json!({ "entities": { item: { "type": "item", "id": item, "labels": {} } } }));
+    }
+    let game = game(item.strip_prefix('Q')?)?;
+    let mut number = json!({ "mainsnak": text("P5794", "example"), "type": "statement", "rank": "normal" });
+    number["qualifiers"]["P9043"] = json!([text("P9043", &game.0.to_string())]);
+    let points = |property: &str, to: &str| {
+        json!([{ "mainsnak": { "snaktype": "value", "property": property,
+            "datavalue": { "value": { "entity-type": "item", "id": to }, "type": "wikibase-entityid" } },
+            "type": "statement", "rank": "normal" }])
+    };
+    let mut claims = json!({ "P5794": [number], "P31": points("P31", "Q7889") });
+    match game.0 {
+        // (The second of these is in none of their videos.)
+        4100020 | 4100040 => claims["P178"] = points("P178", "Q41"),
+        steam => claims["P2397"] = channel(&steam.to_string()),
+    }
+    Some(json!({ "entities": { item: { "type": "item", "id": item,
+        "labels": { "en": { "language": "en", "value": game.1 } }, "claims": claims } } }))
+}
+
+/// Who streams a made-up game, as Crumpet's server answers. Nobody streams Copper Road,
+/// and the server does not answer for Tidewright. (Fictional channels.)
+fn live(igdb: &str, language: &str) -> Option<Value> {
+    if igdb == "4100030" {
+        return None;
+    }
+    let one = |n: usize, name: &str, title: &str, viewers: u64, language: &str, labels: &[&str]| {
+        let (service, pictures) = match name {
+            "Slow Sunday" => ("kick", "https://images.kick.com"),
+            _ => ("twitch", "https://static-cdn.jtvnw.net"),
+        };
+        json!({ "service": service, "channel": name.replace(' ', "").to_lowercase(), "name": name, "title": title, "viewers": viewers,
+            "language": language, "labels": labels,
+            "picture": format!("{pictures}/{name}/docs/screenshot-{n}.png").replace(' ', "") })
+    };
+    let all = if igdb == "4100020" {
+        Vec::new()
+    } else {
+        vec![
+            one(1, "Lantern Lena", "First time playing, no hints please!", 1_204, language, &[]),
+            one(
+                2,
+                "Trailmix",
+                "Every achievement, day 12 of a very long way round to the last one",
+                312,
+                language,
+                &["MatureGame"],
+            ),
+            one(3, "Slow Sunday", "Quiet morning run", 48, "en", &[]),
+            // (Left out by whoever reads the answer.)
+            one(1, "Dice Den", "Spin the wheel", 9_000, "en", &["Gambling"]),
+            one(2, "Nadia Plays", "", 7, "fr", &["ProfanityVulgarity"]),
+        ]
+    };
+    Some(json!({ "streams": all }))
+}
+
+/// The videos of a made-up channel, as Crumpet's server answers. It does not for
+/// Tidewright's. (Fictional videos.)
+fn videos(channel: &str) -> Option<Value> {
+    let whose = channel.trim_start_matches("UC").trim_start_matches('0');
+    if whose == "4100030" {
+        return None;
+    }
+    let one = |n: usize, title: &str, day: &str, seconds: u64| {
+        json!({ "id": format!("demo{:0>6}{n}", &whose[whose.len().saturating_sub(6)..]), "title": title, "published": format!("{day}T15:00:00Z"),
+            "channel": if whose == "41" { "Copperline Games" } else { "Tarn Studio" }, "live": false, "seconds": seconds,
+            "picture": format!("https://i.ytimg.com/{whose}{n}/docs/screenshot-{}.png", n % 3 + 1) })
+    };
+    let all = match whose {
+        "4100050" => Vec::new(),
+        "41" => vec![
+            one(1, "Our next game, a first look", "2026-11-30", 94),
+            one(2, "Copper Road: what the new bridges do", "2026-10-02", 412),
+        ],
+        _ => {
+            let mut live = one(1, "The team plays the new trail, with your questions", "2026-12-20", 0);
+            (live["live"], live["viewers"]) = (true.into(), 860.into());
+            vec![
+                one(2, "The way back down: every change in the winter update", "2026-12-11", 754),
+                live,
+                one(3, "How the weather was made", "2026-11-19", 1_322),
+                one(4, "Launch trailer", "2025-03-06", 88),
+                one(5, "Ten small things to look for near the summit", "2025-02-20", 301),
+            ]
+        }
+    };
+    Some(json!({ "videos": all }))
 }
 
 impl Http for DemoHttp {
@@ -1905,6 +2029,9 @@ impl Http for DemoHttp {
             }] } })
             .to_string());
         }
+        if let Some(answer) = wikidata(url) {
+            return Ok(answer.to_string());
+        }
         // A made-up ProtonDB, for the made-up games made for Windows only: what
         // players report of each on Linux. (Fictional reports.)
         if let Some(rest) = url.strip_prefix(&format!("{}/reports/summaries/", crate::meta::protondb::API)) {
@@ -2141,10 +2268,25 @@ impl Http for DemoHttp {
             };
         }
         let _ = max;
-        Ok(self.get_only(url, fits)?.0.into_bytes())
+        match drawn(url).filter(|_| fits(url)) {
+            Some(picture) => Ok(picture),
+            None => Ok(self.get_only(url, fits)?.0.into_bytes()),
+        }
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
+        if let Some((_, asked)) = url.split_once("/v1/live?igdb=") {
+            let language = asked.split("&language=").nth(1).unwrap_or("en");
+            return live(asked.split('&').next().unwrap_or(""), language)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
+        if let Some((_, channel)) = url.split_once("/v1/videos?channel=") {
+            VIDEOS_ASKED.with(|asked| asked.set(asked.get() + 1));
+            return videos(channel)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.
         if url.starts_with(crate::achievements::STEAM_PLAYER_URL)
@@ -2396,13 +2538,10 @@ impl Http for DemoHttp {
             return Err(Error::NotFound(url.to_string()));
         }
         // Their READMEs do show the app: a drawn stand-in for a screenshot.
-        if let Some(at) = url.find("/docs/screenshot-") {
-            let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
-            let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        if let Some(bytes) = drawn(url) {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let bytes = mock_screenshot(seed, variant);
             progress(bytes.len() as u64, Some(bytes.len() as u64));
             std::fs::write(dest, &bytes)?;
             return Ok(hex(&Sha256::digest(&bytes)));
