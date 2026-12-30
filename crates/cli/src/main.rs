@@ -956,7 +956,17 @@ fn upgrade(
     }
     // (Only what has an id that can be read: each answer below is matched to its app
     // by its place in the list.)
-    let wanted: Vec<_> = wanted.into_iter().filter(|a| AppId::parse(&a.id).is_some()).collect();
+    let mut wanted: Vec<_> = wanted.into_iter().filter(|a| AppId::parse(&a.id).is_some()).collect();
+    // (A game in the cloud is a link: it is only worth a word where it was asked about.)
+    let left_out = |app: &InstalledApp| app.without_updates() && (!named.is_empty() || app.id.starts_with("amazon:"));
+    let others = wanted.iter().filter(|app| left_out(app)).count();
+    for app in wanted.iter().filter(|app| left_out(app)) {
+        println!("{}: {}", app.id, nobody_looks(app));
+    }
+    wanted.retain(|app| !app.without_updates());
+    if wanted.is_empty() && others > 0 {
+        return Ok(());
+    }
     let apps: Vec<_> = wanted.iter().filter_map(|a| Some((AppId::parse(&a.id)?, a.version.clone()))).collect();
     let statuses = catalog.check_updates(&apps);
     let (mut done, mut failed) = (0, 0);
@@ -1022,6 +1032,7 @@ fn upgrade(
         }
     }
     match (done, failed) {
+        (0, 0) if others > 0 => println!("Everything else is up to date."),
         (0, 0) => println!("Everything is up to date."),
         _ => println!("{done} updated, {failed} not."),
     }
@@ -1117,6 +1128,7 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
             .library
             .iter()
             .enumerate()
+            .filter(|(_, a)| !a.without_updates())
             .filter_map(|(i, a)| Some((i, (AppId::parse(&a.id)?, a.version.clone()))))
             .unzip();
         for (place, status) in places.into_iter().zip(catalog.check_updates(&apps)) {
@@ -1125,6 +1137,7 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
     }
     for (i, app) in state.library.iter().enumerate() {
         let status = match statuses[i].as_ref() {
+            _ if check && app.without_updates() => nobody_looks(app).to_string(),
             Some(UpdateStatus::Available { version, .. }) if *version == app.skipped_version => {
                 format!("up to date (skipping {version})")
             }
@@ -1133,7 +1146,16 @@ fn library(catalog: &Catalog, state_path: &Files, check: bool) {
             Some(UpdateStatus::Unknown(why)) => format!("could not check: {why}"),
             None => String::new(),
         };
-        println!("{:<34} {:<14} {:<28} {}", app.id, app.version, app.label, status);
+        println!("{:<34} {:<14} {:<28} {}", app.id, app.version_to_show(), app.label, status);
+    }
+}
+
+/// Of an app nobody here looks for updates of (`InstalledApp::without_updates`), so that
+/// nobody says it is up to date.
+fn nobody_looks(app: &InstalledApp) -> &'static str {
+    match app.id.starts_with("amazon:") {
+        true => crumpet_fetch::source::theirs::NO_MORE_UPDATES,
+        false => "There is nothing to update.",
     }
 }
 

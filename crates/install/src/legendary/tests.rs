@@ -150,10 +150,12 @@ impl Http for NoNet {
 
 /// A device with the stand-in where Legendary goes; `None` without a Python to run it.
 pub(crate) fn device(name: &str) -> Option<Dirs> {
+    if !crate::test_program::has_python() {
+        return None;
+    }
     let root = std::env::temp_dir().join(format!("crumpet-legendary-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let programs = std::env::split_paths(&std::env::var_os("PATH")?).collect::<Vec<_>>();
-    programs.iter().find(|dir| dir.join("python3").is_file())?;
     let dirs = Dirs {
         downloads: root.join("downloads"),
         applications: root.join("apps with a space"),

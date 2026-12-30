@@ -212,6 +212,22 @@ impl InstalledApp {
         self.left_behind.clear();
     }
 
+    /// Does nobody here look for newer versions of it? So of what is from a place that is no
+    /// source any more (see [`crate::model::SourceKind::lists_nothing`]): a client leaves it
+    /// out when it looks for updates, offers no choice of them, and does not say that it is up
+    /// to date.
+    pub fn without_updates(&self) -> bool {
+        AppId::parse(&self.id).is_some_and(|id| id.source.lists_nothing())
+    }
+
+    /// Its version, to be shown; empty where what was noted down is none ("latest", "web").
+    pub fn version_to_show(&self) -> &str {
+        match self.without_updates() {
+            true => "",
+            false => &self.version,
+        }
+    }
+
     /// Did the store put a file in place for it?
     fn placed(&self) -> bool {
         self.store_managed && self.path.is_some()
@@ -362,7 +378,7 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
-    /// The Amazon account the person signed in to, and the games it owns.
+    /// An Amazon account the person signed in to once, until it is forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amazon: Option<crate::account::AmazonAccount>,
     pub library: Vec<InstalledApp>,
@@ -1185,6 +1201,17 @@ mod tests {
         // A backup for another device says nothing of this one's file.
         entry.forget_this_device();
         assert_eq!((entry.bytes, entry.sha256.as_str()), (0, ""));
+    }
+
+    /// One app has forgotten the sign-in to Amazon; another that is open still has it in memory.
+    #[test]
+    fn an_account_one_app_forgot_is_not_brought_back_by_another() {
+        let had = Library { amazon: Some(Default::default()), ..Default::default() };
+        let gone = Library::default();
+        assert!(Library::joined(&had, &had, &gone).amazon.is_none(), "the other saves something");
+        assert!(Library::joined(&had, &gone, &had).amazon.is_none(), "the one that forgot it does");
+        let played = Library { library: vec![app("github:a/b", "v1")], ..had.clone() };
+        assert!(Library::joined(&had, &played, &gone).amazon.is_none(), "after a change of its own");
     }
 
     #[test]

@@ -277,6 +277,29 @@ fn an_update_that_needs_the_apps_checks_is_left_to_it() {
     assert!(!kept.exists());
 }
 
+/// Nobody looks for updates of a game that came from Amazon, or of one in the cloud.
+#[test]
+fn what_nobody_updates_is_not_called_up_to_date() {
+    let home = home();
+    let run = |args: &[&str]| {
+        let ran = run_in(&home, &[&["--demo", "--as", "linux-x64-arch"], args].concat());
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    run(&["install", "github:tidewave/tidewave"]);
+    let state = find(&home, "demo-library.json").expect("the library");
+    let library = serde_json::json!({ "library": [
+        { "id": "amazon:tide-1", "name": "Tidewater Lanterns", "version": "latest" },
+        { "id": "xcloud:9AAAAAAAAAA1", "name": "Copper Tides", "version": "web" },
+    ]});
+    std::fs::write(&state, library.to_string()).unwrap();
+    let said = run(&["updates"]);
+    assert!(said.contains("Crumpet no longer updates this game.") && said.contains("nothing to update"), "{said}");
+    assert!(!said.contains("up to date") && !said.contains("could not check") && !said.contains("latest"), "{said}");
+    let said = run(&["upgrade"]);
+    assert!(said.contains("amazon:tide-1: Crumpet no longer updates") && !said.contains("up to date"), "{said}");
+    assert!(run(&["upgrade", "xcloud:9AAAAAAAAAA1"]).contains("nothing to update"));
+}
+
 #[test]
 fn a_slip_in_the_settings_file_costs_nothing_written_there() {
     let home = home();

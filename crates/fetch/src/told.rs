@@ -175,7 +175,6 @@ pub enum Account {
     Gog,
     Steam,
     Epic,
-    Amazon,
 }
 
 /// A part of a client's settings.
