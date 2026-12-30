@@ -984,7 +984,7 @@ fn what_cannot_be_looked_at_is_taken_for_the_persons() {
         let (one, other) = (game.join("one"), game.join("other"));
         write(&one, "this");
         write(&other, "that");
-        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o000)).unwrap();
         assert!(!is_same(&one, &other) && !begins_with(&other, &one));
     }
 }
