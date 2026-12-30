@@ -12,7 +12,7 @@
 //!
 //! [Read from cisa.gov on 2026-12-29: 1,870 flaws.]
 
-use super::lists::List;
+use super::lists::{one_by_one, List};
 use super::{Credit, Known, Matched, CC0};
 use crate::error::Result;
 use crate::http::Http;
@@ -62,9 +62,9 @@ struct Said {
 fn read(text: &str) -> Option<Vec<Said>> {
     #[derive(Deserialize)]
     struct Whole {
-        vulnerabilities: Vec<Said>,
+        vulnerabilities: Vec<serde_json::Value>,
     }
-    let mut all = serde_json::from_str::<Whole>(text).ok()?.vulnerabilities;
+    let mut all: Vec<Said> = one_by_one(serde_json::from_str::<Whole>(text).ok()?.vulnerabilities)?;
     // (The id becomes part of an address.)
     all.retain(|said| said.id.starts_with("CVE-") && said.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     all.sort_by(|a, b| b.since.cmp(&a.since));
@@ -141,9 +141,16 @@ pub fn fetch(http: &dyn Http, dir: &Path, now: u64, known: &Known, cves: &[Strin
     Ok((!here.is_empty() || before.is_some()).then_some(Attacked { here, before }))
 }
 
-/// The CVE ids of the flaws known in the version on offer.
-pub(super) fn cves(security: Option<&super::security::Security>) -> Vec<String> {
+/// What it is asked with, as words to compare with last time's.
+pub(super) fn inputs(known: &Known, security: Option<&super::security::Security>) -> String {
+    format!("{}|{}|{}", known.name, makers(known).join(","), cves(known, security).join(","))
+}
+
+/// The CVE ids of the flaws known in the version on offer. (None where what is known is of
+/// another version: the last one's, while the places asked about this one do not answer.)
+pub(super) fn cves(known: &Known, security: Option<&super::security::Security>) -> Vec<String> {
     let mut all: Vec<String> = security
+        .filter(|security| security.version == known.version.trim())
         .into_iter()
         .flat_map(|security| &security.advisories)
         .flat_map(|advisory| std::iter::once(&advisory.id).chain(&advisory.aliases))

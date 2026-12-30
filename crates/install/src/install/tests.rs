@@ -1148,6 +1148,45 @@ mod planning_and_installing {
         }
     }
 
+    /// A Windows program that was changed after its maker signed it is never opened, however
+    /// it would have been, unless its source says by a checksum that it is the right one.
+    #[test]
+    fn a_changed_windows_program_is_not_opened_unless_its_checksum_is_right() {
+        let dirs = temp_dirs("changed");
+        let body = b"MZ and more";
+        let opened = RefCell::new(Vec::new());
+        let open = |path: &Path| -> Result<()> {
+            opened.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        };
+        let right = format!("sha256:{}", hex(&Sha256::digest(body)));
+        let app = ForApp { id: "github:harbor/notes", here: None };
+        let run = |action: Action, digest: Option<&String>| {
+            let made = InstallPlan { action, ..plan_for("Setup.exe", "windows-x64") };
+            let file = asset("Setup.exe", digest.cloned());
+            let host = &crate::os::RealHost;
+            execute_for(Some(app), host, &made, &file, &Fake(body), &dirs, &open, &[], &mut |_, _| true)
+        };
+        assert_eq!(plan_for("Setup.exe", "windows-x64").action, Action::OpenFile);
+        signature::SAID.set(Some(crumpet_fetch::looked::Signature::Broken("VideoLAN".into())));
+        for action in [Action::OpenFile, Action::RunSilently, Action::Reveal] {
+            let said = run(action.clone(), None).expect_err("not opened").to_string();
+            assert!(said.contains("was changed after its maker signed it"), "{action:?}: {said}");
+            assert!(opened.borrow().is_empty(), "{action:?}");
+            assert_eq!(std::fs::read_dir(&dirs.downloads).unwrap().count(), 0, "{action:?}: it is not left there");
+        }
+        run(Action::OpenFile, Some(&right)).unwrap();
+        assert_eq!(opened.take(), [dirs.downloads.join("Setup.exe")]);
+        // One signed as it should be, or not at all, is opened.
+        for fine in [crumpet_fetch::looked::Signature::By("VideoLAN".into()), crumpet_fetch::looked::Signature::None] {
+            signature::SAID.set(Some(fine));
+            run(Action::OpenFile, None).unwrap();
+            assert_eq!(opened.take().len(), 1);
+        }
+        signature::SAID.set(None);
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
     /// The library's entry for an app the store put in place.
     fn placed(id: &str, path: &Path) -> crumpet_fetch::library::InstalledApp {
         let mut json = serde_json::json!({"id": id, "name": "An app", "version": "1", "store_managed": true});
@@ -1177,6 +1216,7 @@ mod planning_and_installing {
         let kept = crumpet_fetch::meta::kept(&crumpet_fetch::meta::folder(&dirs.cache), &known);
         let looked = kept.and_then(|meta| meta.looked).expect("what was seen is kept");
         assert_eq!((looked.file.as_str(), looked.url.as_str()), ("Notes.apk", file.url.as_str()));
+        assert_eq!(looked.size, body.len() as u64);
         assert_eq!(looked.sha256, crumpet_fetch::http::hex(&<sha2::Sha256 as sha2::Digest>::digest(body)));
         let trackers = looked.trackers.unwrap();
         assert!(trackers.whole);
@@ -2348,7 +2388,8 @@ mod gog_games {
         assert!(into.join("start.sh").is_file() && !into.with_extension("unpacking").exists());
     }
 
-    /// GOG, for a game numbered 7 with one installer for Linux.
+    /// GOG, for a game numbered 7 with one installer for Linux and one for Macs. (It gives
+    /// no sum for either.)
     struct Gog {
         installer: Vec<u8>,
         asked: Mutex<Vec<String>>,
@@ -2361,7 +2402,9 @@ mod gog_games {
                 let size = self.installer.len();
                 return Ok(format!(
                     r#"{{"id":7,"downloads":{{"installers":[{{"os":"linux","language":"en","version":"1.0","total_size":{size},
-                    "files":[{{"id":"en3installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en3installer0"}}]}}]}}}}"#
+                    "files":[{{"id":"en3installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en3installer0"}}]}},
+                    {{"os":"mac","language":"en","version":"1.0","total_size":{size},
+                    "files":[{{"id":"en2installer0","size":{size},"downlink":"https://api.gog.com/products/7/downlink/installer/en2installer0"}}]}}]}}}}"#
                 ));
             }
             Err(Error::NotFound(url.to_string()))
@@ -2369,6 +2412,11 @@ mod gog_games {
         fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
             self.asked.lock().unwrap().push(format!("{url} as {authorization}"));
             match authorization {
+                // (A Mac's is no program for Windows; here it is named like one, to be opened
+                // on Linux too, as GOG's for Windows are on Windows.)
+                "Bearer LENT" if url.ends_with("en2installer0") => {
+                    Ok(r#"{"downlink":"https://cdn.example.net/a/setup_a_game.exe?token=t"}"#.to_string())
+                }
                 "Bearer LENT" => Ok(r#"{"downlink":"https://cdn.example.net/a/a_game_1_0.sh?token=t"}"#.to_string()),
                 _ => Err(Error::Status { code: 401, url: url.to_string() }),
             }
@@ -2593,6 +2641,26 @@ mod gog_games {
         let saved = saved.unwrap();
         assert!(!saved.store_managed && saved.message.contains("Saved to"), "{}", saved.message);
         assert_eq!(saved.file.as_deref(), Some(dirs.downloads.join("GOG").join("7").join("a_game_1_0.sh").as_path()));
+        // An installer that is opened, changed after GOG signed it, and with no sum of
+        // GOG's to say it should be so: it is not opened.
+        crumpet_fetch_accounts::gog_account::lend("LENT");
+        let (times, broken) = (std::cell::Cell::new(0), crumpet_fetch::looked::Signature::Broken("GOG".into()));
+        let count = |_: &Path| -> Result<()> {
+            times.set(times.get() + 1);
+            Ok(())
+        };
+        let run = || gog::carry_out(&gog, &dirs, &game("mac"), &count, &[], false, &mut |_, _| true);
+        crate::install::signature::SAID.set(Some(broken));
+        let refused = run();
+        crate::install::signature::SAID.set(None);
+        let left = dirs.downloads.join("GOG").join("7").join("setup_a_game.exe").exists();
+        let fine = run();
+        crumpet_fetch_accounts::gog_account::take_back();
+        assert!(refused.unwrap_err().to_string().contains("was changed after its maker signed it"));
+        assert!(!left);
+        // (Nothing was there to check it by, so that is not said.)
+        assert!(fine.unwrap().message.starts_with("Opened "));
+        assert_eq!(times.get(), 1, "only the one that is as it was signed");
         // Its menu entry is made without the game being started: what starts it is a
         // script, and asked for an icon as an AppImage is, it would run. (This one
         // leaves a mark if it is ever run.) The game's own picture is used.

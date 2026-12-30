@@ -92,14 +92,15 @@ pub fn fetch(http: &dyn Http, site: &(String, Matched)) -> Result<Option<Terms>>
     // The nearest first: `music.youtube.com` before `youtube.com`. A search also gives
     // services that only have the word in their name.
     let service = service::climb(host).into_iter().find_map(|at| {
-        search.services.iter().find(|service| {
+        let found = search.services.iter().find(|service| {
             service.urls.iter().any(|url| {
                 let url = url.trim().to_ascii_lowercase();
                 url.strip_prefix("www.").unwrap_or(&url) == at
             }) && grade_of(service).is_some()
-        })
+        });
+        found.map(|service| (at, service))
     });
-    let Some((service, grade)) = service.and_then(|service| Some((service, grade_of(service)?))) else {
+    let Some((at, service, grade)) = service.and_then(|(at, service)| Some((at, service, grade_of(service)?))) else {
         return Ok(None);
     };
     let said: Points = serde_json::from_str(&super::get(http, &format!("{API}/service/v3?id={}", service.id))?)?;
@@ -118,7 +119,7 @@ pub fn fetch(http: &dyn Http, site: &(String, Matched)) -> Result<Option<Terms>>
     }
     Ok(Some(Terms {
         name: service.name.clone(),
-        site: host.clone(),
+        site: at.to_string(),
         grade,
         date: service.updated_at.chars().take(10).collect(),
         good,

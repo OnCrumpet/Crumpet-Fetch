@@ -13,7 +13,7 @@
 //!
 //! [Read from haveibeenpwned.com on 2026-12-29: 1,067 breaches.]
 
-use super::lists::List;
+use super::lists::{one_by_one, List};
 use super::{service, Credit, Matched, CC_BY_4};
 use crate::error::Result;
 use crate::http::Http;
@@ -80,7 +80,7 @@ struct Said {
 }
 
 fn read(text: &str) -> Option<Vec<Kept>> {
-    let all: Vec<Said> = serde_json::from_str(text).ok()?;
+    let all: Vec<Said> = one_by_one(serde_json::from_str(text).ok()?)?;
     let kept: Vec<Kept> = all
         .into_iter()
         .filter(|one| one.is_verified && !one.domain.is_empty())

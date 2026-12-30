@@ -69,14 +69,22 @@ const SHARED: [&str; 55] = [
 ];
 
 /// The same, where each has a name of their own under the host's: `someone.itch.io`.
-const NAMED: [&str; 35] = [
+const NAMED: [&str; 58] = [
+    "app.render.com",
     "appspot.com",
     "azurewebsites.net",
     "bandcamp.com",
+    "bearblog.dev",
     "blogspot.com",
+    "bubble.io",
     "carrd.co",
     "codeberg.page",
+    "ddns.net",
+    "deviantart.com",
+    "dreamwidth.org",
+    "duckdns.org",
     "fandom.com",
+    "fc2.com",
     "firebaseapp.com",
     "fly.dev",
     "gitbook.io",
@@ -85,23 +93,38 @@ const NAMED: [&str; 35] = [
     "gumroad.com",
     "herokuapp.com",
     "itch.io",
+    "jimdo.com",
+    "jimdofree.com",
     "livejournal.com",
     "medium.com",
+    "myfritz.net",
     "neocities.org",
     "netlify.app",
+    "ngrok-free.app",
+    "ngrok.app",
+    "ngrok.io",
     "notion.site",
+    "omg.lol",
     "onrender.com",
     "pages.dev",
+    "pythonanywhere.com",
+    "quickconnect.to",
+    "railway.app",
     "readthedocs.io",
     "replit.app",
     "sourceforge.io",
     "squarespace.com",
     "substack.com",
+    "synology.me",
+    "ts.net",
     "tumblr.com",
+    "typeform.com",
+    "typepad.com",
     "vercel.app",
     "web.app",
     "webflow.io",
     "weebly.com",
+    "wikidot.com",
     "wixsite.com",
     "wordpress.com",
     "workers.dev",
@@ -143,8 +166,27 @@ pub(super) fn under(host: &str, site: &str) -> bool {
 
 /// The website of the app's service, and how it is known to be: the site an app that
 /// is a website opens, else the one its listing names, else Wikidata's. `None` where
-/// that is only a page at a host everyone has pages at.
+/// that is only a page at a host everyone has pages at, or no public website at all.
 pub fn site_of(known: &Known, wikidata: Option<&super::wikidata::Identity>) -> Option<(String, Matched)> {
+    any_site_of(known, wikidata).filter(|(host, _)| is_public(host))
+}
+
+/// Endings people and their routers give a network at home or at work, beside those
+/// [`crate::http::is_local`] knows. (None is handed out to anyone; `fritz.box` is a
+/// router's own page.)
+const AT_HOME: [&str; 10] =
+    ["corp", "domain", "example", "fritz.box", "home", "intranet", "invalid", "localdomain", "private", "test"];
+
+/// Is this a website everyone can open? The address of a person's own server is nobody
+/// else's business, and nobody has written anything about it.
+fn is_public(host: &str) -> bool {
+    // (A name ending in digits alone is a bare address, however it is written.)
+    let bare = host.rsplit('.').next().is_none_or(|end| end.chars().all(|c| c.is_ascii_digit()));
+    let at_home = crate::http::is_local(host) || AT_HOME.iter().any(|end| under(host, end));
+    !bare && !host.contains(['[', ':', '@']) && !at_home
+}
+
+fn any_site_of(known: &Known, wikidata: Option<&super::wikidata::Identity>) -> Option<(String, Matched)> {
     // An app that is a website: its id is the host it opens.
     if let Some(host) = known.app.strip_prefix("web:") {
         let host = host.split('/').next().unwrap_or(host).to_ascii_lowercase();
@@ -175,12 +217,18 @@ pub(super) fn climb(host: &str) -> Vec<&str> {
     all
 }
 
+/// What stands before a country's two letters where its endings have two parts (`co.uk`,
+/// `com.au`). Not told by their length: `app.n8n.io` is a part of `n8n.io`.
+const IN_TWO: [&str; 20] = [
+    "ac", "co", "com", "edu", "gen", "go", "gob", "gouv", "gov", "gv", "ltd", "me", "mil", "ne", "net", "nom", "or",
+    "org", "plc", "sch",
+];
+
 /// The site a host belongs to, to ask a place about: `spotify.com` for
-/// `open.spotify.com`, `bbc.co.uk` for `www.bbc.co.uk`. (Endings in two parts are told
-/// by their length: two letters, after three or fewer.)
+/// `open.spotify.com`, `bbc.co.uk` for `www.bbc.co.uk`.
 pub(super) fn whole_site(host: &str) -> &str {
     let parts: Vec<&str> = host.split('.').collect();
-    let two = parts.len() > 2 && parts[parts.len() - 1].len() == 2 && parts[parts.len() - 2].len() <= 3;
+    let two = parts.len() > 2 && parts[parts.len() - 1].len() == 2 && IN_TWO.contains(&parts[parts.len() - 2]);
     let from: usize =
         parts[..parts.len().saturating_sub(if two { 3 } else { 2 })].iter().map(|part| part.len() + 1).sum();
     &host[from..]

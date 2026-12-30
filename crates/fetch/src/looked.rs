@@ -13,6 +13,8 @@ pub struct Looked {
     pub file: String,
     pub url: String,
     pub sha256: String,
+    /// How long it is.
+    pub size: u64,
     /// The day it was looked at: `2026-12-29`.
     pub date: String,
     /// Who signed it, where this system can tell: a Windows program, on Windows.

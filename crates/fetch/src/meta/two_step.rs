@@ -10,7 +10,7 @@
 //!
 //! [Read from api.2fa.directory on 2026-12-29.]
 
-use super::lists::List;
+use super::lists::{read_one, List};
 use super::{service, Credit, Matched, MIT};
 use crate::error::Result;
 use crate::http::Http;
@@ -42,7 +42,10 @@ struct Said {
 }
 
 fn read(text: &str) -> Option<BTreeMap<String, Said>> {
-    serde_json::from_str::<BTreeMap<String, Said>>(text).ok().filter(|all| !all.is_empty())
+    let all: BTreeMap<String, serde_json::Value> = serde_json::from_str(text).ok()?;
+    let whole = all.len();
+    let read: BTreeMap<String, Said> = all.into_iter().filter_map(|(site, one)| Some((site, read_one(one)?))).collect();
+    (!read.is_empty() && read.len() * 2 >= whole).then_some(read)
 }
 
 pub fn fetch(http: &dyn Http, dir: &Path, now: u64, site: &(String, Matched)) -> Result<Option<TwoStep>> {

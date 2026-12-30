@@ -286,9 +286,6 @@ fn look_at(
     use crumpet_fetch::looked::{keep, Looked};
     let opened = matches!(plan.action, Action::OpenFile | Action::RunSilently | Action::Reveal);
     let signature = if opened { signature::of(file) } else { None };
-    if let Some(signature) = &signature {
-        journal::note(format!("Its signature: {signature:?}")); // (not shown)
-    }
     let android = file.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("apk"));
     let trackers = if android { crumpet_fetch::trackers::in_file(file) } else { None };
     let refused = signature::refused(signature.as_ref(), checked);
@@ -299,6 +296,7 @@ fn look_at(
             file: asset.name.clone(),
             url: asset.url.clone(),
             sha256: sha256.to_string(),
+            size: file.metadata().map_or(0, |file| file.len()),
             date: crumpet_fetch::model::date_from_unix(crumpet_fetch::library::now_unix() as i64),
             signature,
             trackers,

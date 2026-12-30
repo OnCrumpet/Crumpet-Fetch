@@ -78,15 +78,29 @@ pub struct Contents {
     pub parts: Vec<String>,
 }
 
+/// The most the names of an app's parts come to. (The largest apps have some two thousand
+/// parts. Any number of them can point at one long name, so a small file could fill the
+/// memory with copies of it.)
+const MOST_PARTS: usize = 512 * 1024;
+
 impl Contents {
-    /// Read from a manifest as an APK holds it (Android's binary XML).
+    /// Read from a manifest as an APK holds it (Android's binary XML). `None` too where it
+    /// names more parts than an app has.
     pub fn parse(bytes: &[u8]) -> Option<Contents> {
         let mut found = Contents::default();
+        let mut room = Some(MOST_PARTS);
         elements(bytes, |element| match (element.tag, element.name) {
             ("manifest", _) if found.package.is_empty() => found.package = element.package.unwrap_or_default().into(),
-            ("activity" | "service" | "receiver" | "provider", Some(name)) => found.parts.push(name.to_string()),
+            ("activity" | "service" | "receiver" | "provider", Some(name)) => {
+                // (Each takes some room however short its name is.)
+                room = room.and_then(|room| room.checked_sub(name.len() + 32));
+                if room.is_some() {
+                    found.parts.push(name.to_string());
+                }
+            }
             _ => {}
         })?;
+        room?;
         (!found.package.is_empty() || !found.parts.is_empty()).then_some(found)
     }
 }
@@ -297,21 +311,24 @@ fn read(size: u64, mut part: impl FnMut(u64, u64) -> Option<Vec<u8>>) -> Option<
 #[derive(Clone, Default)]
 struct Seen {
     manifest: Option<Manifest>,
-    contents: Option<Contents>,
+    /// Read only where it was asked for: much longer than the rest, and seldom needed.
+    contents: Option<Option<Contents>>,
     /// The server could not be asked, which says nothing of the file.
     unasked: bool,
 }
 
 /// The manifest of the APK at this address, asking only for the parts it is in. Each
-/// file is asked about once a run, whatever it answered; with `again`, once more where the
-/// server could not be asked.
-fn read_at(http: &dyn Http, url: &str, size: u64, again: bool) -> Seen {
+/// file is asked about once a run, whatever it answered; with `contents`, once more where
+/// those were not read or the server could not be asked. `sha256` is the file's, where its
+/// source says: some put a new file in the place of the last, at the same address.
+fn read_at(http: &dyn Http, url: &str, size: u64, sha256: &str, contents: bool) -> Seen {
     static ASKED: Mutex<Option<HashMap<String, Seen>>> = Mutex::new(None);
     if size == 0 {
         return Seen::default();
     }
-    if let Some(known) = ASKED.lock().unwrap().get_or_insert_with(Default::default).get(url) {
-        if !(known.unasked && again) {
+    let file = format!("{size} {sha256} {url}");
+    if let Some(known) = ASKED.lock().unwrap().get_or_insert_with(Default::default).get(&file) {
+        if !contents || (known.contents.is_some() && !known.unasked) {
             return known.clone();
         }
     }
@@ -323,23 +340,31 @@ fn read_at(http: &dyn Http, url: &str, size: u64, again: bool) -> Seen {
         part.ok()
     });
     let manifest = bytes.as_deref().and_then(Manifest::parse);
-    let found = Seen { manifest, contents: bytes.as_deref().and_then(Contents::parse), unasked };
-    ASKED.lock().unwrap().get_or_insert_with(Default::default).insert(url.to_string(), found.clone());
+    let contents = contents.then(|| bytes.as_deref().and_then(Contents::parse));
+    let mut found = Seen { manifest, contents, unasked };
+    let mut asked = ASKED.lock().unwrap();
+    let asked = asked.get_or_insert_with(Default::default);
+    if unasked {
+        // (What was read of it before still stands.)
+        found.manifest = asked.get(&file).and_then(|before| before.manifest);
+    }
+    asked.insert(file, found.clone());
     found
 }
 
 /// The devices the APK at this address says it is for. `None` where the server gives no
 /// parts of a file, or it is no APK.
 pub fn manifest_at(http: &dyn Http, url: &str, size: u64) -> Option<Manifest> {
-    read_at(http, url, size, false).manifest
+    read_at(http, url, size, "", false).manifest
 }
 
 /// What the manifest of the APK at this address names. `None` as for [`manifest_at`], and
-/// an error where the server could not be asked: later it may be.
-pub fn contents_at(http: &dyn Http, url: &str, size: u64) -> Result<Option<Contents>> {
-    match read_at(http, url, size, true) {
+/// an error where the server could not be asked: later it may be. `sha256` is the file's,
+/// where it is known.
+pub fn contents_at(http: &dyn Http, url: &str, size: u64, sha256: Option<&str>) -> Result<Option<Contents>> {
+    match read_at(http, url, size, sha256.unwrap_or_default(), true) {
         Seen { unasked: true, .. } => Err(Error::Network(format!("no part of {url} came"))), // (not shown)
-        seen => Ok(seen.contents),
+        seen => Ok(seen.contents.flatten()),
     }
 }
 
@@ -351,6 +376,10 @@ const MOST_CODE: u64 = 128 * 1024 * 1024;
 const MOST_CODE_IN_ALL: u64 = 1024 * 1024 * 1024;
 /// The most classes one file of code can define: it numbers its types with sixteen bits.
 const MOST_CLASSES: usize = 65_536;
+/// And all of an app's code. (The largest apps have some three hundred thousand. Any
+/// number of heads can point at the same classes, and going through them all again for each
+/// kept an install from ever ending.)
+const MOST_CLASSES_IN_ALL: usize = 2_000_000;
 
 /// Every class in the APK on this device, each told as `com.example.Name`: from the files
 /// its code is in (`classes.dex`, `classes2.dex`, …), one at a time. `None` where it is no
@@ -367,11 +396,11 @@ pub fn classes_in(file: &std::path::Path, each: &mut dyn FnMut(&str)) -> Option<
         (bytes.len() as u64 == length).then_some(bytes)
     };
     let list = list_of(size, &mut part)?;
-    let mut left = MOST_CODE_IN_ALL;
+    let (mut left, mut room) = (MOST_CODE_IN_ALL, MOST_CLASSES_IN_ALL);
     for entry in entries(&list) {
         if entry.name.starts_with(b"classes") && entry.name.ends_with(b".dex") {
             let code = unpacked(&entry, size, MOST_CODE.min(left), &mut part)?;
-            classes(&code, each)?;
+            classes(&code, &mut room, each)?;
             // (Each also takes time however short it is.)
             left = left.checked_sub((code.len() as u64).max(entry.length).max(64 * 1024))?;
         }
@@ -383,17 +412,18 @@ pub fn classes_in(file: &std::path::Path, each: &mut dyn FnMut(&str)) -> Option<
 /// out, source.android.com/docs/core/runtime/dex-format.]
 ///
 /// From version 41 one file may hold several, one after another, each with its own head,
-/// and every address in them counts from the start of the whole.
-fn classes(code: &[u8], each: &mut dyn FnMut(&str)) -> Option<()> {
+/// and every address in them counts from the start of the whole. `room` is how many classes
+/// may still come.
+fn classes(code: &[u8], room: &mut usize, each: &mut dyn FnMut(&str)) -> Option<()> {
     let mut at = 0usize;
     loop {
         let head = code.get(at..at.checked_add(0x70)?)?;
         let version: u32 = std::str::from_utf8(head.strip_prefix(b"dex\n")?.get(..3)?).ok()?.parse().ok()?;
-        classes_of(code, head, each)?;
+        classes_of(code, head, room, each)?;
         match version {
             ..=40 => return Some(()),
             // How long it is, to where the next begins.
-            41 => at += u32_at(head, 0x20).filter(|length| *length >= 0x70)?,
+            41 => at = at.checked_add(u32_at(head, 0x20).filter(|length| *length >= 0x70)?)?,
             // Not known here: what else it holds would be missed.
             _ => return None,
         }
@@ -404,13 +434,14 @@ fn classes(code: &[u8], each: &mut dyn FnMut(&str)) -> Option<()> {
 }
 
 /// The classes one head in a file of code names.
-fn classes_of(code: &[u8], head: &[u8], each: &mut dyn FnMut(&str)) -> Option<()> {
+fn classes_of(code: &[u8], head: &[u8], room: &mut usize, each: &mut dyn FnMut(&str)) -> Option<()> {
     let (strings, types) = (u32_at(head, 0x3c)?, u32_at(head, 0x44)?);
     let (count, defined) = (u32_at(head, 0x60)?, u32_at(head, 0x64)?);
     // (Thirty-two bytes each: a count the file has no room for is not gone through.)
     if count > MOST_CLASSES || count.checked_mul(32)?.checked_add(defined)? > code.len() {
         return None;
     }
+    *room = room.checked_sub(count)?;
     for index in 0..count {
         let of_type = u32_at(code, defined + index * 32)?;
         let of_string = u32_at(code, types.checked_add(of_type.checked_mul(4)?)?)?;
@@ -612,8 +643,8 @@ pub(crate) mod tests {
         for at in 0..code.len() {
             let mut wrong = code.clone();
             wrong[at] = 0xff;
-            let _ = classes(&wrong, &mut |_| {});
-            let _ = classes(&code[..at], &mut |_| {});
+            let _ = classes(&wrong, &mut 100, &mut |_| {});
+            let _ = classes(&code[..at], &mut 100, &mut |_| {});
         }
         // Two in one file, as version 41 has them: the second's addresses count from the
         // start of the first.
@@ -635,11 +666,11 @@ pub(crate) mod tests {
         }
         both.extend(second);
         let mut told = Vec::new();
-        assert!(classes(&both, &mut |name| told.push(name.to_string())).is_some());
+        assert!(classes(&both, &mut 2, &mut |name| told.push(name.to_string())).is_some());
         assert_eq!(told, ["org.example.app.Main", "com.adjust.sdk.Adjust"]);
         // A version not known here may hold more than is seen: not gone through.
         both[4..8].copy_from_slice(b"042\0");
-        assert_eq!(classes(&both, &mut |_| {}), None);
+        assert_eq!(classes(&both, &mut 2, &mut |_| {}), None);
         std::fs::write(&file, b"not an app").unwrap();
         assert_eq!(classes_in(&file, &mut |_| {}), None);
         std::fs::remove_file(&file).unwrap();
@@ -668,6 +699,66 @@ pub(crate) mod tests {
         assert_eq!(classes_in(&file, &mut |_| told += 1), None);
         assert_eq!(told, 32, "a gigabyte and no more");
         std::fs::remove_file(&file).unwrap();
+    }
+
+    /// Any number of heads in one file of code can point at the same classes: a few kilobytes
+    /// kept an install going for days.
+    #[test]
+    fn the_same_classes_under_many_heads_are_not_gone_through_for_each() {
+        let (heads, count) = (60usize, MOST_CLASSES as u32);
+        let mut code = Vec::new();
+        let name = 0x70 * heads;
+        for _ in 0..heads {
+            let mut head = b"dex\n041\0".to_vec();
+            head.resize(0x70, 0);
+            let tables = [(0x38, 1), (0x3c, name + 8), (0x40, 1), (0x44, name + 12), (0x60, count as usize)];
+            for (at, value) in tables.into_iter().chain([(0x20, 0x70), (0x64, name + 16)]) {
+                head[at..at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+            }
+            code.extend(head);
+        }
+        code.extend(b"\x05La/B;\0\0"); // (its length, itself, its end; and one to fill up)
+        code.truncate(name + 8);
+        code.extend((name as u32).to_le_bytes());
+        code.extend([0; 4]);
+        code.resize(code.len() + 32 * count as usize, 0);
+        let mut told = 0;
+        assert_eq!(
+            classes(&code, &mut MOST_CLASSES_IN_ALL.clone(), &mut |name| told += (name == "a.B") as usize),
+            None
+        );
+        assert_eq!(told, MOST_CLASSES_IN_ALL / MOST_CLASSES * MOST_CLASSES);
+        // And over an app's files together.
+        let file = std::env::temp_dir().join(format!("crumpet-heads-{}.apk", std::process::id()));
+        let one = &code[..];
+        let few: Vec<u8> = {
+            // (Its first head alone, as an older version's: it is the only one read.)
+            let mut few = one.to_vec();
+            few[4..8].copy_from_slice(b"035\0");
+            few
+        };
+        let names: Vec<String> = (1..=40).map(|n| format!("classes{n}.dex").replace("s1.", "s.")).collect();
+        let files: Vec<(&str, &[u8])> = names.iter().map(|name| (name.as_str(), &few[..])).collect();
+        std::fs::write(&file, zip(&files, true)).unwrap();
+        assert_eq!(classes_in(&file, &mut |_| {}), None);
+        std::fs::write(&file, zip(&files[..3], true)).unwrap();
+        let mut told = 0;
+        classes_in(&file, &mut |_| told += 1).unwrap();
+        assert_eq!(told, 3 * MOST_CLASSES);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    /// The names of an app's parts are kept, and any number of them can point at one string.
+    #[test]
+    fn a_manifest_with_more_parts_than_any_app_has_says_nothing_of_them() {
+        let name = format!("org.example.{}", "a".repeat(88));
+        let with = |count: usize| {
+            let mut all = vec![("manifest", "org.example.app", None)];
+            all.resize(1 + count, ("service", name.as_str(), None));
+            manifest(&all)
+        };
+        assert_eq!(Contents::parse(&with(3_000)).unwrap().parts.len(), 3_000);
+        assert_eq!(Contents::parse(&with(6_000)), None);
     }
 
     #[test]

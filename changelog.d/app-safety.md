@@ -3,7 +3,8 @@
   graded (`terms`, ToS;DR), whether an account can have a second step (`two_step`, 2FA
   Directory) and how hard it is to delete (`leaving`, JustDeleteMe), whether IzzyOnDroid
   built the file on offer again (`rebuilt`), and whether Privacy Guides recommends it
-  (`recommended`). Lists are fetched whole once a day and searched on the device.
+  (`recommended`). Lists are fetched whole once a day and searched on the device; ToS;DR
+  is asked about a website, and Codeberg (IzzyOnDroid's builds) about an Android app.
 - `trackers` finds the trackers in an Android app by Exodus Privacy's list: some of them
   from its manifest before it is fetched, all of them once it is.
 - An install keeps what it saw in the file it fetched (`looked`): the trackers in an

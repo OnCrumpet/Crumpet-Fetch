@@ -34,7 +34,15 @@ fn a_website_is_the_apps_only_where_it_is_not_somebodys_page() {
     // Discord's own front page is Discord's; an invitation there is somebody's.
     assert_eq!(of("flathub:com.discordapp.Discord", "https://discord.com/").as_deref(), Some("discord.com"));
     assert_eq!(of("github:a/b", "https://discord.com/invite/abc"), None);
-    for page in ["https://somebody.github.io/", "https://sites.google.com/view/me", "https://me.itch.io", ""] {
+    for page in [
+        "https://me.fc2.com/",
+        "https://me.typeform.com/to/x",
+        "https://me.myfritz.net",
+        "https://somebody.github.io/",
+        "https://sites.google.com/view/me",
+        "https://me.itch.io",
+        "",
+    ] {
         assert_eq!(of("github:a/b", page), None, "{page}");
     }
     // Somebody's own name at such a host is theirs, opened as an app too; the host itself
@@ -61,6 +69,32 @@ fn a_website_is_the_apps_only_where_it_is_not_somebodys_page() {
     assert_eq!(service::whole_site("open.spotify.com"), "spotify.com");
     assert_eq!(service::whole_site("www.bbc.co.uk"), "bbc.co.uk");
     assert_eq!(service::whole_site("t.me"), "t.me");
+    // An ending has two parts because its country's have, not because it is short.
+    assert_eq!(service::whole_site("app.n8n.io"), "n8n.io");
+    assert_eq!(service::whole_site("navigator.web.de"), "web.de");
+    // The address of a person's own server is nobody else's business.
+    for own in [
+        "192.168.1.20",
+        "93.184.216.34",
+        "nas.local",
+        "nas",
+        "cloud.home.arpa",
+        "nas.home",
+        "nas.localdomain",
+        "nas.fritz.box",
+        "fritz.box",
+        "me.ts.net",
+        "192.168.1.20:8096",
+        "[::1]",
+    ] {
+        assert_eq!(of(&format!("web:{own}"), ""), None, "{own}");
+        assert_eq!(of("github:a/b", &format!("https://{own}/")), None, "{own}");
+    }
+    // Known of the item it was matched to.
+    let mut identity = wikidata::identify(&Web::with(&HADES_PAGES), &hades(), "en", None).unwrap().identity.unwrap();
+    identity.website = "https://www.spotify.com/".into();
+    let known = known("github:a/b", "Spotify", "");
+    assert_eq!(service::site_of(&known, Some(&identity)), Some(("spotify.com".into(), Matched::Wikidata)));
     assert!(service::under("open.spotify.com", "spotify.com") && !service::under("notspotify.com", "spotify.com"));
 }
 
@@ -74,6 +108,27 @@ fn a_services_leaks_are_found_by_its_website_and_credited() {
     assert!(leak.kinds.iter().any(|kind| kind == "Passwords"));
     assert_eq!(leak.credit.link, "https://haveibeenpwned.com/Breach/Canva");
     assert_eq!((leak.credit.source.as_str(), leak.credit.licence.as_str()), ("Have I Been Pwned", "CC BY 4.0"));
+    // One that is broken does not lose the others; most of them, and it is no such list.
+    let entry = |count: usize| "{\"Name\": 7},".repeat(count);
+    let list = |count: usize| LISTS[0].1.replacen('[', &format!("[{}", entry(count)), 1);
+    for (count, there) in [(1, true), (1000, false)] {
+        let (list, folder) = (list(count), temp("breaches-broken"));
+        let web = Web::with(&[("haveibeenpwned.com", list.as_str())]);
+        let found = breaches::fetch(&web, &folder, NOW, &site("canva.com"));
+        assert_eq!(found.is_ok_and(|found| found.is_some()), there, "{count}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+    // Left out where the list says it is of spam, of a thief's own collection, or taken back.
+    for mark in ["IsSpamList", "IsMalware", "IsStealerLog", "IsRetired", "IsFabricated"] {
+        let mut list: serde_json::Value = serde_json::from_str(LISTS[0].1).unwrap();
+        let canva = list.as_array_mut().unwrap().iter_mut().find(|one| one["Name"] == "Canva").unwrap();
+        assert_eq!(canva[mark], false, "{mark}");
+        canva[mark] = true.into();
+        let (list, folder) = (list.to_string(), temp("breaches-mark"));
+        let web = Web::with(&[("haveibeenpwned.com", list.as_str())]);
+        assert_eq!(breaches::fetch(&web, &folder, NOW, &site("canva.com")).unwrap(), None, "{mark}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
     // Not verified (126.com), made up (justdate.com), or of another site.
     for other in ["126.com", "justdate.com", "notcanva.com", "canva.com.example.org"] {
         assert_eq!(breaches::fetch(&web, &dir, NOW, &site(other)).unwrap(), None, "{other}");
@@ -98,6 +153,9 @@ fn a_whole_list_is_asked_for_once_a_day_and_an_old_one_is_better_than_none() {
     assert_eq!(web.asked("haveibeenpwned"), 2, "asked again once, then left alone for an hour");
     assert!(ask(&web, NOW + 27 * HOUR));
     assert_eq!(web.asked("haveibeenpwned"), 3);
+    // A clock set back does not make a list one of the future, never asked for again.
+    let _ = ask(&web, NOW - 90 * 24 * HOUR);
+    assert_eq!(web.asked("haveibeenpwned"), 4);
     // An answer that is no list does not take the place of one.
     let sorry = Web::with(&[("haveibeenpwned.com", "<html>Try later</html>")]);
     assert!(ask(&sorry, NOW + 50 * HOUR));
@@ -112,6 +170,7 @@ fn a_services_terms_are_told_with_their_grade_and_its_date() {
     let terms = terms::fetch(&web, &site("open.spotify.com")).unwrap().unwrap();
     assert_eq!((terms.name.as_str(), terms.grade, terms.date.as_str()), ("Spotify", 'E', "2026-06-17"));
     assert_eq!((terms.good, terms.bad), (3, 6));
+    assert_eq!(terms.site, "spotify.com", "whose terms they are, not the part of it that was asked about");
     assert_eq!(terms.worst.len(), 3);
     assert_eq!(terms.worst[1], "You waive your moral rights", "what weighs most against it, first");
     assert_eq!(terms.credit.link, "https://tosdr.org/en/service/225");
@@ -120,6 +179,9 @@ fn a_services_terms_are_told_with_their_grade_and_its_date() {
     let web = Web::with(&[("search/v5", fixture!("tosdr_search_spotify.json"))]);
     assert_eq!(terms::fetch(&web, &site("notspotify.com")).unwrap(), None);
     assert_eq!(terms::fetch(&web, &site("statsforspotify.com")).unwrap(), None);
+    // Out of reach is not the same as having none.
+    let web = Web { down: vec!["tosdr".into()], ..Web::default() };
+    assert!(terms::fetch(&web, &site("spotify.com")).is_err());
 }
 
 #[test]
@@ -134,6 +196,11 @@ fn a_second_step_and_leaving_are_told_only_of_a_listed_service() {
     let steam = leaving("store.steampowered.com").unwrap();
     assert_eq!((steam.site.as_str(), steam.difficulty), ("steampowered.com", Difficulty::Hard));
     assert_eq!(steam.link, "https://help.steampowered.com/en/wizard/HelpDeleteAccount");
+    let folder = temp("accounts-broken");
+    let list = LISTS[2].1.replacen('{', "{\"broken.example\": 7,", 1);
+    let broken = Web::with(&[("api.2fa.directory", list.as_str())]);
+    assert!(two_step::fetch(&broken, &folder, NOW, &site("discord.com")).unwrap().is_some(), "one is broken");
+    let _ = std::fs::remove_dir_all(&folder);
     assert_eq!(leaving("example.org"), None, "a kind not known here is left out, and loses nothing else");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -172,10 +239,10 @@ fn a_flaw_attackers_use_is_told_of_the_version_and_of_the_app() {
     let web = Web::with(&[("cisa.gov/sites", list.as_str())]);
     let folder = temp("attacked-google");
     assert_eq!(attacked::fetch(&web, &folder, NOW, &theirs, &[]).unwrap(), None);
-    // One entry with a day still to come does not hide the others.
+    // One entry with a day still to come does not hide the others, nor does a broken one.
     let list = fixture!("cisa_kev.json").replacen(
         "\"vulnerabilities\": [",
-        "\"vulnerabilities\": [{\"cveID\": \"CVE-2026-1\", \"dateAdded\": \"2031-01-01\"},",
+        "\"vulnerabilities\": [{\"cveID\": 7}, {\"cveID\": \"CVE-2026-1\", \"dateAdded\": \"2031-01-01\"},",
         1,
     );
     assert!(list.contains("2031"));
@@ -215,6 +282,54 @@ fn a_file_built_again_is_told_by_its_checksum_alone() {
     let failed = log.replace("\"reproducible\": true", "\"reproducible\": null");
     let web = Web::with(&[("com.aurora.store.json", failed.as_str())]);
     assert_eq!(rebuilt::fetch(&web, &apk(AURORA, "com.aurora.store")).unwrap(), None);
+    // Built twice, the first time the same and later not: it was the same.
+    let mut twice: serde_json::Value = serde_json::from_str(log).unwrap();
+    for builds in twice["tags"].as_object_mut().unwrap().values_mut() {
+        let builds = builds.as_array_mut().unwrap();
+        let mut later = builds.clone();
+        for build in &mut later {
+            build["reproducible"] = false.into();
+            build["timestamp"] = (build["timestamp"].as_i64().unwrap() + 86_400).into();
+        }
+        builds.extend(later);
+    }
+    let twice = twice.to_string();
+    let web = Web::with(&[("com.aurora.store.json", twice.as_str())]);
+    assert!(rebuilt::fetch(&web, &apk(AURORA, "com.aurora.store")).unwrap().unwrap().same);
+    let web = Web { down: vec!["com.aurora.store".into()], ..Web::default() };
+    assert!(rebuilt::fetch(&web, &apk(AURORA, "com.aurora.store")).is_err(), "out of reach is not never built");
+}
+
+/// What was found of one file is not said of the next, and what a source calls the file's
+/// checksum and the app's name is what it is asked by.
+#[test]
+fn a_file_built_again_is_asked_about_by_what_its_source_says() {
+    let web = Web::with(&[("raw/branch/izzy/log/logs/com.aurora.store.json", fixture!("rbtlog_aurora.json"))]);
+    let dir = temp("rebuilt-gather");
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let app = AppSummary::new(AppId::parse("repo:izzy/com.aurora.store").unwrap(), "Aurora Store");
+    let offer = |sha256: &str| {
+        let asset = crate::model::Asset {
+            name: "a.apk".into(),
+            url: "https://apt.izzysoft.de/a.apk".into(),
+            size: 1,
+            digest: Some(format!("sha256:{}", sha256.to_uppercase().replace("SHA", "sha"))),
+            info: None,
+            adds_source: None,
+            classic: false,
+        };
+        let apk = Apk::of(&app, &asset, &crate::asset::classify("a.apk").unwrap());
+        assert_eq!(apk.as_ref().and_then(|apk| apk.package.as_deref()), Some("com.aurora.store"));
+        Known { apk, ..Known::of(&app) }
+    };
+    let (this, next) = (offer(AURORA), offer(&"0".repeat(64)));
+    assert!(gather_at(&web, &dir, &this, &ask, NOW, &|_| {}).rebuilt.is_some_and(|rebuilt| rebuilt.same));
+    assert!(kept(&dir, &this).unwrap().rebuilt.is_some());
+    assert!(kept(&dir, &next).unwrap().rebuilt.is_none(), "another file at the same address");
+    assert!(gather_at(&web, &dir, &next, &ask, NOW + 60, &|_| {}).rebuilt.is_none());
+    // Offered again: it is asked again, and does not pass for never built.
+    assert!(gather_at(&web, &dir, &this, &ask, NOW + 120, &|_| {}).rebuilt.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -236,6 +351,29 @@ fn a_recommended_app_is_known_by_its_id_or_by_name_and_website() {
         ..known("repo:somebody/com.beemdevelopment.aegis", "Aegis", "https://getaegis.app/")
     };
     assert_eq!(page(&posing), None);
+    // A project of several apps, two of them listed: the others are not recommended for it.
+    let ente = |app: &str, name: &str| {
+        let repository = Some("https://github.com/ente/ente".to_string());
+        page(&Known { repository, ..known(app, name, "") })
+    };
+    for app in ["github:ente/ente#auth", "winget:x"] {
+        assert!(ente(app, "Ente Auth").is_some_and(|page| page.ends_with("/multi-factor-authentication/")), "{app}");
+        assert!(ente(app, "Ente Photos").is_some_and(|page| page.ends_with("/photo-management/")), "{app}");
+        assert_eq!(ente(app, "Ente Locker"), None, "{app}");
+    }
+    // Nor does anything for a project of the same name with their website, or an app in
+    // a store the person added.
+    for app in
+        ["github:stranger/KeePassXC", "gitlab:stranger/KeePassXC", "flatpak:theirs/org.keepassxc.KeePassXC", "snap:x"]
+    {
+        let posing = Known {
+            repository: Some("https://github.com/keepassxreboot/keepassxc".into()),
+            flathub: Some("org.keepassxc.KeePassXC".into()),
+            ..known(app, "KeePassXC", "https://keepassxc.org/")
+        };
+        assert_eq!(page(&posing), None, "{app}");
+        assert_eq!(page(&Known { app: "winget:x".into(), ..posing }), passwords);
+    }
     assert!(page(&Known { app: "github:beemdevelopment/aegis".into(), ..posing }).is_some());
 }
 
@@ -261,9 +399,74 @@ fn trackers_are_not_taken_for_gone_when_the_server_does_not_answer() {
     assert!(kept(&dir, &next).unwrap().trackers.is_none(), "another file's");
     assert_eq!(names(&gather_at(&web, &dir, &next, &ask, NOW + 60, &|_| {})), None);
     web.down.clear();
+    // Back at the first: it is there again at once, not a month later for being forgotten.
+    let back = gather_at(&web, &dir, &first, &ask, NOW + 2 * HOUR, &|_| {});
+    assert_eq!(names(&back).as_deref(), Some("Adjust"));
     let asked = web.asked("two.example");
-    assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 2 * 3600, &|_| {})).is_some());
+    assert!(names(&gather_at(&web, &dir, &next, &ask, NOW + 2 * HOUR + 60, &|_| {})).is_some());
     assert!(web.asked("two.example") > asked, "asked again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Some put a new file in the place of the last, at the same address: it is told by its
+/// checksum, or by its length where it has none.
+#[test]
+fn a_new_file_at_the_same_address_is_asked_about_anew() {
+    let dir = temp("trackers-replaced");
+    std::fs::create_dir_all(&dir).unwrap();
+    let made = |service: &str| {
+        let file = dir.join("some.apk");
+        crate::apk::tests::apk_naming(&file, service);
+        std::fs::read(&file).unwrap()
+    };
+    let url = "https://replaced.example/latest.apk";
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let app = |size: usize, sha256: Option<char>| Known {
+        apk: Some(Apk {
+            url: url.into(),
+            size: size as u64,
+            sha256: sha256.map(|one| one.to_string().repeat(64)),
+            ..Apk::default()
+        }),
+        ..known("github:a/replaced", "B", "")
+    };
+    let names = |meta: &Meta| meta.trackers.as_ref().map(|all| all.found[0].name.clone());
+    // Just as long as each other: only the checksum tells them apart.
+    let (mut first, mut second) = (made("com.adjust.sdk.Service"), made("com.appsflyer.Service"));
+    let length = first.len().max(second.len());
+    first.resize(length, 0);
+    second.resize(length, 0);
+    let mut now = NOW;
+    let mut gather = |file: &[u8], sha256: Option<char>| {
+        now += 60;
+        let web = Web { file: file.to_vec(), ..Web::default() };
+        names(&gather_at(&web, &dir, &app(file.len(), sha256), &ask, now, &|_| {}))
+    };
+    assert_eq!(gather(&first, Some('a')).as_deref(), Some("Adjust"));
+    assert_eq!(gather(&second, Some('b')).as_deref(), Some("AppsFlyer"));
+    assert_eq!(gather(&first, None).as_deref(), Some("Adjust"));
+    second.push(0);
+    assert_eq!(gather(&second, None).as_deref(), Some("AppsFlyer"));
+
+    // Its manifest asked for alone (is it for a TV?) keeps nothing of its parts, and does
+    // not pass for having found none.
+    let web = Web { file: first.clone(), ..Web::default() };
+    let (url, size) = ("https://replaced.example/tv.apk", first.len() as u64);
+    assert!(crate::apk::manifest_at(&web, url, size).is_some());
+    let alone = web.asked(url);
+    assert!(crate::apk::contents_at(&web, url, size, None).unwrap().is_some());
+    assert!(web.asked(url) > alone, "read again, for its parts");
+    let asked = web.asked(url);
+    assert!(crate::apk::contents_at(&web, url, size, None).unwrap().is_some());
+    assert!(crate::apk::manifest_at(&web, url, size).is_some());
+    assert_eq!(web.asked(url), asked, "asked once");
+    // Out of reach the second time: what the first read stands.
+    let mut web = Web { file: first.clone(), ..Web::default() };
+    let url = "https://replaced.example/tv-later.apk";
+    assert!(crate::apk::manifest_at(&web, url, size).is_some());
+    web.down = vec!["replaced.example".into()];
+    assert!(crate::apk::contents_at(&web, url, size, None).is_err());
+    assert!(crate::apk::manifest_at(&web, url, size).is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -325,6 +528,58 @@ fn places_that_know_of_an_apps_safety_are_not_asked_where_they_are_left_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Nor while the places that know the flaws themselves cannot be reached, nor on a page
+/// opened before anything was asked. And once they answer, it is asked at once.
+#[test]
+fn a_flaw_is_not_said_of_the_next_version_while_nobody_can_be_asked() {
+    let (mut web, dir) = (Web::with(&LISTS), temp("attacked-offline"));
+    web.pages.push((
+        "api.osv.dev/v1/query".into(),
+        r#"{"vulns": [{"id": "GHSA-x", "aliases": ["CVE-2025-8088"], "summary": "Bad"}]}"#.into(),
+    ));
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let app = |version: &str| Known {
+        version: version.into(),
+        ecosystems: vec![("crates.io".into(), "rar".into(), version.into())],
+        ..known("github:a/rar-2", "Rar", "")
+    };
+    let here = |meta: &Meta| meta.attacked.as_ref().map(|attacked| attacked.here.len());
+    assert_eq!(here(&gather_at(&web, &dir, &app("1.0"), &ask, NOW, &|_| {})), Some(1));
+    assert_eq!(here(&kept(&dir, &app("1.0")).unwrap()), Some(1));
+    assert_eq!(here(&kept(&dir, &app("2.0")).unwrap()), None);
+    web.down = vec!["osv.dev".into()];
+    let next = gather_at(&web, &dir, &app("2.0"), &ask, NOW + 60, &|_| {});
+    assert_eq!(here(&next), None, "{:?}", next.security);
+    web.down.clear();
+    assert_eq!(here(&gather_at(&web, &dir, &app("2.0"), &ask, NOW + 2 * HOUR, &|_| {})), Some(1));
+    // Weeks on it turns out not to have the flaw: at no moment is that still said.
+    web.pages.pop();
+    web.pages.push(("api.osv.dev/v1/query".into(), "{}".into()));
+    let gone = Mutex::new(0);
+    let told = |meta: &Meta| {
+        if meta.security.as_ref().is_some_and(|security| security.advisories.is_empty()) {
+            *gone.lock().unwrap() += 1;
+            assert_eq!(here(meta), None);
+        }
+    };
+    assert_eq!(here(&gather_at(&web, &dir, &app("2.0"), &ask, NOW + 60 * DAY, &told)), None);
+    assert!(*gone.lock().unwrap() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A place that cannot be reached loses nothing and is asked again.
+#[test]
+fn leaks_that_could_not_be_asked_about_are_asked_about_again() {
+    let (mut web, dir) = (Web::with(&LISTS), temp("breaches-later"));
+    web.down = vec!["haveibeenpwned".into()];
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let canva = known("web:www.canva.com", "Canva", "");
+    assert!(gather_at(&web, &dir, &canva, &ask, NOW, &|_| {}).breaches.is_none());
+    web.down.clear();
+    assert!(gather_at(&web, &dir, &canva, &ask, NOW + 2 * HOUR, &|_| {}).breaches.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn everything_is_gathered_kept_and_taken_away_again() {
     let (web, dir) = (Web::with(&LISTS), temp("gather-safety"));
@@ -362,5 +617,20 @@ fn everything_is_gathered_kept_and_taken_away_again() {
     let of = |url: &str| kept(&folder(&dir), &offered(url)).unwrap().looked.unwrap();
     assert!(of(&looked.url).trackers.is_some());
     assert!(of("https://example.org/2.apk").trackers.is_none());
+    // Where the source gives its checksum that alone tells, wherever the file is; else its
+    // length too.
+    let looked = crate::looked::Looked { sha256: "ab".repeat(32), size: 5, ..looked };
+    crate::looked::keep(&dir, "github:c/d", &looked);
+    for (url, size, sha256, same) in [
+        ("https://mirror.example/1.apk", 5, Some("AB".repeat(32)), true),
+        (looked.url.as_str(), 5, Some("cd".repeat(32)), false),
+        (looked.url.as_str(), 5, None, true),
+        (looked.url.as_str(), 6, None, false),
+        (looked.url.as_str(), 0, None, true),
+    ] {
+        let apk = Some(Apk { url: url.into(), size, sha256, ..Apk::default() });
+        let kept = kept(&folder(&dir), &Known { apk: apk.clone(), ..own.clone() }).unwrap();
+        assert_eq!(kept.looked.unwrap().trackers.is_some(), same, "{apk:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
