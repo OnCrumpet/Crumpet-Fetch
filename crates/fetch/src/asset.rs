@@ -521,6 +521,7 @@ fn detect_arch(norm: &str) -> TargetArch {
             "_gnueabihf_",
             "_musleabihf_",
             "_armv7hl_",
+            "_armhv7l_",
         ],
     ) {
         return One(Arch::Arm32);
@@ -724,6 +725,7 @@ mod tests {
         assert_eq!(arch("lazygit_0.44.1_Linux_arm64.tar.gz"), TargetArch::One(Arch::Aarch64));
         assert_eq!(arch("lazygit_0.44.1_Windows_32-bit.zip"), TargetArch::One(Arch::X86));
         assert_eq!(arch("tool_1.0_linux_armv6.tar.gz"), TargetArch::One(Arch::Arm32));
+        assert_eq!(arch("simplenote-linux-2.23.0-armhv7l.deb"), TargetArch::One(Arch::Arm32));
         assert_eq!(arch("tool_1.0_linux_ppc64le.tar.gz"), TargetArch::Foreign("ppc64le"));
     }
 

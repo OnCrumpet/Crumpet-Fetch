@@ -334,6 +334,10 @@ pub enum Vouched {
 /// no newer one: no fault, and not that "this project has not published any releases".
 pub const NEWEST_HERE: &str = "You have the newest version.";
 
+/// Of an app on a list of other makers' apps (`SourceKind::is_a_kept_list`), where nothing of
+/// what the entry leads to is for this device: its maker may well have released something.
+const NOTHING_FOR_HERE: &str = "This source has no recent file of the app for this device.";
+
 /// Of an app whose project publishes several, where none of the releases looked at is
 /// known to be of it.
 const NOT_AMONG_THEM: &str = "None of this project's newest releases is of the app you have.";
@@ -2872,6 +2876,9 @@ impl Catalog {
         // Of a source with nothing but updates, none is good news.
         if releases.is_empty() && id.source.only_updates() {
             return Ok((releases, (None, Some(NEWEST_HERE.to_string()))));
+        }
+        if releases.is_empty() && id.source.is_a_kept_list() {
+            return Ok((releases, (None, Some(NOTHING_FOR_HERE.to_string()))));
         }
         let several = id.source.is_forge() && id.program().is_none();
         let Some(version) = installed.filter(|_| several) else {
@@ -5447,8 +5454,8 @@ mod tests {
         app
     }
 
-    /// Two that answer with no release at all: a Mac app that says itself where its newer
-    /// versions are, and a project that never published one.
+    /// Those that answer with no release at all: a Mac app that says itself where its newer
+    /// versions are, a project that never published one, and lists that lead to others' files.
     struct NoReleases(SourceKind);
     impl Source for NoReleases {
         fn kind(&self) -> SourceKind {
@@ -5469,10 +5476,11 @@ mod tests {
     }
 
     #[test]
-    fn a_mac_app_with_nothing_newer_is_up_to_date() {
+    fn why_a_source_answers_with_no_release_is_said_for_what_it_is() {
+        use SourceKind::*;
         let platform = Platform::preset("macos-arm64").unwrap();
         let sources: Vec<Arc<dyn Source>> =
-            vec![Arc::new(NoReleases(SourceKind::Sparkle)), Arc::new(NoReleases(SourceKind::GitHub))];
+            [Sparkle, GitHub, DebGet, AppImageHub, Obtainium, Scoop].map(|kind| Arc::new(NoReleases(kind)) as _).into();
         let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
         let said = |id: &str| {
             let details = catalog.details_for(&AppId::parse(id).unwrap(), Some("1.0")).unwrap();
@@ -5480,6 +5488,10 @@ mod tests {
         };
         assert_eq!(said("sparkle:example.harbor.mac"), NEWEST_HERE);
         assert_ne!(said("github:harbor/harbor"), NEWEST_HERE);
+        // A list of other makers' apps has none for this device; the project may have.
+        for list in ["debget:harbor", "appimage:Harbor", "obtainium:org.example.harbor", "scoop:extras/harbor"] {
+            assert_eq!(said(list), NOTHING_FOR_HERE, "{list}");
+        }
         let status = catalog.check_update(&AppId::parse("sparkle:example.harbor.mac").unwrap(), "1.0");
         assert!(matches!(status, UpdateStatus::UpToDate), "{status:?}");
     }

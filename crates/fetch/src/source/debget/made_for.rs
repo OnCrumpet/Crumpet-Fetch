@@ -14,15 +14,24 @@ pub(super) struct MadeFor {
     when: u32,
 }
 
-/// Names of releases, with whether it is Ubuntu's, and when it came out.
-const NAMES: [(&str, bool, u32); 22] = [
+/// Names of releases, with whether it is Ubuntu's, and when it came out. (For those still to
+/// come, a guess: only which comes after which matters.)
+const NAMES: [(&str, bool, u32); 30] = [
+    ("stretch", false, 1706),         // (not shown)
     ("buster", false, 1907),          // (not shown)
     ("bullseye", false, 2108),        // (not shown)
     ("bookworm", false, 2306),        // (not shown)
     ("trixie", false, 2508),          // (not shown)
     ("forky", false, 2706),           // (not shown)
+    ("trusty", true, 1404),           // (not shown)
     ("xenial", true, 1604),           // (not shown)
+    ("yakkety", true, 1610),          // (not shown)
+    ("zesty", true, 1704),            // (not shown)
+    ("artful", true, 1710),           // (not shown)
     ("bionic", true, 1804),           // (not shown)
+    ("cosmic", true, 1810),           // (not shown)
+    ("disco", true, 1904),            // (not shown)
+    ("eoan", true, 1910),             // (not shown)
     ("focal", true, 2004),            // (not shown)
     ("groovy", true, 2010),           // (not shown)
     ("hirsute", true, 2104),          // (not shown)
@@ -43,7 +52,7 @@ const NAMES: [(&str, bool, u32); 22] = [
 const NEWER_THAN_KNOWN: u32 = u32::MAX;
 
 /// Debian's numbers, with when each came out.
-const DEBIAN: [(&str, u32); 5] = [("10", 1907), ("11", 2108), ("12", 2306), ("13", 2508), ("14", 2706)];
+const DEBIAN: [(&str, u32); 6] = [("9", 1706), ("10", 1907), ("11", 2108), ("12", 2306), ("13", 2508), ("14", 2706)];
 
 impl MadeFor {
     /// The release a system is. None where its name is not known here: one newer than this
@@ -53,12 +62,20 @@ impl MadeFor {
         Some(MadeFor { ubuntu, when: *when })
     }
 
+    /// The Ubuntu with this number ("27.04"), for one whose name is not known here yet.
+    pub(super) fn ubuntu(number: &str) -> Option<MadeFor> {
+        let (year, month) = number.split_once('.')?;
+        let when = [year, month].iter().all(|part| part.len() == 2).then(|| format!("{year}{month}"))?;
+        when.parse().ok().map(|when| MadeFor { ubuntu: true, when })
+    }
+
     /// The release a file's name says it was built for, where it says one.
     fn said_by(file: &str) -> Option<MadeFor> {
         let file = file.to_lowercase();
+        // (The first word is what the app is called.)
         let words: Vec<&str> =
             file.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
-        words.iter().enumerate().find_map(|(at, word)| {
+        words.iter().enumerate().skip(1).find_map(|(at, word)| {
             if let Some((_, ubuntu, when)) = NAMES.iter().find(|(name, ..)| name == word) {
                 return Some(MadeFor { ubuntu: *ubuntu, when: *when });
             }
@@ -157,6 +174,8 @@ mod tests {
         ];
         assert_eq!(chosen(true, "resolute", &veracrypt), [veracrypt[2], veracrypt[3]], "one for each processor");
         assert_eq!(chosen(false, "trixie", &veracrypt), [veracrypt[0]]);
+        let not_the_same = ["v-Ubuntu-26.04-amd64.deb", "v-Ubuntu-24.04-arm64.deb", "v-Ubuntu-24.04-amd64.deb"];
+        assert_eq!(chosen(true, "resolute", &not_the_same), not_the_same[..2], "the newest there is for each");
 
         let winegui = ["WineGUI-v5.1.0-forky.deb", "WineGUI-v5.1.0-noble.deb", "WineGUI-v5.1.0-trixie.deb"];
         assert_eq!(chosen(true, "resolute", &winegui), [winegui[1]], "Ubuntu's own before Debian's");
@@ -172,5 +191,29 @@ mod tests {
         let one_marked = ["lightning_26.1_ubuntu2604_amd64.deb", "lightning_26.1_amd64.deb"];
         assert_eq!(chosen(false, "trixie", &one_marked), [one_marked[1]]);
         assert_eq!(chosen(true, "resolute", &one_marked), [one_marked[0]]);
+        assert_eq!(chosen(false, "forky", &one_marked), [one_marked[1]], "one for all before one for an older");
+    }
+
+    #[test]
+    fn a_release_is_told_from_the_ways_makers_write_it() {
+        let ubuntu = |when: u32| Some(MadeFor { ubuntu: true, when });
+        let debian = |when: u32| Some(MadeFor { ubuntu: false, when });
+        for (name, is) in [
+            ("tux-manager_1.0_amd64.deb13.deb", debian(2508)),
+            ("znapzend_0.23_ubuntu24_amd64.deb", ubuntu(2404)),
+            ("app_ubuntu25.10_amd64.deb", ubuntu(2510)),
+            ("app-debian9.deb", debian(1706)),
+            ("app-stretch.deb", debian(1706)),
+            ("app-disco.deb", ubuntu(1904)),
+            // What the app itself is called.
+            ("noble_1.0_amd64.deb", None),
+            // The app's own version, and not Debian's.
+            ("app-debian-2.3.1.deb", None),
+        ] {
+            assert_eq!(MadeFor::said_by(name), is, "{name}");
+        }
+        // One newer than the names that are known goes by its number.
+        assert_eq!(MadeFor::ubuntu("27.04"), ubuntu(2704));
+        assert_eq!((MadeFor::ubuntu("22"), MadeFor::ubuntu("")), (None, None));
     }
 }
