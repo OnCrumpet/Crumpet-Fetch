@@ -835,3 +835,20 @@ fn a_registry_that_may_not_be_read_is_told_of() {
     assert!(found.unread.iter().any(|(_, key)| key.starts_with("HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com")));
     assert_eq!(found.copies.iter().map(|copy| copy.name.as_str()).collect::<Vec<_>>(), ["Lantern Row"]);
 }
+
+/// The person may have a game of that number in their own Lutris, and Heroic would open.
+#[test]
+fn a_made_up_game_of_the_demos_starts_nothing_of_the_persons() {
+    let device = Device::new("demo", Os::Linux);
+    for launcher in ["lutris", "heroic"] {
+        device.put(&format!("bin/{launcher}"), "");
+    }
+    let made_up = crate::demo::games::games_elsewhere();
+    assert_eq!(made_up.len(), 3);
+    for copy in made_up {
+        let through = copy.through.unwrap();
+        let nothing = Start::Program { program: "true".into(), args: vec![], folder: None };
+        assert_eq!(start(&device.places, &through).unwrap(), nothing, "{}", copy.name);
+        assert!(why_not(&device.places, &through).is_none());
+    }
+}
