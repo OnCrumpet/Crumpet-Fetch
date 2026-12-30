@@ -21,11 +21,14 @@ pub struct Repositories {
     set: Arc<Set>,
     language: Arc<RwLock<String>>,
     tv: bool,
+    /// The Linux its apps are to run on, through Teacake.
+    linux: Option<Platform>,
 }
 
 impl Repositories {
     pub fn new(set: Arc<Set>, language: Arc<RwLock<String>>, platform: &Platform) -> Repositories {
-        Repositories { set, language, tv: platform.form_factor == crate::platform::FormFactor::Tv }
+        let linux = platform.runs_android().then(|| platform.clone());
+        Repositories { set, language, tv: platform.form_factor == crate::platform::FormFactor::Tv, linux }
     }
 
     fn language(&self) -> String {
@@ -87,7 +90,7 @@ impl Source for Repositories {
     }
 
     fn available_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Android && self.set.on().next().is_some()
+        (platform.os == Os::Android || platform.runs_android()) && self.set.on().next().is_some()
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -102,21 +105,31 @@ impl Source for Repositories {
             return Ok((Vec::new(), true));
         }
         Repositories::bring_up_to_date(&self.set);
+        let looked_at_all = std::cell::Cell::new(true);
         let lists: Vec<_> = self
             .set
             .on()
             .map(|(listed, repo)| {
-                let found: Vec<AppSummary> = repo
-                    .search(query, limit)
+                // (On a Linux not all of them do anything: enough are looked at to have as many.)
+                let most = if self.linux.is_some() { limit.saturating_mul(3) } else { limit };
+                let rows = repo.search(query, most);
+                let found: Vec<AppSummary> = rows
                     .iter()
+                    .filter(|row| self.linux.as_ref().is_none_or(|here| fdroid::suits_linux(repo, row, here)))
+                    .take(limit)
                     .map(|row| {
                         fdroid::summary_of_row(repo, fdroid::id_in(&listed.id, &row.id), row, Some(&listed.name))
                     })
                     .collect();
+                // (Fewer than there may be, with some that were not looked at.)
+                if self.linux.is_some() && found.len() < limit && rows.len() >= most {
+                    looked_at_all.set(false);
+                }
                 found.into_iter()
             })
             .collect();
-        let in_full = self.set.on().all(|(_, repo)| repo.kept()) && self.set.on().count() <= limit;
+        let in_full =
+            looked_at_all.get() && self.set.on().all(|(_, repo)| repo.kept()) && self.set.on().count() <= limit;
         Ok((super::in_turn(lists).take(limit).collect(), in_full))
     }
 
