@@ -905,6 +905,7 @@ fn removed_when_it_never_came_up_it_leaves_the_data_from_before() {
     assert!(matches!(podman.mend("jellyfin", &mut |_| true).unwrap(), Mended::Stuck(_)));
     podman.remove("jellyfin", false).unwrap();
     assert!(podman.find("jellyfin").unwrap().is_none() && podman.kept("jellyfin").unwrap());
+    assert_eq!(here.kept().1, "mine");
     podman.install(&jellyfin('9'), &Default::default(), &mut |_| true).unwrap_err();
     podman.install(&jellyfin('2'), &Default::default(), &mut |_| true).unwrap();
     assert_eq!(here.kept(), ("2".into(), "mine".into()));
