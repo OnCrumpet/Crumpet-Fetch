@@ -102,6 +102,7 @@ pub mod reviewing;
 pub mod runrecipe;
 pub mod safety;
 pub mod screenshots;
+pub mod servers;
 pub(crate) mod several;
 pub mod shelves;
 pub mod similar;

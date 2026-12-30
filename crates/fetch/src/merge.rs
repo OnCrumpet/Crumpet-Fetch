@@ -1340,6 +1340,9 @@ pub(crate) fn names_project(entry: &AppSummary, forge: &AppSummary) -> bool {
 /// What the project says of itself counts for nothing, the website it names
 /// least of all: its owner can write any address there.
 pub fn same_project(a: &AppSummary, b: &AppSummary) -> bool {
+    if a_server(a) || a_server(b) {
+        return false;
+    }
     let (forge, other) = match (a.id.source.is_forge(), b.id.source.is_forge()) {
         (true, false) => (a, b),
         (false, true) => (b, a),
@@ -1624,9 +1627,19 @@ pub fn same_app(a: &AppSummary, b: &AppSummary) -> bool {
     likeness(a, b) == Likeness::Yes
 }
 
+/// A server is a thing by itself, whatever shares its name: Jellyfin Server is installed at
+/// one place in the house, Jellyfin's app wherever somebody watches. The two are shown
+/// beside each other instead (see `servers`).
+fn a_server(app: &AppSummary) -> bool {
+    app.id.source == SourceKind::Server
+}
+
 fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
     // What was made for a game is never the app that has the same name ("Details", "Cell").
     if [a, b].iter().any(|app| matches!(app.id.source, SourceKind::AddOns | SourceKind::Extensions)) {
+        return Likeness::No;
+    }
+    if a_server(a) || a_server(b) {
         return Likeness::No;
     }
     // A source lists each app once; two entries from it are two apps, but for one
@@ -3459,5 +3472,21 @@ mod tests {
         // A group takes one entry per source.
         let groups = group(vec![app("apt:vlc", "vlc"), app("snap:vlc", "VLC"), app("snap:vlc-other", "VLC")]);
         assert_eq!(groups.len(), 2);
+    }
+
+    #[test]
+    fn a_server_is_never_one_app_with_what_shares_its_name() {
+        let one = |id: &str, name: &str| {
+            let mut app = AppSummary::new(AppId::parse(id).unwrap(), name);
+            app.author = "Jellyfin".into();
+            app.homepage = "https://github.com/jellyfin/jellyfin".into();
+            app
+        };
+        let server = one("server:jellyfin", "Jellyfin");
+        for id in ["flathub:org.jellyfin.JellyfinDesktop", "github:jellyfin/jellyfin", "pacman:jellyfin-server"] {
+            let other = one(id, "Jellyfin");
+            assert!(!same_app(&server, &other) && !same_app(&other, &server), "{id}");
+            assert!(!surely_same(&server, &other) && !same_project(&other, &server), "{id}");
+        }
     }
 }

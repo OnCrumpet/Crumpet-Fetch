@@ -463,6 +463,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Amazon
         | SourceKind::Launchers
         | SourceKind::Extensions
+        | SourceKind::Server
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf

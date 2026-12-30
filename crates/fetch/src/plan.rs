@@ -58,6 +58,9 @@ pub enum Action {
     /// Hand an add-on to the app it is for, which puts it in. What to hand over is said by
     /// `Catalog::extension`, not by this plan: nothing else carries it out.
     Extension,
+    /// Set an app for a home server up to run by itself, on this computer or another (see
+    /// `servers`).
+    ServerApp,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -424,6 +427,19 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::Extension,
                 verb: "Add to the app".to_string(),
                 steps: vec!["The app has to be installed first. It puts the add-on in itself.".to_string()],
+                command: None,
+            };
+        }
+        Format::ServerApp => {
+            return InstallPlan {
+                action: Action::ServerApp,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "It is kept apart from the rest of the computer it runs on, and needs no administrator rights"
+                        .to_string(),
+                    "It starts together with that computer".to_string(),
+                    "You make your account in it first. Then your other devices can open it too".to_string(),
+                ],
                 command: None,
             };
         }

@@ -79,6 +79,9 @@ pub enum SourceKind {
     /// What others made for an app, from the site that has them (see `source::extensions`):
     /// `<site>/<whose>/<name>`. Each is shown as its site's.
     Extensions,
+    /// Apps for a home server, which run by themselves and are used from other devices,
+    /// from a list kept by hand (see [`crate::servers`]).
+    Server,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -108,7 +111,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 33] = {
+    pub const ALL: [SourceKind; 34] = {
         use SourceKind::*;
         [
             GitHub,
@@ -144,6 +147,7 @@ impl SourceKind {
             XboxCloud,
             AddOns,
             Extensions,
+            Server,
         ]
     };
 
@@ -211,6 +215,7 @@ impl SourceKind {
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
             SourceKind::AddOns => "Game add-ons",
             SourceKind::Extensions => "App add-ons",
+            SourceKind::Server => "Home server apps",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -253,6 +258,7 @@ impl SourceKind {
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
+            SourceKind::Server => "Apps that run at home and are used from every device in the house",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -290,6 +296,7 @@ impl SourceKind {
             SourceKind::XboxCloud => "xcloud",
             SourceKind::AddOns => "addon",
             SourceKind::Extensions => "ext",
+            SourceKind::Server => "server",
         }
     }
 }
@@ -342,6 +349,7 @@ impl AppId {
             "xcloud" => SourceKind::XboxCloud,
             "addon" => SourceKind::AddOns,
             "ext" => SourceKind::Extensions,
+            "server" => SourceKind::Server,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -550,6 +558,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Launchers
         // (A cloud game's page needs its name in its address, so its entry carries it.)
         | SourceKind::XboxCloud
+        // (A server's page is its maker's, which its entry carries.)
+        | SourceKind::Server
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -659,6 +669,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Launchers => crate::launchers::key_ok(key),
         SourceKind::AddOns => crate::addons::games::Key::read(key).is_some(),
         SourceKind::Extensions => crate::addons::apps::Key::read(key).is_some(),
+        SourceKind::Server => crate::servers::key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())

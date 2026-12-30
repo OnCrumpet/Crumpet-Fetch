@@ -371,7 +371,8 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::AmazonGame
                     | Format::LauncherGame
                     | Format::AddOn
-                    | Format::Extension,
+                    | Format::Extension
+                    | Format::ServerApp,
                 ) => None,
                 // macOS downloads without an arch are universal or Intel; both run.
                 (Os::MacOs, _) if p.can_run(Arch::X86_64) => None,

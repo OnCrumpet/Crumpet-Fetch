@@ -66,6 +66,8 @@ pub enum Format {
     /// An add-on for an app, which is handed to the app itself (see
     /// `addons::apps::Extension`).
     Extension,
+    /// An app for a home server, which is set up to run by itself (see `servers`).
+    ServerApp,
 }
 
 impl Format {
@@ -102,6 +104,7 @@ impl Format {
             Format::LauncherGame => "Opens in its launcher",
             Format::AddOn => "Game add-on",
             Format::Extension => "App add-on",
+            Format::ServerApp => "Server app",
         }
     }
 
@@ -121,6 +124,7 @@ impl Format {
             | Format::WebApp
             | Format::SnapStore
             | Format::Click
+            | Format::ServerApp
             | Format::FlathubApp => Os::Linux,
             Format::Dmg | Format::MacPkg => Os::MacOs,
             Format::Ipa => Os::Ios,

@@ -40,6 +40,7 @@ pub fn name_of(helper: Helper) -> &'static str {
         Helper::PasswordPrompt => "polkit",
         Helper::GameMode => "GameMode",
         Helper::MangoHud => "MangoHud",
+        Helper::Podman => "Podman",
     }
 }
 

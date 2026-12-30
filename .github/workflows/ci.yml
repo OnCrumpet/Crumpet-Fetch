@@ -105,6 +105,7 @@ jobs:
       - run: cargo check -p crumpet-fetch-install
       - run: cargo check -p crumpet-fetch-install --features torrents
       - run: cargo check -p crumpet-fetch-listen
+      - run: cargo check -p crumpet-fetch-install --features remote
 
   # Every dependency's licence can be combined with Fetch's, none has a known security
   # problem, and all come from crates.io. The rules are in deny.toml.

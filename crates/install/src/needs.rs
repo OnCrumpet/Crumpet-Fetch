@@ -132,14 +132,16 @@ fn own_packages(platform: &Platform) -> Option<SourceKind> {
 
 /// The package in this system's own repositories that sets up `helper`, where it is
 /// one a client may offer by itself, with nobody having asked for an app that needs it:
-/// Flatpak on any Linux with a package manager, snapd on Ubuntu (whose own it is; Debian
-/// and the rest offer the Snap Store nowhere by default). None on a read-only image,
-/// which comes with Flatpak, and for anything else. For an app that needs it, ask
+/// Flatpak and Podman on any Linux with a package manager, snapd on Ubuntu (whose own it
+/// is; Debian and the rest offer the Snap Store nowhere by default). None on a read-only
+/// image, which comes with Flatpak, and for anything else. For an app that needs it, ask
 /// [`to_install`].
 pub fn set_up_package(platform: &Platform, helper: Helper) -> Option<AppId> {
     let source = own_packages(platform)?;
     let linux = platform.linux.as_ref()?;
     match helper {
+        // (Whether it is there already is for the asker to say: see `servers::Podman::ready`.)
+        Helper::Podman => Some(AppId::new(source, "podman")),
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
         Helper::Snapd if !linux.snap && source == SourceKind::Apt && is_ubuntu(&linux.distro) => {
             Some(AppId::new(source, "snapd"))
@@ -179,6 +181,7 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
         }),
         Helper::GameMode => own(&|_| "gamemode"),
         Helper::MangoHud => own(&|_| "mangohud"),
+        Helper::Podman => own(&|_| "podman"),
         Helper::Fuse => {
             let mut packages = fuse_packages(platform);
             packages.extend(fuse3_packages(platform));
@@ -406,6 +409,11 @@ mod tests {
         let mut image = without("linux-x64-fedora");
         image.linux.as_mut().unwrap().image = true;
         assert_eq!(set_up_package(&image, Helper::Flatpak), None);
+        // What runs an app for a home server, by either way of asking.
+        assert_eq!(set_up_package(&debian, Helper::Podman).unwrap().to_string(), "apt:podman");
+        assert_eq!(to_install(&debian, Helper::Podman), [AppId::new(SourceKind::Apt, "podman")]);
+        assert_eq!(set_up_package(&image, Helper::Podman), None);
+        assert!(to_install(&image, Helper::Podman).is_empty());
         assert_eq!(set_up_package(&Platform::preset("windows-x64").unwrap(), Helper::Flatpak), None);
     }
 

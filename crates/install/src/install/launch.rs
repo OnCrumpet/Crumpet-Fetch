@@ -846,7 +846,9 @@ pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
 
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
-    let link = path.to_str().is_some_and(|text| text.starts_with("https://") || custom_scheme(text).is_some());
+    let link = path.to_str().is_some_and(|text| {
+        text.starts_with("https://") || text.starts_with("http://") || custom_scheme(text).is_some()
+    });
     let lomiri = match cfg!(target_os = "linux") && link {
         true => {
             let programs = std::env::var_os("PATH").unwrap_or_default();

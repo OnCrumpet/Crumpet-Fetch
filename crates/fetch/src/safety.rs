@@ -325,6 +325,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             (Note, "The game's maker offers it through a launcher of its own. Nobody else reviews it there.")
         }
         S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
+        S::Server => (Note, "Crumpet Market's maintainers try each version, but nobody reviews its code."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
@@ -370,6 +371,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             (Good, "Crumpet Market checks that the download matches its listing.")
         }
         S::Repo => (Good, "Crumpet Market checks that the download matches the repository's signed list."),
+        S::Server => (Good, "Exactly the version that was tried is installed, by its checksum."),
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Gog | S::Epic | S::Amazon => {
             (Good, by_store.as_str())
         }
@@ -389,6 +391,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
         S::FDroid | S::GooglePlay | S::Repo => (Good, "Sandboxed. It can only access what you allow."),
         S::MacAppStore => (Good, "Sandboxed by macOS."),
+        S::Server => {
+            (Good, "Kept apart from the rest of the computer it runs on. It can only access the folders you give it.")
+        }
         S::Web | S::XboxCloud => (Good, "It can only do what a browser lets a website do."),
         S::Snap | S::OpenStore => (Note, "Usually sandboxed. Some apps ask for full access."),
         S::MicrosoftStore => (Note, "Some apps are sandboxed. Others are ordinary programs."),
