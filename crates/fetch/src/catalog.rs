@@ -2496,7 +2496,8 @@ impl Catalog {
     /// this device; for such an app, the server. Each is an app of its own, for the page of
     /// the other to show. `None` where there is none, or none for this device.
     pub fn goes_with(&self, id: &AppId) -> Option<AppSummary> {
-        let sources = self.available_sources();
+        // (Not one the person switched off: it is not asked about anything.)
+        let sources: Vec<SourceKind> = self.sources_in_use().iter().map(|source| source.kind()).collect();
         let linux = self.platform.os == crate::platform::Os::Linux;
         let candidates = match id.source {
             SourceKind::Server => crate::servers::apps_of(&id.key),
@@ -4478,6 +4479,44 @@ mod tests {
         // Switched off in Settings, it is not asked either way.
         windows.disabled = vec![SourceKind::Flathub];
         assert!(windows.search("quillpad").apps.iter().all(|app| app.id.source != SourceKind::Flathub));
+    }
+
+    /// What a switched off source has is not offered beside an app, nor is that source asked.
+    #[test]
+    fn what_goes_with_an_app_comes_from_the_sources_that_are_on() {
+        struct Asked(SourceKind, Arc<std::sync::Mutex<Vec<SourceKind>>>);
+        impl Source for Asked {
+            fn kind(&self) -> SourceKind {
+                self.0
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                Ok(Vec::new())
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                self.1.lock().unwrap().push(self.0);
+                Ok(AppSummary::new(AppId::new(self.0, key.to_string()), "Moonlight"))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let one = |kind| -> Arc<dyn Source> { Arc::new(Asked(kind, asked.clone())) };
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let sources = vec![one(SourceKind::Flathub), one(SourceKind::GitHub)];
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let sunshine = AppId::parse("flathub:dev.lizardbyte.app.Sunshine").unwrap();
+        let from = |catalog: &Catalog| catalog.goes_with(&sunshine).map(|app| app.id.source);
+        assert_eq!(from(&catalog), Some(SourceKind::Flathub), "the first of them");
+        asked.lock().unwrap().clear();
+        catalog.disabled = vec![SourceKind::Flathub];
+        assert_eq!(from(&catalog), Some(SourceKind::GitHub), "the next, where the first is off");
+        catalog.disabled.push(SourceKind::GitHub);
+        assert_eq!(from(&catalog), None);
+        assert_eq!(*asked.lock().unwrap(), [SourceKind::GitHub], "what is off was not asked");
     }
 
     #[test]
