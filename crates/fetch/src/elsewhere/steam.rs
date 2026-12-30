@@ -80,7 +80,7 @@ fn one(finder: &mut Finder, config: &Path, flatpak: bool, shortcut: &Shortcut) {
     };
     // (Steam starts a shortcut by this number, and a game of its own by the plain one.)
     let address = format!("steam://rungameid/{}", (u64::from(id) << 32) | 0x0200_0000); // (not shown)
-    let through = Through { flatpak, folder: program, ..Through::new(STEAM, Ask::Address(address)) };
+    let through = Through { flatpak, folder: program, own_name: true, ..Through::new(STEAM, Ask::Address(address)) };
     let picture_of = |end: &str| {
         let files = ["png", "jpg", "jpeg", "webp"].map(|kind| config.join("grid").join(format!("{id}{end}.{kind}")));
         files.into_iter().map(|file| picture(Some(file))).find(|path| !path.is_empty()).unwrap_or_default()

@@ -149,7 +149,7 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
             let places = by_name.entry(name.clone()).or_default();
             // Two things one store sells under nearly the same name are two things.
             // (And a console's game is another than what a store sells under its name.)
-            // (Nor does a name the person gave something of theirs say which game it is.)
+            // (Nor does a name a person typed say which game it is.)
             let named = |copy: &Copy| {
                 copy.id.source == SourceKind::Retro || copy.through.as_ref().is_some_and(|through| through.own_name)
             };
@@ -354,9 +354,17 @@ mod tests {
     }
 
     #[test]
-    fn two_programs_games_of_one_name_are_one_and_two_of_one_programs_are_two() {
+    fn a_name_joins_two_programs_games_but_never_one_that_a_person_typed() {
+        use crate::elsewhere::{Ask, Launcher, Through};
         let other = |key: &str| at(SourceKind::Elsewhere, key, "Tidewater");
-        assert_eq!(joined([other("lutris/1"), other("steam/7"), at(SourceKind::Epic, "0a", "Tidewater")]).len(), 1);
+        let store = || at(SourceKind::Epic, "0a", "Tidewater");
+        assert_eq!(joined([other("lutris/1"), other("ea/7"), store()]).len(), 1);
         assert_eq!(joined([other("lutris/1"), other("lutris/2")]).len(), 2);
+        // A console's game somebody added to Steam under the name of the store's.
+        let mut typed = other("steam/7");
+        let ask = Ask::Address("steam://rungameid/7".to_string());
+        typed.through = Some(Through { own_name: true, ..Through::new(Launcher::Steam, ask) });
+        assert_eq!(joined([typed.clone(), store()]).len(), 2);
+        assert_eq!(joined([store(), other("lutris/1"), typed]).len(), 2);
     }
 }

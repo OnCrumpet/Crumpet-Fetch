@@ -166,6 +166,8 @@ fn heroics_games_of_every_store_are_found_and_started_by_it() {
     assert_eq!(found["amazon:0c12-ab"].played, 120, "its id has dots in it");
     assert_eq!((found["epic:0a1b"].played, found["epic:0a1b"].last), (0, 0));
     assert!(found["elsewhere:heroic/qB1"].cover.ends_with("cover.png"));
+    let own_name = |id: &str| found[id].through.as_ref().unwrap().own_name;
+    assert!(own_name("elsewhere:heroic/qB1") && !own_name("epic:0a1b"));
     assert_eq!(device.start(glass), ("heroic".into(), words(&["heroic://launch/gog/1207658924"])));
     assert_eq!(device.start(&found["epic:0a1b"]).1, ["heroic://launch/legendary/Sugar"]);
     assert_eq!(device.start(&found["amazon:0c12-ab"]).1, ["heroic://launch/nile/amzn1.adg.product.0c12-ab"]);
@@ -231,6 +233,7 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     device.put(".local/share/lutris/pga.db", &db);
     device.put(".cache/lutris/coverart/orchard.jpg", "x");
     device.put(".local/share/icons/hicolor/128x128/apps/lutris_orchard.png", "x");
+    device.put(".local/share/Steam/steamapps/appmanifest_620.acf", "\"AppState\"\n{\n\t\"StateFlags\"\t\t\"4\"\n}\n");
     // (Two of the games in the list are said to be in folders that are not there.)
     let found = device.found();
     let all = [
@@ -254,6 +257,32 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     device.folder("flatpak/app/net.lutris.Lutris");
     let ids: Vec<String> = look(&device.places).copies.iter().map(|copy| copy.id.key.clone()).collect();
     assert!(ids.contains(&"lutris/6".to_string()) && ids.contains(&"lutris/flatpak:6".to_string()));
+}
+
+/// Lutris keeps a game as installed when Flatpak or Steam has taken it off. (The list is
+/// Lutris's own form of one, with games put into it here.)
+#[test]
+fn a_game_flatpak_or_steam_took_off_is_not_shown_as_installed_by_lutris() {
+    let device = Device::new("lutris-gone", Os::Linux);
+    device.put("bin/lutris", "x");
+    let db = gunzip(include_bytes!("../../tests/fixtures/elsewhere/lutris-from-stores.db.gz"));
+    device.put(".local/share/lutris/pga.db", &db);
+    // Lutris put this one in a folder itself, and Steam knows nothing of it.
+    let reef = ("steam:630", "Reef");
+    assert_eq!(names(&device.found()), [reef]);
+    device.folder("flatpak/app/org.example.Glasswing");
+    let manifest = |flags: u32| format!("\"AppState\"\n{{\n\t\"StateFlags\"\t\t\"{flags}\"\n}}\n");
+    // On another drive, as Steam's list of its folders says.
+    let folders = "\"libraryfolders\"\n{\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"HERE/drive\"\n\t}\n}\n";
+    device.put(".local/share/Steam/steamapps/libraryfolders.vdf", device.said(folders));
+    let row = "drive/steamapps/appmanifest_620.acf";
+    device.put(row, manifest(4));
+    assert_eq!(
+        names(&device.found()),
+        [("flathub:org.example.Glasswing", "Glasswing"), ("steam:620", "Lantern Row"), reef]
+    );
+    device.put(row, manifest(1026));
+    assert!(!device.found().contains_key("steam:620"), "still coming");
 }
 
 /// The list is one Lutris 0.5.14 wrote, with a game hidden in it.
@@ -321,6 +350,14 @@ fn programs_in_bottles_made_for_games_are_found() {
     // In a bottle for something else, only what is in Bottles' own library.
     let office = "Environment: Application\nExternal_Programs:\n    4c:\n        id: 4c\n        name: Orchard\n        \
                   path: C:\\o.exe\n    5d:\n        id: 5d\n        name: Letters\n        path: C:\\o.exe\nName: Work\n";
+    // Its name would be an option to Bottles.
+    let dash = "Environment: Gaming\nExternal_Programs:\n    6d:\n        id: 6d\n        name: --lantern\n        \
+                path: C:\\o.exe\nName: Dash\n";
+    device.put(&format!("{home}/bottles/Dash/bottle.yml"), dash);
+    device.put(&format!("{home}/bottles/Dash/drive_c/o.exe"), "x");
+    device
+        .put(&format!("{home}/bottles/Dashed/bottle.yml"), dash.replace("--lantern", "Lantern").replace("Dash", "-b"));
+    device.put(&format!("{home}/bottles/Dashed/drive_c/o.exe"), "x");
     device.put(&format!("{home}/bottles/Work/bottle.yml"), office);
     device.put(&format!("{home}/bottles/Work/drive_c/o.exe"), "x");
     device.put(
@@ -336,6 +373,7 @@ fn programs_in_bottles_made_for_games_are_found() {
     ];
     assert_eq!(names(&found), all);
     let reef = &found["elsewhere:bottles/flatpak:Adas-games-old/3b"];
+    assert!(reef.through.as_ref().unwrap().own_name);
     assert!(reef.cover.ends_with("9c.png"));
     let asked =
         ["run", "--command=bottles-cli", "com.usebottles.bottles", "run", "-b", "Ada's games: old", "-p", "Reef"];
@@ -393,6 +431,8 @@ fn games_added_to_steam_by_hand_are_found_once() {
     assert_eq!((tide.last, tide.cover.ends_with("3000000001p.jpg")), (1_735_000_000, true));
     assert_eq!(device.start(tide).1, [format!("steam://rungameid/{}", (3_000_000_001u64 << 32) + 0x0200_0000)]);
 
+    assert!(tide.through.as_ref().unwrap().own_name, "the person wrote its name");
+
     // Of two accounts, the one Crumpet is signed in to.
     device
         .put(".local/share/Steam/userdata/33/config/shortcuts.vdf", shortcuts_file(&[(9, "Moss Garden", "m", "", 0)]));
@@ -408,6 +448,34 @@ fn games_added_to_steam_by_hand_are_found_once() {
         let found = look(&device.places);
         assert_eq!((found.copies.len(), found.unread.len()), (0, 1), "cut off at {end}");
     }
+}
+
+/// Steam's address goes to its own program where there is one, which knows nothing of what
+/// was added to the Steam from Flathub.
+#[test]
+fn with_both_steams_here_a_shortcut_is_asked_of_the_one_that_has_it() {
+    let mut device = Device::new("two-steams", Os::Linux);
+    let sandbox = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
+    device.places.steam_roots.push(device.root.join(sandbox));
+    device.folder("flatpak/app/com.valvesoftware.Steam");
+    device.put(&format!("{sandbox}/userdata/22/config/shortcuts.vdf"), shortcuts_file(&[(7, "Reef", "reef", "", 0)]));
+    let address = format!("steam://rungameid/{}", (7u64 << 32) + 0x0200_0000);
+    let how = |device: &Device| device.start(&device.found()["elsewhere:steam/7"]);
+    // The Flatpak alone: whoever opens the address asks that.
+    assert_eq!(how(&device), (String::new(), vec![address.clone()]));
+    let program = device.put("bin/steam", "x");
+    assert_eq!(how(&device), ("flatpak".into(), words(&["run", "com.valvesoftware.Steam", &address])));
+
+    // The other way round: only the Flatpak is left to take the address, which has not this one.
+    std::fs::remove_dir_all(device.root.join(".var")).unwrap();
+    let native = ".local/share/Steam/userdata/22/config/shortcuts.vdf";
+    device.put(native, shortcuts_file(&[(7, "Reef", "reef", "", 0)]));
+    assert_eq!(how(&device), (String::new(), vec![address]));
+    std::fs::remove_file(program).unwrap();
+    device.put("apps/steam.desktop", "MimeType=x-scheme-handler/steam;\n");
+    assert_eq!(names(&device.found()), []);
+    std::fs::remove_dir_all(device.root.join("flatpak")).unwrap();
+    assert_eq!(device.found().len(), 1, "opened by what the menu names");
 }
 
 fn receipt(text: &str) -> Vec<u8> {
@@ -428,6 +496,7 @@ fn itchs_games_are_found_by_their_receipts_and_its_database_is_left_alone() {
     let found = device.found();
     assert_eq!(names(&found), [("elsewhere:itch/3", "Reef of old")]);
     assert_eq!(device.start(&found["elsewhere:itch/3"]).1, ["itch://games/3"]);
+    assert!(found["elsewhere:itch/3"].through.as_ref().unwrap().only_page, "a client does not say Play");
 }
 
 /// A field of a message of Protocol Buffers.
@@ -469,7 +538,7 @@ const REGISTRY: &str = r#"Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\{0A}]
 "DisplayName"="Tidewater"
 "InstallLocation"="HERE/games/tide"
-"UninstallString"="\"C:\\EAInstaller\\Tidewater\\__Installer\\Cleanup.exe\" uninstall_game"
+"UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Tidewater\\Cleanup.exe\" uninstall_game -autologging"
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay Install 5266]
 "DisplayName"="Orchard"
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\5266]
@@ -488,6 +557,10 @@ const REGISTRY: &str = r#"Windows Registry Editor Version 5.00
 "DisplayName"="Lantern Keeper"
 "InstallLocation"="HERE/games/lantern"
 "UninstallString"="\"HERE/riot/RiotClientServices.exe\" --uninstall-product=lantern --uninstall-patchline=live"
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Riot Game riot_client.]
+"DisplayName"="Riot Client"
+"InstallLocation"="HERE/riot"
+"UninstallString"="\"HERE/riot/RiotClientServices.exe\" --uninstall-product=riot_client --uninstall-patchline=KeystoneFoundationLiveWin"
 [HKEY_CURRENT_USER\Software\Legacy Games\Moss Garden]
 "InstallerUUID"="1f0c-77"
 "ProductName"="Moss Garden"
@@ -638,6 +711,8 @@ fn on_a_mac_the_launchers_apps_are_asked() {
     let found = device.found();
     assert_eq!(found.len(), 9, "{:?}", names(&found));
     assert_eq!(device.start(&found["gog:1207650077"]).1, ["goggalaxy://openGameView/1207650077"]);
+    let only_page = |id: &str| found[id].through.as_ref().unwrap().only_page;
+    assert!(only_page("gog:1207650077") && !only_page("gog:1207658924"));
     assert_eq!(device.start(&found["gog:1207658924"]).1, ["heroic://launch/gog/1207658924"]);
     let warcraft = &found["launcher:battle-net/world-of-warcraft"];
     assert_eq!(device.start(warcraft), ("Battle.net".into(), words(&["--exec=launch WoW"])));
@@ -676,9 +751,10 @@ fn a_file_larger_than_any_list_is_not_read() {
     let device = Device::new("large", Os::Linux);
     let path = device.put("large", "");
     std::fs::File::options().write(true).open(&path).unwrap().set_len(MOST_BYTES + 1).unwrap();
-    assert!(read_file(&path).is_err());
-    assert!(read_file(&device.root).is_err(), "a folder is no file");
-    assert!(read_file(&device.root.join("none/none")).unwrap().is_none());
+    assert!(read_file(&path, MOST_BYTES).is_err());
+    assert!(read_file(&path, MOST_OF_A_LIBRARY).is_ok());
+    assert!(read_file(&device.root, MOST_BYTES).is_err(), "a folder is no file");
+    assert!(read_file(&device.root.join("none/none"), MOST_BYTES).unwrap().is_none());
 }
 
 #[test]
@@ -686,9 +762,31 @@ fn one_switch_turns_all_of_it_off() {
     let device = Device::new("switch", Os::Linux);
     heroic(&device, ".config/heroic");
     device.put("bin/heroic", "x");
-    let mut catalog = crate::Catalog::demo(crate::Platform::preset("linux-x64-debian").unwrap());
+    let platform = crate::Platform::preset("linux-x64-debian").unwrap();
+    let web = std::sync::Arc::new(crate::demo::DemoHttp);
+    let mut catalog = crate::Catalog::new(platform.clone(), web, crate::demo::index());
     assert_eq!(catalog.games_elsewhere(&device.places).copies.len(), 6);
     catalog.disabled = vec![SourceKind::Elsewhere];
     let found = catalog.games_elsewhere(&device.places);
     assert!(found.copies.is_empty() && found.unread.is_empty());
+    let found = crate::Catalog::demo(platform).games_elsewhere(&device.places);
+    assert!(found.copies.is_empty(), "the demo shows nothing of the person's own");
+}
+
+/// Of a Windows whose administrator forbade `reg`: it is told, and what files say is shown.
+#[test]
+fn a_registry_that_may_not_be_read_is_told_of() {
+    let mut device = Device::new("refused", Os::Windows);
+    device.folder("games/row");
+    let item = r#"{"AppName":"Sugar","CatalogNamespace":"0a1b","CatalogItemId":"77aa","DisplayName":"Lantern Row",
+                   "InstallLocation":"HERE/games/row"}"#;
+    device.put("shared/Epic/EpicGamesLauncher/Data/Manifests/1.item", device.said(item));
+    device.places.registry = Registry::by(&device.root.join("no-reg"), &device.root.join("scratch"));
+    let found = look(&device.places);
+    let told: std::collections::BTreeSet<Launcher> = found.unread.iter().map(|(launcher, _)| *launcher).collect();
+    use Launcher::*;
+    let missing = [GogGalaxy, Ea, Ubisoft, BattleNet, Rockstar, Riot, LegacyGames, Xbox];
+    assert_eq!(told, missing.into());
+    assert!(found.unread.iter().any(|(_, key)| key.starts_with("HKEY_LOCAL_MACHINE\\SOFTWARE\\GOG.com")));
+    assert_eq!(found.copies.iter().map(|copy| copy.name.as_str()).collect::<Vec<_>>(), ["Lantern Row"]);
 }

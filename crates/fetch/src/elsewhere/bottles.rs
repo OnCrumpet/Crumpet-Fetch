@@ -48,6 +48,7 @@ fn within(finder: &mut Finder, home: &Path, flatpak: bool) {
             let words = ["run", "-b", called, "-p", name].map(str::to_string).to_vec();
             let through = Through {
                 flatpak,
+                own_name: true,
                 folder: program.and_then(|program| program.parent().map(Path::to_path_buf)),
                 ..Through::new(BOTTLES, Ask::Words(words))
             };
@@ -61,6 +62,18 @@ fn within(finder: &mut Finder, home: &Path, flatpak: bool) {
             }
         }
     }
+}
+
+/// The longest value kept, in bytes: the longest path Linux takes.
+const LONGEST_VALUE: usize = 4096;
+
+/// More of a value, as far as there is room for it.
+fn add_to(value: &mut String, more: &str) {
+    let mut room = LONGEST_VALUE.saturating_sub(value.len()).min(more.len());
+    while !more.is_char_boundary(room) {
+        room -= 1;
+    }
+    value.push_str(&more[..room]);
 }
 
 /// As much of YAML as Bottles writes: names with a value or with more names under them.
@@ -91,17 +104,23 @@ impl Yaml {
             // one in `"…"` end in a backslash where there was no space.
             if let Some((_, _, value)) = lines.last_mut().filter(|(above, _, value)| deep > *above && !value.is_empty())
             {
-                match value.strip_suffix('\\').map(str::to_string) {
-                    Some(begun) => *value = begun + said,
-                    None => *value = format!("{value} {said}"),
+                if value.ends_with('\\') {
+                    value.pop();
+                } else {
+                    add_to(value, " ");
                 }
+                add_to(value, said);
                 continue;
             }
             if said.is_empty() || said.starts_with(['#', '-']) {
                 continue;
             }
             match said.strip_suffix(':').map(|name| (name, "")).or_else(|| said.split_once(": ")) {
-                Some((name, value)) => lines.push((deep, name, value.trim().to_string())),
+                Some((name, said)) => {
+                    let mut value = String::new();
+                    add_to(&mut value, said.trim());
+                    lines.push((deep, name, value));
+                }
                 None => continue,
             }
         }
@@ -177,6 +196,11 @@ mod tests {
         );
         assert_eq!(program.at("far").text(), "one two");
         assert_eq!(read.at("Environment").text(), "Gaming", "what comes after is not under it");
+        // A value that goes on over many lines is kept as far as a path may go.
+        let long =
+            Yaml::read(format!("a: {}\nb: c\n  {}\nd: e\n", "\u{5ead}".repeat(9000), "x\n  ".repeat(9000)).as_bytes());
+        let kept = |name| long.at(name).text().len();
+        assert_eq!((kept("a"), kept("b"), kept("d")), (LONGEST_VALUE - LONGEST_VALUE % 3, LONGEST_VALUE, 1));
         // One line under another, far deeper than anything is kept.
         let deep: String = (0..5000).map(|n| format!("{}a:\n", " ".repeat(n))).collect();
         let _ = Yaml::read(deep.as_bytes());
