@@ -138,6 +138,13 @@ fn pictures<'a>(http: &dyn Http, files: impl Iterator<Item = &'a String>) -> Res
         .collect())
 }
 
+/// Whether a picture is on one of Wikimedia's own machines. (It moves them about: small ones
+/// came from `upload.wikimedia.org` for years, and from `thumb.wikimedia.org` on 2026-12-30.)
+fn is_wikimedias(url: &str) -> bool {
+    let host = url.strip_prefix("https://").and_then(|rest| rest.split(['/', '?', '#']).next());
+    host.is_some_and(|host| host.ends_with(".wikimedia.org") && !host.contains(['@', ':', '\\']))
+}
+
 fn portrait(info: &Value) -> Option<Portrait> {
     let said = |name: &str| {
         let text = info.pointer(&format!("/extmetadata/{name}/value")).and_then(Value::as_str).unwrap_or_default();
@@ -146,7 +153,7 @@ fn portrait(info: &Value) -> Option<Portrait> {
     let address = |name: &str| info.get(name)?.as_str().map(str::to_string);
     let licence = said("LicenseShortName");
     Some(Portrait {
-        url: address("thumburl").filter(|url| url.starts_with("https://upload.wikimedia.org/"))?,
+        url: address("thumburl").filter(|url| is_wikimedias(url))?,
         page: address("descriptionurl").filter(|url| url.starts_with("https://commons.wikimedia.org/"))?,
         by: said("Artist"),
         licence: Some(licence).filter(|licence| !licence.is_empty())?,

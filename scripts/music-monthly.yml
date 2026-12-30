@@ -1,0 +1,92 @@
+# Makes the list of music anew each month and puts it where the apps fetch it.
+#
+# Not run from this repository: it goes to `.github/workflows/` of the one that holds the
+# prepared lists (see PUBLISHED in crates/fetch/src/music.rs), once there is one. Each time
+# the branch is one commit without a past, or it would grow by 57 MB a month.
+#
+# [Not run on GitHub yet. The same steps were run by hand on 2026-12-29 and 30.]
+name: Music
+on:
+  schedule:
+    # (ListenBrainz begins its files on the 1st and the 15th, and has them out four days later.)
+    - cron: "23 3 21 * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: music
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env:
+      WHO: CrumpetMusicList/1.0 (+https://github.com/OnCrumpet)
+      FROM: https://data.metabrainz.org/pub/musicbrainz
+    steps:
+      # Only the scripts that make it, from a commit that was looked at: what runs here can
+      # write to the lists. When a script changes, its new commit is named here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OnCrumpet/Crumpet-Fetch
+          ref: COMMIT
+          sparse-checkout: |
+            scripts/music.py
+            scripts/music-listeners.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+          path: maker
+      - name: Make room, and get what unpacks
+        run: |
+          # (What is fetched takes 28 GB and is 22 GB more unpacked; none of this is used here.)
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get install -y -q lbzip2 zstd
+          pip install --user --break-system-packages orjson==3.10.7 zstandard==0.23.0
+          mkdir -p dl core listeners out list/songs-v1
+          df -h .
+      - name: Fetch both
+        run: |
+          get() { curl -fsSL --retry 5 -A "$WHO" "$@"; }
+          # Goes on where it was cut off, which happens in this many bytes.
+          whole() { # address, file, the SHA-256 it has to have
+            for _ in $(seq 40); do
+              curl -fsSL -A "$WHO" -C - --speed-limit 1000 --speed-time 60 -o "$2" "$1" && break
+              sleep 20
+            done
+            echo "$3  $2" | sha256sum -c
+          }
+          MB=$FROM/data/fullexport/$(get "$FROM/data/fullexport/LATEST")
+          whole "$MB/mbdump.tar.bz2" dl/mb.tar.bz2 "$(get "$MB/SHA256SUMS" | awk '$2 == "*mbdump.tar.bz2" { print $1 }')"
+          DUMP=$(get "$FROM/listenbrainz/fullexport/" | grep -oE 'listenbrainz-dump-[0-9]+-[0-9]{8}-[0-9]{6}-full' | sort -V | tail -n 1)
+          LB=$FROM/listenbrainz/fullexport/$DUMP
+          STATS=$(get "$LB/" | grep -oE 'listenbrainz-statistics-dump-[0-9-]+\.tar\.zst' | head -n 1)
+          whole "$LB/$STATS" dl/lb.tar.zst "$(get "$LB/$STATS.sha256" | cut -c 1-64)"
+      - name: Unpack the tables, and count who listens to what
+        run: |
+          python3 -I maker/scripts/music.py --tables > tables
+          lbzip2 -dc dl/mb.tar.bz2 | tar -x -C core TIMESTAMP -T tables
+          rm dl/mb.tar.bz2
+          GROUPS=core/mbdump python3 maker/scripts/music-listeners.py listeners \
+            artists_all_time releases_all_time releases_month recordings_all_time < dl/lb.tar.zst
+          rm dl/lb.tar.zst
+      - name: Make the list
+        run: |
+          python3 -I maker/scripts/music.py core/mbdump listeners out --day "$(cut -c 1-10 core/TIMESTAMP)"
+          # (Data that came to half its size is a fault of theirs: last month's list stays.)
+          many() { awk -F '\t' -v what="$1" 'NF == 2 && $1 == what { print $2; exit }' out/music-v1.txt; }
+          echo "$(many artists) artists, $(many albums) albums, $(many songs) songs, $(many new) new, $(many now) popular now"
+          test "$(many artists)" -gt 45000 && test "$(many albums)" -gt 180000 && test "$(many albums)" -lt 350000
+          test "$(many songs)" -gt 45000 && test "$(many new)" -gt 200 && test "$(many now)" -gt 200
+          test "$(tail -n 1 out/music-v1.txt)" = end && test "$(ls out/songs-v1 | wc -l)" = 256
+          (cd out && zstd -19 -T0 -q music-v1.txt songs-v1/*.txt && mv music-v1.txt.zst ../list/ && mv songs-v1/*.zst ../list/songs-v1/)
+          # (The apps take no more than this.)
+          test "$(stat -c %s list/music-v1.txt.zst)" -lt 30000000
+      - name: Put it out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd list
+          git init -q -b published-music
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'The artists, albums and songs that Crumpet apps know, made each month from the open data (CC0) of\nhttps://musicbrainz.org and https://listenbrainz.org by scripts/music.py in Crumpet Fetch.\n' > README.md
+          git add . && git commit -qm "Music, $(date -u +%F)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" published-music
