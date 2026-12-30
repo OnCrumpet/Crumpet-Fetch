@@ -848,8 +848,10 @@ impl AppSummary {
             Fit::TvReady
         } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
-        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
-            || controls.needs_touch
+        } else if matches!(
+            self.id.source,
+            SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo | SourceKind::Obtainium
+        ) || controls.needs_touch
         {
             Fit::Phone
         } else if controls.needs_mouse {
@@ -1467,6 +1469,7 @@ mod tests {
         // package once read so); from Android's stores, a phone app.
         assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::NotChecked);
         assert_eq!(at(SourceKind::FDroid).fit_for_tv(), Fit::Phone);
+        assert_eq!(at(SourceKind::Obtainium).fit_for_tv(), Fit::Phone);
         // Its makers say it needs a mouse: made for a desk. Touch alone: a phone's.
         let mut desk = at(SourceKind::Apk);
         desk.controls.needs_mouse = true;
