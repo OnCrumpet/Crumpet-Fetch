@@ -561,11 +561,12 @@ impl AddOns {
             asked.into_iter().filter_map(|one| one.join().ok()).collect()
         });
         let mut all: Vec<AppSummary> = Vec::new();
-        let (mut failed, mut more) = (None, false);
+        let (mut failed, mut more, mut cut_short) = (None, false, false);
         for answer in answers {
             match answer {
                 Ok(answer) => {
                     more |= answer.total_count > ON_A_PAGE;
+                    cut_short |= answer.incomplete_results;
                     all.extend(self.projects(answer));
                 }
                 Err(e) => failed = failed.or(Some(e)),
@@ -590,7 +591,7 @@ impl AddOns {
                 }
             });
         }
-        let whole = failed.is_none();
+        let whole = failed.is_none() && !cut_short;
         if let (true, Some(e)) = (fitting.is_empty(), failed) {
             return Err(e);
         }
@@ -1296,7 +1297,7 @@ mod tests {
     /// As GitHub answers a search, cut down: Bartender4 and BigWigs as they were on
     /// 2026-12-29, one that publishes nothing to install, and one for old copies of the
     /// game's servers.
-    const PROJECTS: &str = r#"{"total_count":4,"items":[
+    const PROJECTS: &str = r#"{"total_count":4,"incomplete_results":false,"items":[
         {"id":1,"name":"Bartender4","full_name":"Nevcairiel/Bartender4","owner":{"login":"Nevcairiel"},
          "description":"ActionBar AddOn for World of Warcraft","html_url":"https://github.com/Nevcairiel/Bartender4",
          "stargazers_count":76,"license":null,"topics":[]},
@@ -1711,6 +1712,48 @@ mod tests {
         assert_eq!(shop.asked(), ["steamodded"]);
     }
 
+    /// A store that sells a game of a mod's name, and Balatro, which may be installed.
+    struct Sells(Option<String>);
+    impl Source for Sells {
+        fn kind(&self) -> SourceKind {
+            SourceKind::Steam
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            let sold = |key: &str, name: &str| AppSummary::new(AppId::new(SourceKind::Steam, key), name);
+            let balatro = AppSummary { installed_version: self.0.clone(), ..sold("2379780", "Balatro") };
+            Ok(vec![sold("5", "Talisman"), balatro])
+        }
+        fn search_hits_are_final(&self) -> Option<&'static str> {
+            Some("Steam")
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn what_makes_way_for_an_app_does_not_tell_what_is_installed() {
+        let found = |installed: Option<&str>, for_anybody: bool| -> Vec<String> {
+            let web = Arc::new(Web::default());
+            let store = Arc::new(Sells(installed.map(str::to_string)));
+            let sources: Vec<Arc<dyn Source>> = vec![store, Arc::new(AddOns::new(web.clone()))];
+            let linux = Platform::preset("linux-x64-arch").unwrap();
+            let mut catalog = crate::Catalog::with_sources(linux, web, sources, Default::default());
+            if for_anybody {
+                catalog.answer_anybody();
+            }
+            catalog.search("talisman").apps.iter().map(|app| app.id.to_string()).collect()
+        };
+        assert_ne!(found(Some("1"), false), found(None, false), "whoever has the game is shown its mod");
+        assert_eq!(found(Some("1"), true), found(None, true));
+    }
+
     #[test]
     fn no_answer_is_not_no_add_ons() {
         let warcraft = world_of_warcraft().id();
@@ -1726,6 +1769,9 @@ mod tests {
         assert_eq!(list(&[found, known, silent]), (vec!["BigWigs".to_string()], false), "the others may be more");
         assert_eq!(list(&[found]), (Vec::new(), true), "none of them has anything to install");
         assert_eq!(list(&[("search/repositories", "<html>")]), (Vec::new(), false), "not a list at all");
+        // GitHub ran out of time, and says so.
+        let some = PROJECTS.replace(r#""incomplete_results":false"#, r#""incomplete_results":true"#);
+        assert_eq!(list(&[("search/repositories", &some), known]), (vec!["BigWigs".to_string()], false));
         // One of the three lists was not heard, and the others had nothing.
         let nothing = ("search/repositories", r#"{"items":[]}"#);
         assert_eq!(list(&[("q=repo:", "offline"), nothing]), (Vec::new(), false));

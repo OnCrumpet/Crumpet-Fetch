@@ -57,6 +57,9 @@ pub(super) struct SearchResponse {
     /// How many there are, not only on this page.
     #[serde(default)]
     pub(super) total_count: usize,
+    /// GitHub ran out of time: these are only some of what there is.
+    #[serde(default)]
+    pub(super) incomplete_results: bool,
     #[serde(deserialize_with = "super::each")]
     pub(super) items: Vec<Repo>,
 }

@@ -213,7 +213,9 @@ pub fn remove(dirs: &Dirs, os: Os, one: &Installed, going: &mut dyn FnMut() -> b
             Site::Gnome => {}
         }
     }
-    change(dirs, |all| all.retain(|other| other != one))
+    // (It may have been put in again since `one` was read, which is still that.)
+    let is_it = |other: &Installed| other.id == one.id && other.program == one.program && other.flatpak == one.flatpak;
+    change(dirs, |all| all.retain(|other| !is_it(other)))
 }
 
 fn list(dirs: &Dirs) -> PathBuf {
