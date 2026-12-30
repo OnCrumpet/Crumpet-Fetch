@@ -1835,8 +1835,9 @@ fn a_large_library_does_not_push_the_rest_out_of_the_row() {
     let movies = (1..=80).map(|n| item(&format!("Movie {n}"), Kind::Movie, tmdb_id(n), None));
     let shows = (1..=3).map(|n| item(&format!("Show {n}"), Kind::Show, tmdb_id(100 + n), None));
     let mut mine = theirs(movies.chain(shows).collect());
-    let (second, other) = (theirs(vec![item("Elsewhere", Kind::Movie, tmdb_id(200), None)]), server(Software::Emby));
-    mine.shelves.extend(second.shelves.into_iter().map(|shelf| Shelf { software: other.software, ..shelf }));
+    // (Of the same software: what tells them apart is which server it is.)
+    let second = theirs(vec![item("Elsewhere", Kind::Movie, tmdb_id(200), None)]);
+    mine.shelves.extend(second.shelves.into_iter().map(|shelf| Shelf { server: "another".into(), ..shelf }));
     let row = |only: Option<Kind>| front::Row::Own(only).read(&Web::default(), &ask(), &mine, 0).unwrap();
     let names = |shown: &front::Shown| shown.cards.iter().map(|card| card.name.clone()).collect::<Vec<_>>();
     let all = row(None);
@@ -1879,6 +1880,8 @@ fn a_search_looks_on_the_persons_own_server_first() {
 fn a_row_says_what_its_list_said() {
     let web = movie_of_the_night();
     let row = front::Row::On(Box::new(service(&with_key(), "netflix")), Kind::Movie);
+    let read = |web: &Web| row.read(web, &with_key(), &front::Theirs::default(), 0).unwrap();
+    assert!(read(&web).more);
     web.fail("/v4/", 429);
     let shown = row.read(&web, &with_key(), &front::Theirs::default(), 0).unwrap();
     assert!(shown.note.unwrap().summary.contains("reached its limit") && !shown.here);
