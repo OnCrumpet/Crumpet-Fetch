@@ -349,15 +349,17 @@ impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little (but see
     /// [`Policy::nobody_vouches`]). (What is for
-    /// adults is left out whatever its rating says.) A game of Epic's or a launcher's with
-    /// none is. Nearly all that Epic sells is rated, so little is left out.
+    /// adults is left out whatever its rating says.) A game of Epic's, a launcher's or
+    /// FreeToGame's with none is. (FreeToGame's never have one, so with an age chosen it is not
+    /// asked: see `Catalog::nobody_rates`.) Nearly all that Epic sells is rated, so little is
+    /// left out.
     /// [397 of Epic's 400 newest had a rating on 2026-12-24, and of 200 it put first only
     /// what is not sold yet had none. Of the launchers' 50, seven are not at Steam, which
     /// rates the others.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        use crate::model::SourceKind::{Epic, Launchers};
+        use crate::model::SourceKind::{Epic, FreeToGame, Launchers};
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
-        let hidden_unrated = matches!(app.id.source, Epic | Launchers);
+        let hidden_unrated = matches!(app.id.source, Epic | Launchers | FreeToGame);
         app.min_age.map_or(hidden_unrated, |min| min > age)
     }
 
@@ -538,6 +540,7 @@ mod tests {
             assert!(!Policy { up_to_age: None, ..twelve }.nobody_vouches(&unsaid), "no age chosen");
         }
         assert!(twelve.too_old(&of(crate::model::SourceKind::Launchers, None)));
+        assert!(twelve.too_old(&of(crate::model::SourceKind::FreeToGame, None)));
         assert!(!twelve.too_old(&epic(Some(12))));
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");

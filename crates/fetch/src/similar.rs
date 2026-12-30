@@ -108,6 +108,7 @@ fn games(kind: SourceKind) -> bool {
             | SourceKind::Launchers
             | SourceKind::XboxCloud
             | SourceKind::Itch
+            | SourceKind::FreeToGame
     )
 }
 

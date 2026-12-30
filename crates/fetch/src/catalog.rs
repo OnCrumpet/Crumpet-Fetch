@@ -655,9 +655,12 @@ impl Catalog {
                 .rated_in(country, catalog.ages_matter.clone())
                 .kept_in(cache_dir.join("launchers-kept.json")),
         ));
-        catalog
-            .sources
-            .push(Arc::new(crate::source::itch::Itch::new(shared, &platform).for_account(catalog.itch.clone())));
+        catalog.sources.push(Arc::new(
+            crate::source::itch::Itch::new(shared.clone(), &platform).for_account(catalog.itch.clone()),
+        ));
+        catalog.sources.push(Arc::new(
+            crate::source::freetogame::FreeToGame::new(shared, &platform).kept_in(cache_dir.join("freetogame.json")),
+        ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
         catalog.keep_theirs();
         // (Names kept from Microsoft's lists of games in the cloud, up to 0.12.)
@@ -785,12 +788,15 @@ impl Catalog {
 
     /// Does Family mode leave out all this source has here? F-Droid and the repositories
     /// like it give no ages, and on a Linux no Android stands between an app and a child:
-    /// with an age chosen, none of them is known to be for it.
+    /// with an age chosen, none of them is known to be for it. FreeToGame gives none either,
+    /// on any system.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        matches!(kind, SourceKind::FDroid | SourceKind::Repo)
-            && self.platform.runs_android()
-            && self.parental.family_mode
-            && self.parental.up_to_age.is_some()
+        let unrated = match kind {
+            SourceKind::FreeToGame => true,
+            SourceKind::FDroid | SourceKind::Repo => self.platform.runs_android(),
+            _ => false,
+        };
+        unrated && self.parental.family_mode && self.parental.up_to_age.is_some()
     }
 
     /// Is this source asked in a search? Those of this device; and, when everything is
@@ -826,11 +832,11 @@ impl Catalog {
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
     /// hosts are not asked: anyone may call a project anything, and a search finds
     /// those. Each source is asked once for an app in a run, whatever it answers;
-    /// nothing for a website, a torrent or a list of the person's own.
+    /// nothing for a website, a torrent, a list of the person's own or a game of FreeToGame's.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{FlatpakStore, Gog, Own, Steam, Torrent, Web};
+        use SourceKind::{FlatpakStore, FreeToGame, Gog, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
-        let apart = [Web, Torrent, Own, FlatpakStore];
+        let apart = [Web, Torrent, Own, FlatpakStore, FreeToGame];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -2241,6 +2247,7 @@ impl Catalog {
             | SourceKind::Launchers
             | SourceKind::XboxCloud
             | SourceKind::Itch
+            | SourceKind::FreeToGame
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo

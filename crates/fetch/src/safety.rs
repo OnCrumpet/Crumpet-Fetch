@@ -175,6 +175,7 @@ fn cost(candidate: &Candidate) -> Option<u64> {
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
                 | SourceKind::Itch
+                | SourceKind::FreeToGame
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -326,6 +327,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Launchers => {
             (Note, "The game's maker offers it through a launcher of its own. Nobody else reviews it there.")
         }
+        S::FreeToGame => (Note, "FreeToGame chooses the games it lists. How it checks them is not known."),
         S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
@@ -359,6 +361,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
+        S::FreeToGame => (Note, "The game comes from its maker's own site. Crumpet Market does not see the files."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
         S::Homebrew | S::Winget | S::OpenStore => {
             (Good, "Crumpet Market checks that the download matches its listing.")
@@ -393,6 +396,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         )
         }
         S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers => (Note, LOOSE),
+        S::FreeToGame => (Note, "A browser game can only do what a browser lets a website do. A game for Windows is not sandboxed."),
         S::Winget => (Note, "Not sandboxed. Many installers ask for administrator rights."),
         // On Android each app is kept apart from the rest by Android itself, wherever
         // its file came from: a GitHub project's APK on a phone was said to "access
@@ -412,6 +416,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Launchers => (Good, "Its launcher keeps it up to date."),
         // (One that Crumpet itself installed has its own word: see `source::theirs`.)
         S::Amazon => (Note, "The app that installed it updates it."),
+        S::FreeToGame => (Note, "Crumpet Market does not update it. The game or its maker's launcher does."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
         S::Epic => (
             Note,

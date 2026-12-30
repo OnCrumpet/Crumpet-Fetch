@@ -108,8 +108,8 @@ impl Catalog {
     }
 
     fn is_a_game(&self, id: &AppId) -> bool {
-        use SourceKind::{Amazon, Epic, Gog, Launchers, Steam, XboxCloud};
-        matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud)
+        use SourceKind::{Amazon, Epic, FreeToGame, Gog, Launchers, Steam, XboxCloud};
+        matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud | FreeToGame)
             || self
                 .source_summary(id)
                 .is_ok_and(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"))

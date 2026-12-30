@@ -96,5 +96,11 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 
+- **Free-to-play games** listed by [FreeToGame](https://www.freetogame.com) come from its
+  list, fetched once a day: "Free for personal and commercial use; attribution to FreeToGame
+  required with an active hyperlink" (https://www.freetogame.com/api-doc, read 2026-12-29).
+  Each game's page and button lead to its page there. The pictures are shown from there; no
+  copy of the list or of a picture is in Crumpet Market.
+
 - **Trailers** are decoded by OpenH264 Video Codec provided by Cisco Systems, Inc.,
   which Crumpet Market fetches from Cisco when one first plays; Crumpet Market does not carry it.
