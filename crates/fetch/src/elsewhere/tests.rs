@@ -239,6 +239,7 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     let all = [
         ("amazon:0c12-ab", "Reef"),
         ("elsewhere:lutris/6", "Moss Garden"),
+        ("elsewhere:lutris/9", "Harbour"),
         ("epic:0a1b2c", "Orchard"),
         ("steam:620", "Lantern Row"),
     ];
@@ -252,6 +253,10 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     assert!(moss.through.as_ref().unwrap().own_name);
     assert_eq!(joined([moss, Copy::new(SourceKind::Steam, "77", "Moss Garden")]).len(), 2);
 
+    // One that Lutris's own installer set up is called what that says.
+    let harbour = found["elsewhere:lutris/9"].clone();
+    assert_eq!(joined([harbour, Copy::new(SourceKind::Steam, "78", "Harbour")]).len(), 1);
+
     // The one from Flathub counts its games by itself.
     device.put(".var/app/net.lutris.Lutris/data/lutris/pga.db", &db);
     device.folder("flatpak/app/net.lutris.Lutris");
@@ -263,7 +268,7 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
 /// Lutris's own form of one, with games put into it here.)
 #[test]
 fn a_game_flatpak_or_steam_took_off_is_not_shown_as_installed_by_lutris() {
-    let device = Device::new("lutris-gone", Os::Linux);
+    let mut device = Device::new("lutris-gone", Os::Linux);
     device.put("bin/lutris", "x");
     let db = gunzip(include_bytes!("../../tests/fixtures/elsewhere/lutris-from-stores.db.gz"));
     device.put(".local/share/lutris/pga.db", &db);
@@ -283,6 +288,9 @@ fn a_game_flatpak_or_steam_took_off_is_not_shown_as_installed_by_lutris() {
     );
     device.put(row, manifest(1026));
     assert!(!device.found().contains_key("steam:620"), "still coming");
+    // Where no Steam's folder is known, nothing says that it is gone.
+    device.places.steam_roots.clear();
+    assert!(device.found().contains_key("steam:620"));
 }
 
 /// The list is one Lutris 0.5.14 wrote, with a game hidden in it.
@@ -296,6 +304,9 @@ fn a_game_hidden_in_lutris_stays_hidden() {
     assert_eq!(names(&found), [("elsewhere:lutris/1", "Tidewater")]);
     assert_eq!(found["elsewhere:lutris/1"].played, 5408);
     assert_eq!(found["elsewhere:lutris/1"].last, 1_798_570_353);
+    // It was added by hand, and its name typed: no store's game is known by that.
+    let typed = found["elsewhere:lutris/1"].clone();
+    assert_eq!(joined([typed, Copy::new(SourceKind::Steam, "77", "Tidewater")]).len(), 2);
 }
 
 /// Written by Bottles' own code (`BottleConfig.dump`), but for the folder. A long path goes

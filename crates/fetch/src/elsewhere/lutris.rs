@@ -54,17 +54,20 @@ fn within(finder: &mut Finder, data: &Path, cache: &Path, flatpak: bool) {
         let through = Through {
             flatpak,
             folder: whole_path(text("directory")),
-            // A console's game bears the name of another, which a store sells.
-            own_name: !matches!(text("platform").to_lowercase().as_str(), "" | "linux" | "windows" | "web" | "browser"),
+            // A console's game bears the name of another, which a store sells. And one that is
+            // from no store and no installer of Lutris's was added by hand, its name typed.
+            own_name: !matches!(text("platform").to_lowercase().as_str(), "" | "linux" | "windows" | "web" | "browser")
+                || (text("service").is_empty() && text("installer_slug").is_empty()),
             ..Through::new(LUTRIS, Ask::Address(format!("lutris:rungameid/{id}"))) // (not shown)
         };
         let store = in_a_store(text("service"), text("service_id"), services.as_ref());
         // What Steam or Flatpak installed for Lutris is taken off without Lutris hearing of
         // it: whether it is here is asked of them. (Lutris also installs a game of Steam's
-        // another way, into a folder it names.)
+        // another way, into a folder it names. And where no Steam's folder is known here,
+        // nobody can be asked: Lutris's word stands.)
         let gone = store.as_ref().is_some_and(|id| match id.source {
             SourceKind::Flathub => !crate::source::flathub::can_be_started(&finder.places.flatpak_roots, &id.key),
-            SourceKind::Steam if matches!(text("runner"), "" | "steam") => {
+            SourceKind::Steam if matches!(text("runner"), "" | "steam") && !libraries.is_empty() => {
                 !crate::source::steam::is_installed(&libraries, &id.key)
             }
             _ => false,
