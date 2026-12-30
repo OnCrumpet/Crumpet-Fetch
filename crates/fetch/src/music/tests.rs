@@ -406,6 +406,15 @@ fn shelf(software: Software, albums: Vec<Item>) -> Shelf {
     }
 }
 
+#[test]
+fn a_cover_on_the_persons_own_server_is_known_by_its_address() {
+    let theirs = Theirs { shelves: vec![shelf(Software::Jellyfin, Vec::new())], ..Theirs::default() };
+    assert!(theirs.at_home("http://nas:8096/Items/1/Images/Primary").is_some());
+    for other in ["http://nas:80961/x", "https://upload.wikimedia.org/1.jpg", ""] {
+        assert!(theirs.at_home(other).is_none(), "{other}");
+    }
+}
+
 fn discovery() -> Item {
     Item {
         key: "1".into(),

@@ -188,12 +188,14 @@ impl Theirs {
     /// The person's own server that an address is at, as a picture's is: it is theirs alone,
     /// and goes when they sign out there.
     pub fn at_home(&self, address: &str) -> Option<&Shelf> {
-        self.shelves.iter().find(|shelf| {
-            let after = address.strip_prefix(shelf.address.as_str());
-            !shelf.address.is_empty()
-                && after.is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
-        })
+        self.shelves.iter().find(|shelf| is_at(&shelf.address, address))
     }
+}
+
+/// Is an address on the server whose own address is `home`?
+pub(crate) fn is_at(home: &str, address: &str) -> bool {
+    let after = address.strip_prefix(home);
+    !home.is_empty() && after.is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
 }
 
 /// What pressing a card does.
