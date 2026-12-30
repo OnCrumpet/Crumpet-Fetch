@@ -45,12 +45,13 @@ pub fn kept(before: &[Known], installed: &[InstalledApp], marked: &[Favourite]) 
         let (name, author, summary) = (app.name.clone(), app.author.clone(), app.summary.clone());
         now.push(Known { id, name, author, summary, adult: app.adult, here: true });
     }
-    // (A mark says nothing of whom it is for: what the entry said is remembered.)
+    // (A mark from an earlier version does not say whom it is for: what the entry said is
+    // remembered while the app runs.)
     let was_for_adults = |id: &AppId| before.iter().any(|was| was.adult && was.id.same(id));
     for app in marked {
         let Some(id) = theirs(&app.id).filter(|id| !now.iter().any(|known| known.id.same(id))) else { continue };
         let (name, author, summary) = (app.name.clone(), app.author.clone(), app.summary.clone());
-        now.push(Known { adult: was_for_adults(&id), id, name, author, summary, here: false });
+        now.push(Known { adult: app.adult || was_for_adults(&id), id, name, author, summary, here: false });
     }
     let gone = before.iter().filter(|was| !now.iter().any(|known| known.id.same(&was.id)));
     let gone: Vec<Known> = gone.map(|was| Known { here: false, ..was.clone() }).collect();

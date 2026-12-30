@@ -113,6 +113,14 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
 /// store placed for it.
 pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet_fetch::Result<bool> {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
+    // A game of itch.io's is not taken away while it is installed or updated: what is left of
+    // it would be put back, without what was saved in it. (The turn is held to the end.)
+    let itchs = super::itch::folders_of(dirs, &entry.id);
+    let removing = itchs.as_ref().map(|[own, _]| super::itch::Removing::of(own.clone()));
+    if matches!(removing, Some(None)) {
+        return Err(crate::said::files_stay());
+    }
+    let remove_or_why = if removing.is_some() { take_away } else { remove_or_why };
     // (An Android app first, which only Teacake can remove: where it did not, all of it
     // stays, for the person to try again. See `teacake::is_still_here`.)
     // (One outside this Applications folder is none that it could remove.)
@@ -142,8 +150,8 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
     // started, is started by nothing, and is not the store's to start, but it did put it there.
     let only_unpacked = |folder: &Path| entry.path.as_deref() == folder.join("game").to_str(); // (not shown)
     let mut unpacked = false;
-    for folder in super::itch::folders_of(dirs, &entry.id).into_iter().flatten() {
-        unpacked |= super::itch::remove_folder(&folder) && only_unpacked(&folder);
+    for folder in itchs.into_iter().flatten() {
+        unpacked |= std::fs::remove_dir_all(&folder).is_ok() && only_unpacked(&folder);
         if std::fs::symlink_metadata(&folder).is_ok() {
             all = all.and(Err(crate::said::files_stay()));
         }
@@ -184,7 +192,8 @@ pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> 
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
-/// that was unpacked. Only ever inside the store's own Applications folder.
+/// that was unpacked. Only ever inside the store's own Applications folder. A game of itch.io's
+/// that is being installed or updated stays, and the answer is no.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     remove_or_why(dirs, program).unwrap_or(false)
 }
@@ -192,6 +201,17 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
 /// Whether it went, `false` where there was nothing of the store's; and where it, or some of
 /// it, is there still, why.
 fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
+    let itchs = super::itch::folder_of(dirs, program).map(|own| super::itch::Removing::of(own).map(Some));
+    let windows = || crate::winrun::folder_of(dirs, program).map(|at| super::itch::Removing::of_windows(dirs, &at));
+    match itchs.or_else(windows) {
+        Some(None) => Err(crate::said::files_stay()),
+        // (Held until it is gone.)
+        _turn => take_away(dirs, program),
+    }
+}
+
+/// The same, for whoever has the turn at a game of itch.io's already.
+fn take_away(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
     let Some(whole) = whole_of(dirs, program) else { return Ok(false) };
     // An Android app: Teacake has it, and is asked to remove it. (Where it could not, the
     // app is still there: see `teacake::remove`.)
@@ -203,10 +223,9 @@ fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
         return removed.map(|()| true);
     }
     // (A Windows program's folder holds its whole Windows; a game's, the game.)
-    let went = match super::itch::folder_of(dirs, program) {
-        Some(folder) => super::itch::remove_folder(&folder),
-        None if whole == program => std::fs::remove_file(program).is_ok(),
-        None => std::fs::remove_dir_all(&whole).is_ok(),
+    let went = match whole == program {
+        true => std::fs::remove_file(program).is_ok(),
+        false => std::fs::remove_dir_all(&whole).is_ok(),
     };
     match std::fs::symlink_metadata(&whole) {
         Ok(_) => Err(crate::said::files_stay()),

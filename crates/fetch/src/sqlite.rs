@@ -306,7 +306,8 @@ mod tests {
     use super::*;
 
     /// Written by Lutris's own code (`lutris/database/schema.py` and `games.py` at
-    /// 142256c8), with games made up for it. The first has a note too long for its page.
+    /// 142256c8), with games made up for it, the last put in afterwards with SQLite itself. The
+    /// first has a note too long for its page.
     fn of_lutris() -> Vec<u8> {
         let packed = include_bytes!("../tests/fixtures/elsewhere/lutris-pga.db.gz");
         let mut db = Vec::new();
@@ -323,7 +324,7 @@ mod tests {
             (of("id"), of("name").text().to_string(), of("playtime").number())
         };
         let found: Vec<_> = games.rows.iter().map(|row| said(row)).collect();
-        assert_eq!(found.len(), 8, "the one that goes on in other pages is there too");
+        assert_eq!(found.len(), 9, "the one that goes on in other pages is there too");
         assert_eq!(found[0], (Value::Int(1), "Tidewater".into(), 1.5));
         assert_eq!(found[1].2, 2.0);
         assert_eq!(*games.get(&games.rows[0], "no such column"), Value::Null);

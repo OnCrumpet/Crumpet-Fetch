@@ -9,7 +9,7 @@
 //! Nothing here asks the network or reads a disk: the places are asked by what already
 //! does that for each (`steam_titles`, `gog_titles`, `source::flathub`), and handed in.
 
-use crate::elsewhere::Through;
+use crate::elsewhere::{Launcher, Through};
 use crate::merge::game_key_of;
 use crate::model::{AppId, SourceKind};
 use crate::steam_titles::Players;
@@ -51,6 +51,18 @@ impl Copy {
             played: 0,
             last: 0,
             through: None,
+        }
+    }
+
+    /// Who keeps an installed copy up to date and removes it, in a line to show in place of
+    /// "Update": another program, which does both, or nobody, for what is from a place Crumpet
+    /// takes no games from any more (Amazon's, which it installed itself: it can still remove
+    /// that). `None` where Crumpet does, or the store itself.
+    pub fn kept_by(&self) -> Option<String> {
+        let nobody = self.installed && self.id.source == SourceKind::Amazon;
+        match &self.through {
+            Some(through) => Some(through.kept_by()),
+            None => nobody.then(|| crate::source::theirs::NO_MORE_UPDATES.to_string()),
         }
     }
 
@@ -148,15 +160,10 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
             let name = name_of(&these[0].name);
             let places = by_name.entry(name.clone()).or_default();
             // Two things one store sells under nearly the same name are two things.
-            // (And a console's game is another than what a store sells under its name. So may
-            // one from itch.io be, where anybody calls a game anything.)
-            // (Nor does a name a person typed say which game it is.)
-            let named = |copy: &Copy| {
-                matches!(copy.id.source, SourceKind::Retro | SourceKind::Itch)
-                    || copy.through.as_ref().is_some_and(|through| through.own_name)
-            };
+            // Nor is one that no name says anything of ([`stands_alone`]) any other.
             let apart = |one: &Vec<Copy>| {
-                one.iter().all(|a| these.iter().all(|b| shop(a) != shop(b) && !named(a) && !named(b)))
+                let two = |a: &Copy, b: &Copy| shop(a) != shop(b) && !stands_alone(a) && !stands_alone(b);
+                one.iter().all(|a| these.iter().all(|b| two(a, b)))
             };
             match places.iter().copied().find(|&at| name.chars().count() >= 2 && apart(&games[at])) {
                 Some(at) => games[at].extend(these),
@@ -177,6 +184,16 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
         .collect();
     found.sort_by_cached_key(|game| sorting_name(game.name()));
     found
+}
+
+/// Does its name not say which game it is, so that it is no other place's game of that name?
+/// Decided here for all of them. A console's game is another than what a store sells under its
+/// name. At itch.io anybody calls a game anything, and so does a person who adds one to a
+/// launcher by hand.
+pub fn stands_alone(copy: &Copy) -> bool {
+    let through = copy.through.as_ref();
+    matches!(copy.id.source, SourceKind::Retro | SourceKind::Itch)
+        || through.is_some_and(|through| through.own_name || through.launcher == Launcher::Itch)
 }
 
 /// Whose shelf a copy is from: the store, or the program that keeps it where no store does.
@@ -264,6 +281,24 @@ mod tests {
 
     fn at(source: SourceKind, key: &str, name: &str) -> Copy {
         Copy::new(source, key, name)
+    }
+
+    /// The same game of Amazon's may be here twice: by Heroic, and from when Crumpet installed it.
+    #[test]
+    fn who_updates_a_game_is_said_of_each_copy_by_itself() {
+        let here = |through: Option<Through>| Copy {
+            installed: true,
+            through,
+            ..Copy::new(SourceKind::Amazon, "0c-1", "Reef")
+        };
+        let heroics = || here(Some(Through::new(Launcher::Heroic, crate::elsewhere::Ask::Words(Vec::new()))));
+        assert_eq!(heroics().kept_by().unwrap(), "Updated and removed in Heroic.");
+        assert_eq!(here(None).kept_by().unwrap(), "Crumpet no longer updates this game.");
+        assert_eq!(Copy { installed: false, ..here(None) }.kept_by(), None);
+        // Of both the one Crumpet put here is the one it starts and can remove.
+        for both in [[here(None), heroics()], [heroics(), here(None)]] {
+            assert_eq!(joined(both)[0].first().kept_by().unwrap(), "Crumpet no longer updates this game.");
+        }
     }
 
     #[test]

@@ -1206,7 +1206,8 @@ pub(super) mod planning_and_installing {
     fn a_program_is_replaced_while_it_runs() {
         let dirs = temp_dirs("running");
         std::fs::create_dir_all(&dirs.applications).unwrap();
-        let program = dirs.applications.join("sleeper");
+        // Under its own name: on a newer Ubuntu a copy of another name ends at once.
+        let program = dirs.applications.join("sleep");
         std::fs::copy("/bin/sleep", &program).unwrap();
         let mut running = std::process::Command::new(&program).arg("30").spawn().unwrap();
         let refused = std::fs::write(&program, b"x").is_err();

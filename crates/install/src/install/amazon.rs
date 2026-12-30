@@ -1,4 +1,4 @@
-//! A game from Amazon Games that an earlier version of Crumpet downloaded (up to 0.12, see
+//! A game from Amazon Games that an earlier version of Crumpet downloaded (up to 0.13, see
 //! `nile`): it starts as any program does, and here is what is removed with it.
 //!
 //! On Linux it is in a folder of its own with a Windows of its own beside it, as every

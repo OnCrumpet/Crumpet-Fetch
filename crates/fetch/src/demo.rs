@@ -3,6 +3,8 @@
 //! screenshots run with no network, while exercising the real parsing and filtering
 //! code. None of these projects exist.
 
+pub mod games;
+
 use crate::error::{Error, Result};
 use crate::http::{hex, Http};
 use crate::index::{Index, IndexEntry};
@@ -776,6 +778,19 @@ const FLATPAKS: &[DemoFlatpak] = &[
         installs: 96_500,
         stars: [40, 35, 90, 300, 520],
     },
+    // What one of the made-up shelf's console games is missing (see `games::start`).
+    DemoFlatpak {
+        id: games::PLAYER.0,
+        name: games::PLAYER.1,
+        summary: "Play the games of one old console that you have as files.",
+        developer: "Glassbox contributors",
+        license: "GPL-2.0-or-later",
+        version: "7.1.0",
+        date_unix: 1_792_100_000,
+        size: 61_000_000,
+        installs: 2_900,
+        stars: [2, 3, 9, 41, 88],
+    },
 ];
 
 /// An app as Flathub's search and its lists describe it.
@@ -796,6 +811,7 @@ fn flatpak_hit(a: &DemoFlatpak) -> Value {
 fn flatpak_kinds(id: &str) -> [&'static str; 2] {
     match id {
         "org.reelstudio.Reel" => ["AudioVideo", "HomeVideo"],
+        "org.example.Glassbox" => ["Game", "Emulator"],
         _ => ["Office", "Organiser"],
     }
 }
@@ -1462,6 +1478,9 @@ fn videos(channel: &str) -> Option<Value> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(answer) = games::get(url) {
+            return Ok(answer);
+        }
         // Harbor Linux's folder of torrents, and its checksum list of them.
         if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
             return Ok(match rest {

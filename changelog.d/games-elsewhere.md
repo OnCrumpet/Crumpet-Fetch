@@ -10,3 +10,4 @@
 - `games::Copy` has a new field, `through`: the launcher that has the copy and looks after it.
 - `SourceKind` has a new kind, `Elsewhere` ("Other launchers"), for games no store has an id
   for, and as the one switch for all of the above (`Catalog::disabled`).
+- `source::steam::roots` also finds a Steam installed as a Snap.

@@ -22,6 +22,7 @@ mod appimage;
 pub mod aur;
 mod browser;
 mod bundle;
+mod carried;
 mod click;
 pub mod epic;
 pub mod finish;

@@ -126,12 +126,13 @@ fn exported(reg: &Path, key: &str, scratch: &Path) -> Option<String> {
     std::fs::create_dir_all(scratch).ok()?;
     let file = scratch.join(format!("registry-{}-{next}.reg", std::process::id()));
     let mut asked = std::process::Command::new(reg);
-    crate::platform::no_window(asked.args(["export", key]).arg(&file).arg("/y"))
+    let ended = crate::platform::no_window(asked.args(["export", key]).arg(&file).arg("/y"))
         .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
+        .output();
     let bytes = super::read_file(&file, super::MOST_OF_A_LIBRARY).ok().flatten();
     let _ = std::fs::remove_file(&file);
+    // (One that stopped in the middle may have written a part, which is not all there is.)
+    ended.ok().filter(|ended| ended.status.success())?;
     Some(utf16(&bytes?))
 }
 
@@ -248,8 +249,9 @@ mod tests {
         assert!(sections("\"a\"=\"b\"\r\n[x\r\n\"").is_empty());
     }
 
-    /// A stand-in for `reg` that knows three keys, and refuses one of them. It ends the same
-    /// way for that one as for a key that is not there, as Windows' own does.
+    /// A stand-in for `reg` that knows some keys, stops in the middle of one, and refuses
+    /// another. It ends the same way for that as for a key that is not there, as Windows' own
+    /// does.
     #[cfg(unix)]
     fn stand_in(root: &Path) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -263,6 +265,9 @@ case "$1 $2" in
 "query HKEY_LOCAL_MACHINE\SOFTWARE\Tidewater") ;;
 "export HKEY_LOCAL_MACHINE\SOFTWARE\Tidewater")
   printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Tidewater]\r\n"Name"="Tidewater"\r\n' > "$3" ;;
+"export HKEY_LOCAL_MACHINE\SOFTWARE\Half")
+  printf '[HKEY_LOCAL_MACHINE\\SOFTWARE\\Half]\r\n' > "$3"; exit 1 ;;
+"query HKEY_LOCAL_MACHINE\SOFTWARE\Half") ;;
 *) echo 'FEHLER' >&2; exit 1 ;;
 esac
 "#;
@@ -285,6 +290,7 @@ esac
         let registry = Registry::by(&stand_in(&scratch), &scratch);
         assert_eq!(registry.under(&key("Tidewater")).unwrap()[0].get("Name"), "Tidewater");
         assert_eq!(registry.under(&key("Closed")), Err(Refused), "it is there and may not be read");
+        assert_eq!(registry.under(&key("Half")), Err(Refused), "it stopped before the end");
         assert_eq!(registry.under(&key("Orchard")), Ok(Vec::new()));
         assert_eq!(registry.under(&key("Orchard\\Trees\\Old")), Ok(Vec::new()));
         assert_eq!(registry.under(&key("Closed\\Within")), Err(Refused));

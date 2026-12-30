@@ -298,6 +298,11 @@ fn what_nobody_updates_is_not_called_up_to_date() {
     let said = run(&["upgrade"]);
     assert!(said.contains("amazon:tide-1: Crumpet no longer updates") && !said.contains("up to date"), "{said}");
     assert!(run(&["upgrade", "xcloud:9AAAAAAAAAA1"]).contains("nothing to update"));
+    // Only one in the cloud: nothing was looked at.
+    let cloud = serde_json::json!({ "library": [library["library"][1]] });
+    std::fs::write(&state, cloud.to_string()).unwrap();
+    let said = run(&["upgrade"]);
+    assert!(said.contains("There is nothing to update.") && !said.contains("up to date"), "{said}");
 }
 
 #[test]
@@ -714,10 +719,22 @@ fn a_source_switched_off_in_another_app_is_off_in_the_command_too() {
         (output.status.success(), String::from_utf8(output.stdout).unwrap())
     };
     assert!(run(&["install", "github:kestrel-sh/kestrel"]).0 && run(&["search", "reel"]).1.contains(REEL));
+    // (An assistant that was there before the switch goes by it too.)
+    let mut assistant = Assistant::of(command_in(&home, &["--demo", "--as", "linux-x64-debian", "mcp"]));
+    assistant.greet();
+    let mut told = || assistant.call("search_apps", serde_json::json!({ "query": "reel" }))["structuredContent"].take();
+    let before = told().to_string();
+    assert!(before.contains(REEL), "{before}");
     let library = find(&home, "demo-library.json").unwrap();
-    std::fs::write(library.with_file_name("demo-switches.json"), r#"{"sources_off":["flathub"]}"#).unwrap();
+    let switches = library.with_file_name("demo-switches.json");
+    std::fs::write(&switches, r#"{"sources_off":["flathub"]}"#).unwrap();
     assert!(!run(&["search", "reel"]).1.contains(REEL));
     assert!(run(&["show", REEL]).0);
+    let after = told().to_string();
+    assert!(!after.contains(REEL), "{after}");
+    std::fs::write(&switches, r#"{"sources_off":[]}"#).unwrap();
+    assert!(told().to_string().contains(REEL), "and on again");
+    assistant.leaves();
 }
 
 /// A made-up web server on this device, whose files the test changes. Each request is

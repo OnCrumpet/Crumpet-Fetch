@@ -764,10 +764,13 @@ pub(super) fn made_of(game: &Path) -> Vec<PathBuf> {
 }
 
 /// The files a game on disc is made of beyond the one that is started, that are not
-/// there; each by its name. (One that was not looked for is not said to be missing.)
+/// there; each by its name, once: a list names a file again for every track in it. (One
+/// that was not looked for is not said to be missing.)
 pub(super) fn missing_parts(game: &Path) -> Vec<String> {
     let missing = made_of(game).into_iter().filter(|part| !part.is_file());
-    missing.map(|part| part.file_name().unwrap_or(part.as_os_str()).to_string_lossy().to_string()).take(100).collect()
+    let names = missing.map(|part| part.file_name().unwrap_or(part.as_os_str()).to_string_lossy().to_string());
+    let mut said = HashSet::new();
+    names.filter(|name| said.insert(name.clone())).take(100).collect()
 }
 
 impl Installed {

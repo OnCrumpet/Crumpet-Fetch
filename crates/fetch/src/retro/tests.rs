@@ -513,6 +513,62 @@ fn one_games_own_folder_may_be_chosen() {
     assert_eq!(ember.games[0].path, folder.at("dos/Ember"));
     assert_eq!(listed(&look_at_all(&[folder.at("dos/More")])), [("Kite", "dos")]);
     assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember"), folder.at("dos")])).len(), 2);
+    // (A folder of its own that is no game does not make it less one.)
+    folder.put("dos/Ember/DATA/EMBER.DAT", b"");
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember")])), [("Ember", "dos")]);
+}
+
+#[test]
+fn a_chosen_folder_of_several_games_is_not_taken_for_one() {
+    let folder = Folder::new("several");
+    folder.put("scummvm/English/Moss Row/MOSS.000", b"");
+    folder.put("scummvm/English/Salt/salt.scummvm", b"salt");
+    folder.put("scummvm/English/desktop.ini", b"");
+    let english = look_at_all(&[folder.at("scummvm/English")]);
+    assert_eq!(listed(&english), [("Moss Row", "scummvm"), ("Salt", "scummvm")]);
+    // A menu beside the games that starts them.
+    folder.put("pc/Old/MENU.BAT", b"");
+    folder.put("pc/Old/Ember/EMBER.EXE", b"");
+    folder.put("pc/Old/Kite/KITE.EXE", b"");
+    let old = look_at_all(&[folder.at("pc/Old")]);
+    let games: Vec<&str> = listed(&old).into_iter().map(|(name, _)| name).collect();
+    assert!(games.contains(&"Ember") && games.contains(&"Kite") && !games.contains(&"Old"), "{games:?}");
+}
+
+#[test]
+fn a_folder_of_several_games_in_a_chosen_one_is_not_taken_for_one() {
+    let folder = Folder::new("several-inner");
+    for (file, holds) in [
+        ("scummvm/English/Moss Row/MOSS.000", b"".as_slice()),
+        ("scummvm/English/Salt/SALT.DAT", b""),
+        ("scummvm/English/desktop.ini", b""),
+        ("scummvm/Other/Orbit/orbit.scummvm", b"orbit"),
+        ("scummvm/Other/LIST.000", b""),
+        // One game, whose files are in folders beside its own.
+        ("scummvm/Tidewater/TIDE.000", b""),
+        ("scummvm/Tidewater/VIDEO/ONE.SMK", b""),
+        ("scummvm/Tidewater/SOUND/ONE.WAV", b""),
+        ("pc/Old/MENU.BAT", b""),
+        ("pc/Old/Ember/EMBER.EXE", b""),
+        ("pc/Two/GO.BAT", b""),
+        ("pc/Two/Kite/PLAY.EXE", b""),
+        ("pc/Two/Drift/PLAY.EXE", b""),
+        // And one here, by its name, or because its folder's program is not called as that is.
+        ("pc/Lantern/LANTERN.EXE", b""),
+        ("pc/Lantern/EDITOR/EDITOR.EXE", b""),
+        ("pc/Marble/GO.EXE", b""),
+        ("pc/Marble/DATA/MORE.EXE", b""),
+        ("pc/Marble/SETUP/SETUP.EXE", b""),
+    ] {
+        folder.put(file, holds);
+    }
+    let names =
+        |of: &str| -> Vec<String> { look_at_all(&[folder.at(of)]).games.into_iter().map(|game| game.name).collect() };
+    assert_eq!(names("scummvm"), ["Moss Row", "Orbit", "Salt", "Tidewater"]);
+    // (The menu too, which is a program as good as another.)
+    assert_eq!(names("pc"), ["Drift", "Ember", "GO", "Kite", "Lantern", "Marble", "MENU"]);
+    // From above, all the same.
+    assert_eq!(names("").len(), 11);
 }
 
 #[test]

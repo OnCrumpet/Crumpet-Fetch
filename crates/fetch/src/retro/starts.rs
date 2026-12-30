@@ -132,6 +132,8 @@ pub struct Choice {
 pub struct Here {
     pub retroarch: Option<RetroArch>,
     pub emulators: Vec<Installed>,
+    /// Of the demo: its games are no files, and what is said of them is made up too.
+    made_up: bool,
 }
 
 impl Here {
@@ -156,7 +158,12 @@ impl Here {
     }
 
     pub fn find(places: &emulators::Places) -> Here {
-        Here { retroarch: RetroArch::find(&places.usual), emulators: emulators::find(places) }
+        Here { retroarch: RetroArch::find(&places.usual), emulators: emulators::find(places), made_up: false }
+    }
+
+    /// What the demo's made-up device has (see `demo::games`).
+    pub fn demo() -> Here {
+        Here { made_up: true, ..Here::default() }
     }
 
     /// Every way this game could be started here, the best first.
@@ -234,6 +241,9 @@ impl Here {
 
     /// What starts this game, on the whole screen where asked; else what is missing.
     pub fn start(&self, kept: &Kept, game: &Found, whole_screen: bool) -> Result<Start, Missing> {
+        if self.made_up {
+            return crate::demo::games::start(game, whole_screen);
+        }
         self.start_on(On::here(), kept, game, whole_screen)
     }
 

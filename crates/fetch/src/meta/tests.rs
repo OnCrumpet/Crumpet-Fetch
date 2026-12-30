@@ -688,6 +688,26 @@ fn support_does_not_ask_repology_where_that_is_left_out() {
     assert_eq!(web.asked("repology.org"), 1, "not asked");
 }
 
+/// Switched on again, Repology is asked at once for what it alone can tell, and not only when
+/// the look without it is old.
+#[test]
+fn what_repology_could_have_told_is_looked_for_once_it_is_back() {
+    let dir = temp("repology-back");
+    let pages = [
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/firefox"),
+        ("identifiers/repology", fixture!("eol_identifiers_repology.json")),
+        ("products/firefox", fixture!("eol_firefox.json")),
+    ];
+    let packages = vec![("arch".to_string(), "firefox".to_string())];
+    let known = Known { app: "pacman:firefox".into(), version: "162.0".into(), packages, ..Known::default() };
+    let ask = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let off = Ask { leave_out: vec![Section::Newest], ..ask.clone() };
+    let now = 1_800_000_000;
+    assert!(gather_at(&Web::with(&pages), &dir, &known, &off, now, &|_| {}).support.is_none());
+    assert!(gather_at(&Web::with(&pages), &dir, &known, &ask, now + 60, &|_| {}).support.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// With no id of its own an app is looked up by its package, through Repology: not where
 /// that is left out.
 #[test]

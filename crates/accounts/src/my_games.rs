@@ -3,15 +3,23 @@
 //! What an account owns is known from signing in to it; what it is called is asked of
 //! the store once and kept; what is installed, and how long it was played, is read on
 //! the device. `crumpet_fetch::games` makes one list of it.
+//!
+//! [`everything_here`] is all of it for a client's library: the stores' games, the person's
+//! own console games and those of other launchers, by the switches and Family mode.
 
 use crate::steam_played;
 use crumpet_fetch::account::{EpicAccount, GogAccount, ItchAccount, SteamAccount};
-use crumpet_fetch::games::Copy;
+use crumpet_fetch::catalog::Catalog;
+use crumpet_fetch::dirs::Dirs;
+use crumpet_fetch::elsewhere::{self, Launcher};
+use crumpet_fetch::games::{joined, Copy, Game};
 use crumpet_fetch::http::Http;
-use crumpet_fetch::library::InstalledApp;
+use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppId, SourceKind};
+use crumpet_fetch::retro::{self, kept::Kept, retroarch::RetroArch, starts::Here};
 use crumpet_fetch::source::{flathub, steam};
-use crumpet_fetch::{gog_titles, steam_titles};
+use crumpet_fetch::{gog_titles, parental, steam_titles};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Where games may be, on this device and in the person's accounts.
@@ -30,6 +38,13 @@ pub struct Places<'a> {
     /// Where what a Steam sign-in learnt of the account's playing is kept.
     pub steam_played: &'a Path,
     pub cache: &'a Path,
+    /// The folders the person keeps their own console games in (`retro::kept`), and
+    /// RetroArch, where it is here, for its pictures and how long it was played.
+    /// [`everything`] looks at these; [`copies`] does not.
+    pub own: &'a [PathBuf],
+    pub retroarch: Option<&'a RetroArch>,
+    /// Where other launchers keep what they know; None not to look. As `own`.
+    pub elsewhere: Option<&'a elsewhere::Places>,
 }
 
 /// The files in the cache folder that hold what an account owns, by name.
@@ -50,6 +65,120 @@ pub fn forget(cache: &Path, store: SourceKind) {
 /// for the names not known yet for as long as `going` says to: with one that says no at
 /// once, nothing is asked and what is known already comes back straight away.
 pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec<Copy> {
+    of_stores(places, http, &|_| going())
+}
+
+/// The whole library of games, as [`everything`] gives it.
+#[derive(Debug, Clone, Default)]
+pub struct Everything {
+    /// Each game once, with its copies: the installed one first. A copy says what it is by
+    /// its source and `Copy::through`, and who updates it by `Copy::kept_by`.
+    pub games: Vec<Game>,
+    /// The person's own console games as they were found. A copy whose source is `Retro` is
+    /// the one here whose path is its id's key: `starts::Here::start` is given that. Also
+    /// the files no system is known of, and the folders that are not there.
+    pub own: retro::Shelf,
+    /// The launchers whose games may be missing, since a file of theirs could not be read.
+    pub unread: Vec<(Launcher, PathBuf)>,
+}
+
+/// Every game the person has, wherever it is from: owned at a store, installed, one of their
+/// own console games, or in another launcher.
+///
+/// It goes by the switches (`Catalog::disabled`). A store that is off is asked nothing, and
+/// what is only owned there is left out; what is installed from it stays, as in every list of
+/// installed apps. The person's own games and those of other launchers go as a whole.
+///
+/// In Family mode (`Catalog::parental`) a game is left out that is known to be for adults: by
+/// what its source said when it was installed, by what is known of a console's game, or by its
+/// name. With an age chosen, so is what is not installed and comes from where nobody says for
+/// whom it is. What a store rates is not known here: its page still goes by the age.
+///
+/// Reads many files, and with `going` asks the stores for names: call it away from the thread
+/// that draws. (First with a `going` that says no at once, for what is known already.)
+pub fn everything(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) -> Everything {
+    let off = |source: SourceKind| catalog.disabled.contains(&source);
+    let made_up = catalog.is_made_up();
+    // (Nothing of this device is shown in the demo.)
+    let nowhere = Places { flatpak_roots: &[], steam_roots: &[], steam_libraries: &[], ..*places };
+    let places = if made_up { &nowhere } else { places };
+    let mut found = of_stores(places, catalog.http().as_ref(), &|store| !off(store) && going());
+    found.retain(|copy| copy.installed || !off(copy.id.source));
+    let own = match () {
+        _ if off(SourceKind::Retro) => retro::Shelf::default(),
+        _ if made_up => crumpet_fetch::demo::games::own_games(),
+        _ => retro::look_at_all(places.own),
+    };
+    found.extend(retro::copies(&own, places.retroarch.filter(|_| !made_up)));
+    let theirs = places.elsewhere.map(|places| catalog.games_elsewhere(places)).unwrap_or_default();
+    found.extend(theirs.copies);
+    let mut all = Everything { games: joined(found), own, unread: theirs.unread };
+    if catalog.parental.family_mode {
+        for_the_family(&mut all, places.library, catalog);
+    }
+    all
+}
+
+/// Leaves out what is known to be for adults, or, with an age chosen, for nobody knows whom.
+fn for_the_family(all: &mut Everything, library: &[InstalledApp], catalog: &Catalog) {
+    let by_name = |name: &str| parental::speaks_of_adult_things([name]);
+    let said: HashSet<String> = library.iter().filter(|app| app.adult).map(|app| app.id.to_lowercase()).collect();
+    all.own.games.retain(|game| !by_name(&game.name) && !catalog.facts_of(game).is_some_and(|facts| facts.adult));
+    all.own.unknown.retain(|file| !file.file_name().is_some_and(|name| by_name(&name.to_string_lossy())));
+    let own: HashSet<String> = all.own.games.iter().map(|game| game.path.display().to_string()).collect();
+    let adult = |copy: &Copy| {
+        let own_and_gone = copy.id.source == SourceKind::Retro && !own.contains(&copy.id.key);
+        own_and_gone || by_name(&copy.name) || said.contains(&copy.id.to_string().to_lowercase())
+    };
+    all.games.retain_mut(|game| {
+        if game.copies.iter().any(adult) {
+            return false;
+        }
+        game.copies.retain(|copy| copy.installed || !catalog.parental.nobody_vouches_for(&copy.id));
+        !game.copies.is_empty()
+    });
+}
+
+/// [`everything`] on this device: where the stores and launchers keep things is looked up
+/// here. `kept` is what the person chose for their own games, and `here` what plays them
+/// (`Catalog::players`), which a client has to start them with anyway.
+pub fn everything_here(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    library: &Library,
+    kept: &Kept,
+    here: &Here,
+    going: &dyn Fn() -> bool,
+) -> Everything {
+    let made_up = catalog.is_made_up();
+    let roots = if made_up { Vec::new() } else { steam::roots(catalog.platform.os) };
+    let steamid = library.steam.as_ref().map(|account| account.steamid.clone()).filter(|id| !id.is_empty());
+    let installed = library.library.iter().filter_map(|app| app.path.as_ref()).map(PathBuf::from).collect();
+    let theirs = elsewhere::offered_on(catalog.platform.os).then(|| elsewhere::Places {
+        steamid,
+        own: installed,
+        ..elsewhere::Places::here(dirs)
+    });
+    let places = Places {
+        steam: library.steam.as_ref(),
+        gog: library.gog.as_ref(),
+        epic: library.epic.as_ref(),
+        itch: library.itch.as_ref(),
+        library: &library.library,
+        flatpak_roots: &dirs.flatpak_roots,
+        steam_libraries: &steam::libraries_of(&roots),
+        steam_roots: &roots,
+        steam_played: &steam_played::file(&dirs.config),
+        cache: &dirs.cache,
+        own: &kept.folders,
+        retroarch: here.retroarch.as_ref(),
+        elsewhere: theirs.as_ref(),
+    };
+    everything(&places, catalog, going)
+}
+
+/// The stores' copies, for [`copies`]: `going` is asked for each store.
+fn of_stores(places: &Places, http: &dyn Http, going: &dyn Fn(SourceKind) -> bool) -> Vec<Copy> {
     let mut found = Vec::new();
     // Steam: what is installed, then what is owned.
     let kept = steam_played::kept(places.steam_played);
@@ -68,7 +197,7 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
     asked.extend(installed.iter().filter_map(|(id, _)| id.parse::<u32>().ok()));
     asked.sort_unstable();
     asked.dedup();
-    let titles = steam_titles::of(http, &places.cache.join(STEAM), &asked, going);
+    let titles = steam_titles::of(http, &places.cache.join(STEAM), &asked, &|| going(SourceKind::Steam));
     let not_a_game = |id: &str| titles.iter().any(|t| t.id.to_string() == id && !t.title.is_empty() && !t.is_a_game());
     for (id, name) in installed.iter().filter(|(id, _)| !not_a_game(id)) {
         found.push(timed(Copy { installed: true, ..Copy::new(SourceKind::Steam, id, name) }));
@@ -93,7 +222,7 @@ pub fn copies(places: &Places, http: &dyn Http, going: &dyn Fn() -> bool) -> Vec
     }
     // GOG: what is owned. Then what Crumpet put on this device.
     if let Some(gog) = places.gog {
-        let titles = gog_titles::of(http, &places.cache.join(GOG), &gog.owned, going);
+        let titles = gog_titles::of(http, &places.cache.join(GOG), &gog.owned, &|| going(SourceKind::Gog));
         for title in titles.iter().filter(|title| title.is_a_game()) {
             let copy = Copy::new(SourceKind::Gog, title.id.to_string(), &title.title);
             found.push(Copy { icon: title.picture.clone(), ..copy });
@@ -177,6 +306,9 @@ mod tests {
             steam_libraries: &[],
             steam_played: nowhere,
             cache: nowhere,
+            own: &[],
+            retroarch: None,
+            elsewhere: None,
         };
         let games = joined(copies(&places, &Stores::default(), &|| false));
         let said: Vec<_> = games.iter().map(|g| (g.name(), g.installed(), g.played())).collect();
@@ -186,7 +318,6 @@ mod tests {
         assert!(said.contains(&("Tidewater", true, 60)) && said.contains(&("Orchard", false, 0)), "{said:?}");
     }
     use crumpet_fetch::error::{Error, Result};
-    use crumpet_fetch::games::joined;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     /// Steam and GOG, answering about one game each, and counting what they are asked.
@@ -234,6 +365,9 @@ mod tests {
             steam_libraries: &libraries,
             steam_played: &root.join("steam-played.json"),
             cache: &root.join("cache"),
+            own: &[],
+            retroarch: None,
+            elsewhere: None,
         };
         steam_played::keep(places.steam_played, &[(620, 90, 1_000)]).unwrap();
         let stores = Stores::default();
@@ -255,5 +389,150 @@ mod tests {
         forget(places.cache, SourceKind::Gog);
         assert_eq!(std::fs::read_dir(places.cache).unwrap().count(), 0);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    use crumpet_fetch::parental::Policy;
+    use crumpet_fetch::platform::Platform;
+
+    /// A folder of one's own console games, an itch.io account and what Crumpet installed.
+    struct Home {
+        root: PathBuf,
+        own: Vec<PathBuf>,
+        itch: ItchAccount,
+        epic: EpicAccount,
+        steam: SteamAccount,
+        library: Vec<InstalledApp>,
+    }
+
+    impl Home {
+        fn new(word: &str) -> Home {
+            let root = std::env::temp_dir().join(format!("crumpet-everything-{word}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("own/snes")).unwrap();
+            for name in ["Lantern Reach.sfc", "Hentai Nights.sfc"] {
+                std::fs::write(root.join("own/snes").join(name), "x").unwrap();
+            }
+            let itch = |key: &str, title: &str| crumpet_fetch::account::ItchGame {
+                key: key.into(),
+                title: title.into(),
+                ..Default::default()
+            };
+            let epic = |key: &str, title: &str| crumpet_fetch::account::EpicGame {
+                app: title.into(),
+                namespace: key.into(),
+                title: title.into(),
+                ..Default::default()
+            };
+            let installed = |id: &str, name: &str, adult: bool| {
+                let id = AppId::parse(id).unwrap();
+                let mut app = InstalledApp::new(
+                    &crumpet_fetch::model::AppSummary::new(id, name.to_string()),
+                    "latest",
+                    "",
+                    "",
+                    1,
+                );
+                (app.path, app.adult) = (Some(root.display().to_string()), adult);
+                app
+            };
+            let library =
+                vec![installed("itch:quill/kite", "Kite", false), installed("epic:cc33", "Velvet Room", true)];
+            Home {
+                own: vec![root.join("own")],
+                itch: ItchAccount {
+                    name: "Ada".into(),
+                    owned: vec![itch("quill/kite", "Kite"), itch("a/moss", "Moss")],
+                },
+                epic: EpicAccount { name: "Ada".into(), owned: vec![epic("bb22", "Orchard")] },
+                steam: SteamAccount { steamid: "1".into(), owned: vec![620], ..Default::default() },
+                library,
+                root,
+            }
+        }
+
+        fn names(&self, catalog: &Catalog, going: bool) -> Vec<String> {
+            let games = self.everything(catalog, going).games;
+            games.iter().map(|game| game.name().to_string()).collect()
+        }
+
+        fn everything(&self, catalog: &Catalog, going: bool) -> Everything {
+            let places = Places {
+                steam: Some(&self.steam),
+                gog: None,
+                epic: Some(&self.epic),
+                itch: Some(&self.itch),
+                library: &self.library,
+                flatpak_roots: &[],
+                steam_roots: &[],
+                steam_libraries: &[],
+                steam_played: &self.root.join("steam-played.json"),
+                cache: &self.root.join("cache"),
+                own: &self.own,
+                retroarch: None,
+                elsewhere: None,
+            };
+            everything(&places, catalog, &|| going)
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn catalog(stores: std::sync::Arc<Stores>) -> Catalog {
+        Catalog::new(Platform::preset("linux-x64-debian").unwrap(), stores, Default::default())
+    }
+
+    #[test]
+    fn a_switched_off_store_is_not_asked_and_only_what_is_installed_stays() {
+        let home = Home::new("switches");
+        let stores = std::sync::Arc::new(Stores::default());
+        let mut catalog = catalog(stores.clone());
+        catalog.disabled = vec![SourceKind::Steam, SourceKind::Itch, SourceKind::Retro];
+        assert_eq!(home.names(&catalog, true), ["Kite", "Orchard", "Velvet Room"]);
+        assert_eq!(stores.0.load(Ordering::SeqCst), 0, "Steam is off");
+        assert!(home.everything(&catalog, true).own.games.is_empty());
+        catalog.disabled.clear();
+        let all = ["Glasswing", "Hentai Nights", "Kite", "Lantern Reach", "Moss", "Orchard", "Velvet Room"];
+        assert_eq!(home.names(&catalog, true), all);
+        assert!(stores.0.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn family_mode_leaves_out_what_is_known_to_be_for_adults() {
+        let home = Home::new("family");
+        let mut catalog = catalog(Default::default());
+        catalog.parental = Policy { family_mode: true, ..Policy::default() };
+        assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Moss", "Orchard"]);
+        assert_eq!(home.everything(&catalog, true).own.games.len(), 1);
+        // Nobody says for whom Moss is. Kite is here already.
+        catalog.parental.up_to_age = Some(12);
+        assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Orchard"]);
+    }
+
+    /// The demo's own, and nothing of the folders, programs and Steam that are here.
+    #[test]
+    fn the_demo_has_a_library_of_made_up_games_only() {
+        let home = Home::new("demo");
+        let mut catalog = Catalog::demo(Platform::preset("linux-x64-debian").unwrap());
+        let dirs =
+            Dirs { config: home.root.join("config"), cache: home.root.join("cache"), ..Dirs::for_current_user() };
+        let library = Library { itch: Some(crumpet_fetch::demo::games::itch_account()), ..Library::default() };
+        let mut kept = Kept::default();
+        kept.add(&home.own[0]);
+        let here = catalog.players(&dirs);
+        let names = |catalog: &Catalog| -> Vec<String> {
+            let all = everything_here(catalog, &dirs, &library, &kept, &here, &|| true);
+            all.games.iter().map(|game| game.name().to_string()).collect()
+        };
+        let own = ["Brass Meridian", "Cellar of Clocks", "Lantern Reach", "Saltglass Harbour", "Tin Orchard"];
+        let mut all: Vec<&str> =
+            own.into_iter().chain(["Copperfin", "Night Post", "The Ninth Ferry", "Windmill Line"]).collect();
+        all.sort_by_key(|name| name.trim_start_matches("The "));
+        assert_eq!(names(&catalog), all);
+        catalog.disabled = vec![SourceKind::Elsewhere, SourceKind::Itch];
+        assert_eq!(names(&catalog), own);
     }
 }

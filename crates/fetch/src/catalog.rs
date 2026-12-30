@@ -133,10 +133,10 @@ pub struct Catalog {
     own: Option<Arc<crate::source::own::OwnSources>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
-    /// What the person's itch.io account owns, and a way to ask for a game's files.
-    itch: Arc<std::sync::RwLock<crate::source::itch::Mine>>,
     /// What the person has of places that are no source any more (see `source::theirs`).
     theirs: crate::source::theirs::Kept,
+    /// What the person's itch.io account owns, and a way to ask for a game's files.
+    itch: Arc<std::sync::RwLock<crate::source::itch::Mine>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -450,8 +450,8 @@ impl Catalog {
             stores_owned: Default::default(),
             own: None,
             epic_owned: Default::default(),
-            itch: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -526,8 +526,8 @@ impl Catalog {
             stores_owned: Default::default(),
             own: None,
             epic_owned: Default::default(),
-            itch: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -674,7 +674,7 @@ impl Catalog {
         catalog.sources.push(Arc::new(extensions));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
         catalog.keep_theirs();
-        // (Names kept from Microsoft's lists of games in the cloud, up to 0.12.)
+        // (Names kept from Microsoft's lists of games in the cloud, up to 0.13.)
         let _ = std::fs::remove_file(cache_dir.join("game-pass-names.json"));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -734,9 +734,14 @@ impl Catalog {
                 .leaving_out_protondb(catalog.no_protondb.clone()),
         ));
         // And a made-up Epic, with a game given away.
-        catalog
-            .sources
-            .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
+        catalog.sources.push(Arc::new(
+            crate::source::epic::Epic::new(shared.clone(), &platform).owned_by(catalog.epic_owned.clone()),
+        ));
+        // And a made-up itch.io and FreeToGame (see `demo::games`).
+        catalog.sources.push(Arc::new(
+            crate::source::itch::Itch::new(shared.clone(), &platform).for_account(catalog.itch.clone()),
+        ));
+        catalog.sources.push(Arc::new(crate::source::freetogame::FreeToGame::new(shared, &platform)));
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
         catalog.keep_theirs();
@@ -767,7 +772,7 @@ impl Catalog {
         self.http.clone()
     }
 
-    fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
+    pub(crate) fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
         self.sources.iter().find(|s| s.kind() == kind).filter(|s| s.available_on(&self.platform)).ok_or_else(|| {
             Error::Unsupported(format!("{} is not available on {}", kind.label(), self.platform.os_name))
         })
@@ -1003,15 +1008,58 @@ impl Catalog {
     }
 
     /// The games other programs on this device installed (see [`crate::elsewhere`]), for
-    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, in the
-    /// demo (whose pictures are shown to others), or on a device made up for a test. It is no store that a search asks, so it is
-    /// not among [`Catalog::available_sources`]: a client on a computer offers the switch
-    /// ([`crate::elsewhere::offered_on`]). Reads the disk each time.
+    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, or on a
+    /// device made up for a test, and made-up ones in the demo (whose pictures are shown to
+    /// others). It is no store that a search asks, so it is not among
+    /// [`Catalog::available_sources`] (see [`Catalog::sources_to_switch`]). Reads the disk each
+    /// time.
     pub fn games_elsewhere(&self, places: &crate::elsewhere::Places) -> crate::elsewhere::Found {
-        let off = self.disabled.contains(&SourceKind::Elsewhere);
-        match off || self.made_up || self.platform.os != places.os {
-            true => Default::default(),
+        let found = crate::elsewhere::Found::default;
+        match self.disabled.contains(&SourceKind::Elsewhere) {
+            true => found(),
+            false if self.made_up => {
+                crate::elsewhere::Found { copies: crate::demo::games::games_elsewhere(), ..found() }
+            }
+            false if self.platform.os != places.os => found(),
             false => crate::elsewhere::look(places),
+        }
+    }
+
+    /// Is all in it invented ([`Catalog::demo`])? Nothing of the person's own is shown then.
+    pub fn is_made_up(&self) -> bool {
+        self.made_up
+    }
+
+    /// Every source a client offers a switch for on this device: those a search asks
+    /// ([`Catalog::available_sources`]), the person's own console games, and on a computer the
+    /// games other launchers have, which are one source.
+    pub fn sources_to_switch(&self) -> Vec<SourceKind> {
+        let mut all = self.available_sources();
+        let elsewhere = crate::elsewhere::offered_on(self.platform.os).then_some(SourceKind::Elsewhere);
+        for kind in [SourceKind::Retro].into_iter().chain(elsewhere) {
+            if !all.contains(&kind) {
+                all.push(kind);
+            }
+        }
+        all
+    }
+
+    /// What this device has to play the person's own console games with
+    /// ([`retro::starts::Here::look`](crate::retro::starts::Here::look)); in the demo, what
+    /// the made-up device has. Reads the disk: not on the thread that draws.
+    pub fn players(&self, dirs: &crate::dirs::Dirs) -> crate::retro::starts::Here {
+        match self.made_up {
+            true => crate::retro::starts::Here::demo(),
+            false => crate::retro::starts::Here::look(dirs),
+        }
+    }
+
+    /// What is known of one of the person's own console games: its kind, maker, year and
+    /// players. The first of a system takes some milliseconds: not on the thread that draws.
+    pub fn facts_of(&self, game: &crate::retro::Found) -> Option<crate::retro::facts::Facts> {
+        match self.made_up {
+            true => crate::demo::games::facts_of(game),
+            false => crate::retro::facts::of_game(game),
         }
     }
 
@@ -4058,6 +4106,34 @@ mod tests {
         assert!(catalog.details_for(&reef, Some("latest")).is_ok());
         // Removed, and still marked.
         catalog.set_theirs(&[], &marked);
+        assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
+    }
+
+    /// The same once the app was closed: only what was saved can say it then.
+    #[test]
+    fn a_marked_game_for_adults_is_still_known_as_one_after_a_restart() {
+        use crate::library::{Favourite, Library};
+        let mut library: Library = serde_json::from_value(serde_json::json!({
+            "library": [
+                { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest", "adult": true },
+                { "id": "amazon:reef-2", "name": "Reef", "version": "latest" },
+            ],
+            // (As an earlier version marked them, and one of them spelt another way.)
+            "favourites": [{ "id": "amazon:TIDE-1", "name": "Tidewater" }, { "id": "amazon:reef-2", "name": "Reef" }],
+        }))
+        .unwrap();
+        library.remove("amazon:tide-1").unwrap();
+        library.remove("amazon:reef-2").unwrap();
+        let saved = serde_json::to_string(&library).unwrap();
+        let library: Library = serde_json::from_str(&saved).unwrap();
+        let (tide, reef) = (id("amazon:tide-1"), id("amazon:reef-2"));
+        let mut catalog = demo("linux-x64-arch");
+        catalog.set_theirs(&library.library, &library.favourites);
+        let page = catalog.details(&tide).unwrap().summary;
+        assert!(page.adult && !catalog.details(&reef).unwrap().summary.adult);
+        // Marked from its page, it says so by itself.
+        assert!(Favourite::of(&page).adult);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: None });
         assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
     }
 

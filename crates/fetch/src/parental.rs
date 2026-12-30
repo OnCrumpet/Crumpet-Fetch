@@ -350,8 +350,9 @@ impl Policy {
     /// most apps have none, and hiding them all would leave little (but see
     /// [`Policy::nobody_vouches`]). (What is for
     /// adults is left out whatever its rating says.) A game of Epic's, a launcher's or
-    /// FreeToGame's with none is. (FreeToGame's never have one, so with an age chosen it is
-    /// not asked: see `Catalog::nobody_rates`.) Nearly all that Epic sells is rated, so little is left out.
+    /// FreeToGame's with none is. (FreeToGame's never have one, so with an age chosen it is not
+    /// asked: see `Catalog::nobody_rates`.) Nearly all that Epic sells is rated, so little is
+    /// left out.
     /// [397 of Epic's 400 newest had a rating on 2026-12-24, and of 200 it put first only
     /// what is not sold yet had none. Of the launchers' 50, seven are not at Steam, which
     /// rates the others.]
@@ -372,14 +373,19 @@ impl Policy {
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
     pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
+        self.nobody_vouches_for(&app.id)
+    }
+
+    /// The same where no more than its id is known.
+    pub fn nobody_vouches_for(&self, id: &crate::model::AppId) -> bool {
         let by_age = self.family_mode && self.up_to_age.is_some();
         use crate::model::SourceKind;
-        let source = app.id.source;
+        let source = id.source;
         let told_elsewhere = source == SourceKind::GooglePlay || source.lists_nothing();
         // (An add-on for a game is anyone's too, whatever age the game is for.)
         let anyones =
             source.is_forge() || matches!(source, SourceKind::AddOns | SourceKind::Extensions | SourceKind::Itch);
-        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(&app.id))
+        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(id))
     }
 }
 

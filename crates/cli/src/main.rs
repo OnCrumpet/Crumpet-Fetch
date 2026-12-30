@@ -214,6 +214,17 @@ fn save_setting(path: &Path, name: &str, value: &impl serde::Serialize) -> Resul
     crumpet_fetch::library::write_private(path, &text).map_err(|e| e.to_string())
 }
 
+/// Leave out what is switched off in a Crumpet app on this device. `goes_by`: whether the
+/// catalog went by the anti-cheat list and by Crumpet's own tests to begin with.
+pub(crate) fn go_by_switches(catalog: &mut Catalog, goes_by: (bool, bool), library: &Path) -> Switches {
+    let switches = Switches::look(library);
+    catalog.disabled = switches.disabled();
+    catalog.ask_protondb(switches.asks(switches::PROTONDB));
+    catalog.anticheat = goes_by.0 && switches.asks(switches::ANTICHEAT);
+    catalog.own_tests = goes_by.1 && switches.asks(switches::OWN_TESTS);
+    switches
+}
+
 impl Own {
     fn read(path: &Path) -> Own {
         let Ok(text) = std::fs::read(path) else { return Own::default() };
@@ -346,16 +357,14 @@ fn main() -> ExitCode {
     // The sources and the places asked about an app that the person switched off in a
     // Crumpet app are off here too. (Windows and Android apps have settings of the
     // command's own, from before.)
-    let switches = Switches::look(&state_path.library);
-    catalog.disabled = switches.disabled();
-    catalog.ask_protondb(switches.asks(switches::PROTONDB));
-    catalog.anticheat &= switches.asks(switches::ANTICHEAT);
-    catalog.own_tests &= switches.asks(switches::OWN_TESTS);
-
-    // (Before the system's keyring is reached: an assistant has no use for it.)
+    //
+    // An assistant's end reads them itself, at every question. (It starts before the
+    // system's keyring is reached, which it has no use for.)
     if for_an_assistant && args.len() == 1 {
         return ended(mcp::run(catalog, &state_path));
     }
+    let goes_by = (catalog.anticheat, catalog.own_tests);
+    let switches = go_by_switches(&mut catalog, goes_by, &state_path.library);
 
     let keeper = stores::keeper(&dirs, &saved.sign_ins.keys_id);
     if !demo && matches!(args.first().map(String::as_str), Some("show" | "install" | "library" | "updates" | "upgrade"))
@@ -1007,6 +1016,11 @@ fn upgrade(
     if wanted.is_empty() && others > 0 {
         return Ok(());
     }
+    // Only games in the cloud: nothing was looked at, so nothing is said to be up to date.
+    if wanted.is_empty() && !state.library.is_empty() {
+        println!("There is nothing to update.");
+        return Ok(());
+    }
     let apps: Vec<_> = wanted.iter().filter_map(|a| Some((AppId::parse(&a.id)?, a.version.clone()))).collect();
     let statuses = catalog.check_updates(&apps);
     let (mut done, mut failed) = (0, 0);
@@ -1120,6 +1134,12 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     // unless it stays for another entry that is started by the same file.
     if !removed && crumpet_fetch_install::teacake::is_still_here(dirs, &state, &entry) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
+    }
+    if !removed && install::itch::is_still_here(dirs, &entry) {
+        return Err(format!(
+            "{} could not be removed: it is being installed or updated, or its files could not be deleted. It is still here.",
+            entry.name
+        ));
     }
     if let Some(stays) = stays.filter(|_| removed) {
         println!("{stays}");

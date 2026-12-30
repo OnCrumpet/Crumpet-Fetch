@@ -815,10 +815,18 @@ pub fn launch_with(path: &Path, args: &[String]) -> Result<()> {
 /// On Windows this may wait for the person to answer Windows' question whether a program
 /// may have administrator rights: not to be waited for by an interface.
 pub fn launch_through(start: &crumpet_fetch::elsewhere::Start) -> Result<()> {
+    launch_through_with(start, steam_link::flatpak_home())
+}
+
+fn launch_through_with(start: &crumpet_fetch::elsewhere::Start, steam_flatpak: Vec<PathBuf>) -> Result<()> {
     use crumpet_fetch::elsewhere::Start;
     use std::process::{Command, Stdio};
     match start {
         Start::Address(address) => open_with_system(Path::new(address)),
+        // (One that was not running drops the address while it starts.)
+        Start::Program { program, args, .. } if steam_link::asks_flatpak(args) => {
+            steam_link::hand_to_flatpak(steam_flatpak, program, args)
+        }
         Start::Program { program, args, folder } => {
             let mut command = Command::new(program);
             not_ours(&mut command);
@@ -861,7 +869,6 @@ fn asked_of_windows(program: &Path, args: &[String], folder: Option<&Path>) -> R
         ) -> *const c_void;
     }
     const SHOWN: i32 = 1;
-    const SAID_NO: i32 = 1223;
     let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
     let (file, words) = (wide(program.as_os_str()), wide(OsStr::new(&on_one_line(args))));
     let folder = folder.map(|folder| wide(folder.as_os_str()));
@@ -872,9 +879,23 @@ fn asked_of_windows(program: &Path, args: &[String], folder: Option<&Path>) -> R
     if said as usize > 32 {
         return Ok(());
     }
-    match std::io::Error::last_os_error() {
-        e if e.raw_os_error() == Some(SAID_NO) => Err(Error::Cancelled),
-        e => Err(e.into()),
+    Err(why_windows_did_not(std::io::Error::last_os_error()))
+}
+
+/// Why Windows did not start a program, by the number it left. It may leave none, and has
+/// words for that too: "The operation completed successfully."
+#[cfg(any(windows, test))]
+fn why_windows_did_not(left: std::io::Error) -> Error {
+    use crumpet_fetch::told::{Action, Told};
+    const SAID_NO: i32 = 1223;
+    match left.raw_os_error() {
+        Some(SAID_NO) => Error::Cancelled,
+        Some(0) => Told::new("{name} didn't start.")
+            .plain("The game didn't start.")
+            .detail("Windows gave no reason. Try again.")
+            .action(Action::TryAgain)
+            .into(),
+        _ => left.into(),
     }
 }
 
@@ -1028,6 +1049,49 @@ mod tests {
         assert_eq!(line(&[r"/path=C:\Games\", "", r"C:\Old Games\"]), r#"/path=C:\Games\ "" "C:\Old Games\\""#);
         // One word stays one, whatever is in it.
         assert_eq!(line(&[r#"a" --b"#, r#"c\"d"#]), r#""a\" --b" "c\\\"d""#);
+    }
+
+    #[test]
+    fn windows_giving_no_reason_is_not_said_to_be_a_success() {
+        let told = |number| why_windows_did_not(std::io::Error::from_raw_os_error(number));
+        let none = told(0).told("Tidewater");
+        assert_eq!(
+            (none.summary.as_str(), none.detail.as_str()),
+            ("Tidewater didn't start.", "Windows gave no reason. Try again.")
+        );
+        assert_eq!(none.action, crumpet_fetch::told::Action::TryAgain);
+        assert!(matches!(told(1223), Error::Cancelled), "the person said no");
+        assert!(matches!(told(2), Error::Io(_)));
+    }
+
+    /// Asked by its name, since another Steam is here too: a stand-in for `flatpak`, which
+    /// writes down what it is asked, and Steam's signs a moment after it was started. (A file's
+    /// time is a few thousandths of a second behind the clock: at once would be before.)
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_steam_from_flathub_is_asked_again_once_it_has_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("crumpet-two-steams-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let signs = root.join(".var/app/com.valvesoftware.Steam/.steam");
+        std::fs::create_dir_all(&signs).unwrap();
+        let (program, asked) = (root.join("flatpak"), root.join("asked"));
+        let script = "#!/bin/sh\n[ $# = 0 ] && exit\ncd \"${0%/*}\"\necho \"$*\" >> asked\n\
+                      cd .var/app/*/.steam && sleep 0.1 && echo 2 > steam.pid && echo > steam.pipe\n";
+        std::fs::write(&program, script).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // (A program another test starts just now may hold the file open for a moment.)
+        not_while_busy(|| std::process::Command::new(&program).status()).unwrap();
+        let args = ["run", "com.valvesoftware.Steam", "steam://rungameid/7"].map(String::from).to_vec();
+        let start = crumpet_fetch::elsewhere::Start::Program { program, args, folder: None };
+        launch_through_with(&start, vec![signs]).unwrap();
+        let lines = || std::fs::read_to_string(&asked).unwrap_or_default();
+        let began = std::time::Instant::now();
+        while lines().lines().count() < 2 && began.elapsed() < std::time::Duration::from_secs(5) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(lines(), "run com.valvesoftware.Steam steam://rungameid/7\n".repeat(2));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// The reason a tool gives as it stops is told, however much it printed before.

@@ -50,6 +50,7 @@ fn bilbys_own_list_is_read_and_anything_else_is_not() {
         author: String::new(),
         summary: String::new(),
         brought: false,
+        adult: false,
     });
     let text = state.backup_json().unwrap();
     let wanted = read(&text).unwrap();

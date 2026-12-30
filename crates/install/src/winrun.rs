@@ -629,33 +629,36 @@ pub(crate) fn started_by(folder: &Path) -> Option<PathBuf> {
 /// Everything on that line: what runs the program, the program, and what it is told each
 /// time. Nothing where there is no launcher, or it is not one the store wrote.
 pub(crate) fn launcher_words(folder: &Path) -> Vec<String> {
-    let read = || {
-        let script = std::fs::read_to_string(folder.join(RUN)).ok()?;
-        let mut rest = script.lines().last()?.strip_prefix("exec ")?;
-        let mut words = Vec::new();
-        while let Some(quoted) = rest.trim_start().strip_prefix('\'') {
-            rest = quoted;
-            let mut word = String::new();
-            loop {
-                let (part, after) = rest.split_once('\'')?;
-                word.push_str(part);
-                // A quote inside the word: closed, the quote by itself, opened again.
-                match after.strip_prefix("\\''") {
-                    Some(more) => {
-                        word.push('\'');
-                        rest = more;
-                    }
-                    None => {
-                        rest = after;
-                        break;
-                    }
+    let words = std::fs::read_to_string(folder.join(RUN)).ok().and_then(|script| words_started(&script));
+    words.filter(|words| words.len() >= 2).unwrap_or_default()
+}
+
+/// The words in single quotes on the last line of a script that starts something, as the store
+/// writes them.
+pub(crate) fn words_started(script: &str) -> Option<Vec<String>> {
+    let mut rest = script.lines().last()?.strip_prefix("exec ")?;
+    let mut words = Vec::new();
+    while let Some(quoted) = rest.trim_start().strip_prefix('\'') {
+        rest = quoted;
+        let mut word = String::new();
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            word.push_str(part);
+            // A quote inside the word: closed, the quote by itself, opened again.
+            match after.strip_prefix("\\''") {
+                Some(more) => {
+                    word.push('\'');
+                    rest = more;
+                }
+                None => {
+                    rest = after;
+                    break;
                 }
             }
-            words.push(word);
         }
-        (words.len() >= 2).then_some(words)
-    };
-    read().unwrap_or_default()
+        words.push(word);
+    }
+    Some(words)
 }
 
 /// What a run of the launcher is told: whose Windows this is, and to apply no
@@ -1163,9 +1166,11 @@ fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 
     total
 }
 
-/// The launcher, before anything is set up with it: fetched where it is not here, and said
-/// to be out of reach where this device cannot run it.
+/// What a Windows program is set up with in `folder`, before anything of it is fetched: the
+/// launcher, got where it is not here and said to be out of reach where this device cannot
+/// run it, and the Proton the person chose.
 pub(crate) fn get_ready(
+    folder: &Path,
     http: &dyn Http,
     dirs: &Dirs,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
@@ -1178,7 +1183,22 @@ pub(crate) fn get_ready(
         ));
     }
     crate::install::stage::on(Stage::GettingReady);
-    runner_to_install_with(http, dirs, progress)
+    let runner = runner_to_install_with(http, dirs, progress)?;
+    // The Proton the person chose, where `umu-run` does not fetch that one itself. Without
+    // it, the program is set up on the one it would have otherwise.
+    if proton_chosen(folder) == Proton::Cachyos {
+        let mut coming = |done: u64, total: Option<u64>| {
+            crate::install::stage::on(Stage::DownloadingProton(done));
+            progress(done, total)
+        };
+        match crate::protons::put_in(http, dirs, &mut coming) {
+            Ok(_) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => crate::install::journal::note(format!("{} could not be had: {e}", crate::protons::CACHYOS)),
+        }
+        crate::install::stage::on(Stage::GettingReady);
+    }
+    Ok(runner)
 }
 
 /// Set a downloaded Windows installer up as an app: the whole of it, start to finish.
@@ -1205,21 +1225,7 @@ pub fn install_in(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
-    let runner = get_ready(http, dirs, progress)?;
-    // The Proton the person chose, where `umu-run` does not fetch that one itself. Without
-    // it, the program is set up on the one it would have otherwise.
-    if proton_chosen(folder) == Proton::Cachyos {
-        let mut coming = |done: u64, total: Option<u64>| {
-            crate::install::stage::on(Stage::DownloadingProton(done));
-            progress(done, total)
-        };
-        match crate::protons::put_in(http, dirs, &mut coming) {
-            Ok(_) => {}
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(e) => crate::install::journal::note(format!("{} could not be had: {e}", crate::protons::CACHYOS)),
-        }
-        crate::install::stage::on(Stage::GettingReady);
-    }
+    let runner = get_ready(folder, http, dirs, progress)?;
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
     let before = Before::of(folder);

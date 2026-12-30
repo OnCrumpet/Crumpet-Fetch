@@ -170,12 +170,18 @@ fn unmarked(said: &str) -> String {
     said.replace("&amp;", "&")
 }
 
-/// The EA app puts a note with each game that says what it is called and by what number it
-/// is asked for. No other program does, so the note is what tells its games from the rest
-/// of what Windows can uninstall. (What uninstalls them is kept elsewhere:
-/// `C:\Program Files\Common Files\EAInstaller\<game>\Cleanup.exe`.)
+/// Each game of EA's has a note with it that says what it is called and by what number it
+/// is asked for. It is a part of the game, and there as well where Steam or Epic installed
+/// it. So what uninstalls the game has to be EA's too:
+/// `C:\Program Files\Common Files\EAInstaller\<game>\Cleanup.exe`, or a program beside the
+/// note. (Steam's own entries, `Steam App <number>`, name Steam there.)
 fn ea(finder: &mut Finder, programs: &[Section]) {
     for program in programs {
+        let uninstall = program.get("UninstallString").to_lowercase(); // (not shown)
+        let by_ea = ["eainstaller", "__installer"].iter().any(|part| uninstall.contains(part));
+        if !by_ea || program.name().starts_with("Steam App ") {
+            continue;
+        }
         let Some(folder) = whole_path(program.get("InstallLocation")) else { continue }; // (not shown)
         let note = folder.join("__Installer/installerdata.xml");
         // (Asked first: a folder of another program's that may not be looked into is no game of

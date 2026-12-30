@@ -311,7 +311,10 @@ pub fn sign_in_to_itch() -> Error {
 
 /// A game whose files are about to be replaced is running, or something has its folder open.
 pub fn close_the_game_first() -> Error {
-    Told::new("Close the game first, then try again.").action(Action::TryAgain).into()
+    Told::new("Close the game first, then try again.")
+        .detail("Or something else has its folder open.")
+        .action(Action::TryAgain)
+        .into()
 }
 
 /// What came of a newer version has nothing in it that could be started, and an older one

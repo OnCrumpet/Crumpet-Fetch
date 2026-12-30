@@ -372,8 +372,10 @@ mod tests {
         assert_eq!(kept(), both, "a program may still run on the one before");
         // Not while a program runs on it, nor while it is chosen.
         let program = folder.join("files/bin/game");
-        std::fs::copy("/bin/sleep", &program).unwrap();
-        let mut game = std::process::Command::new(&program).arg("60").spawn().unwrap();
+        // (The shell, waiting for a line: a copied `sleep` ends at once where it goes by its name.)
+        std::fs::copy("/bin/sh", &program).unwrap();
+        let waits = std::process::Stdio::piped();
+        let mut game = std::process::Command::new(&program).args(["-c", "read _"]).stdin(waits).spawn().unwrap();
         remove(&dirs, true);
         assert!(here(&dirs).is_some(), "a game still runs on it");
         game.kill().unwrap();

@@ -216,7 +216,9 @@ fn a_launcher_that_is_gone_shows_nothing() {
     let through = found["epic:0a1b"].through.as_ref().unwrap();
     let told = why_not(&device.places, through).unwrap();
     assert_eq!(told.summary, "Heroic was not found on this device.");
-    assert_eq!(told.action, Action::OpenPage(AppId::new(SourceKind::Flathub, "com.heroicgameslauncher.hgl")));
+    let Action::InstallFirst(first) = &told.action else { panic!("{told:?}") };
+    assert_eq!((first.name.as_str(), first.any.len()), ("Heroic", 1));
+    assert_eq!(first.any[0].to_string(), "flathub:com.heroicgameslauncher.hgl");
     std::fs::remove_dir_all(device.root.join("games/orchard")).unwrap();
     let told = why_not(&device.places, through).unwrap().about("Orchard");
     assert_eq!(told.summary, "Orchard is not where it was installed any more.");
@@ -239,6 +241,7 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     let all = [
         ("amazon:0c12-ab", "Reef"),
         ("elsewhere:lutris/6", "Moss Garden"),
+        ("elsewhere:lutris/9", "Harbour"),
         ("epic:0a1b2c", "Orchard"),
         ("steam:620", "Lantern Row"),
     ];
@@ -252,6 +255,10 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
     assert!(moss.through.as_ref().unwrap().own_name);
     assert_eq!(joined([moss, Copy::new(SourceKind::Steam, "77", "Moss Garden")]).len(), 2);
 
+    // One that Lutris's own installer set up is called what that says.
+    let harbour = found["elsewhere:lutris/9"].clone();
+    assert_eq!(joined([harbour, Copy::new(SourceKind::Steam, "78", "Harbour")]).len(), 1);
+
     // The one from Flathub counts its games by itself.
     device.put(".var/app/net.lutris.Lutris/data/lutris/pga.db", &db);
     device.folder("flatpak/app/net.lutris.Lutris");
@@ -263,7 +270,7 @@ fn what_lutris_has_is_found_by_the_store_it_is_from() {
 /// Lutris's own form of one, with games put into it here.)
 #[test]
 fn a_game_flatpak_or_steam_took_off_is_not_shown_as_installed_by_lutris() {
-    let device = Device::new("lutris-gone", Os::Linux);
+    let mut device = Device::new("lutris-gone", Os::Linux);
     device.put("bin/lutris", "x");
     let db = gunzip(include_bytes!("../../tests/fixtures/elsewhere/lutris-from-stores.db.gz"));
     device.put(".local/share/lutris/pga.db", &db);
@@ -283,6 +290,9 @@ fn a_game_flatpak_or_steam_took_off_is_not_shown_as_installed_by_lutris() {
     );
     device.put(row, manifest(1026));
     assert!(!device.found().contains_key("steam:620"), "still coming");
+    // Where no Steam's folder is known, nothing says that it is gone.
+    device.places.steam_roots.clear();
+    assert!(device.found().contains_key("steam:620"));
 }
 
 /// The list is one Lutris 0.5.14 wrote, with a game hidden in it.
@@ -296,6 +306,9 @@ fn a_game_hidden_in_lutris_stays_hidden() {
     assert_eq!(names(&found), [("elsewhere:lutris/1", "Tidewater")]);
     assert_eq!(found["elsewhere:lutris/1"].played, 5408);
     assert_eq!(found["elsewhere:lutris/1"].last, 1_798_570_353);
+    // It was added by hand, and its name typed: no store's game is known by that.
+    let typed = found["elsewhere:lutris/1"].clone();
+    assert_eq!(joined([typed, Copy::new(SourceKind::Steam, "77", "Tidewater")]).len(), 2);
 }
 
 /// Written by Bottles' own code (`BottleConfig.dump`), but for the folder. A long path goes
@@ -490,11 +503,27 @@ fn itchs_games_are_found_by_their_receipts_and_its_database_is_left_alone() {
     device.put("apps/io.itch.itch.desktop", "MimeType=x-scheme-handler/itchio;x-scheme-handler/itch;\n");
     let game = r#"{"game":{"id":3,"title":"Reef\nof old","classification":"game"},"files":["reef"]}"#;
     device.put(".config/itch/apps/reef/.itch/receipt.json.gz", receipt(game));
+    // With the address of its page it is the source's own game, found or bought there.
+    let tide = r#"{"game":{"id":5,"url":"https://glasswing.itch.io/tidewater","title":"Tidewater"}}"#;
+    device.put(".config/itch/apps/tide/.itch/receipt.json.gz", receipt(tide));
+    let odd = r#"{"game":{"id":6,"url":"https://example.org/a/b","title":"Moss"}}"#;
+    device.put(".config/itch/apps/odd/.itch/receipt.json.gz", receipt(odd));
     let book = r#"{"game":{"id":4,"title":"A book","classification":"book"}}"#;
     device.put(".config/itch/apps/book/.itch/receipt.json.gz", receipt(book));
     device.put(".config/itch/db/butler.db", "not to be opened");
     let found = device.found();
-    assert_eq!(names(&found), [("elsewhere:itch/3", "Reef of old")]);
+    let expected =
+        [("elsewhere:itch/3", "Reef of old"), ("elsewhere:itch/6", "Moss"), ("itch:glasswing/tidewater", "Tidewater")];
+    assert_eq!(names(&found), expected);
+    let mut owned = Copy::new(SourceKind::Itch, "glasswing/tidewater", "Tidewater");
+    owned.icon = "cover".into();
+    let steams = [("1", "Tidewater"), ("2", "Moss")].map(|(id, name)| Copy::new(SourceKind::Steam, id, name));
+    let all = found.values().cloned().chain([owned]).chain(steams);
+    let games = crate::games::joined(all);
+    assert_eq!(games.len(), 5, "its owned copy is the same one, and no store's game is it by its name");
+    let tide = games.iter().find(|game| game.first().id.source == SourceKind::Itch).unwrap();
+    assert!(tide.installed() && tide.first().icon == "cover");
+    assert!(tide.first().through.as_ref().unwrap().only_page, "itch's app has it");
     assert_eq!(device.start(&found["elsewhere:itch/3"]).1, ["itch://games/3"]);
     assert!(found["elsewhere:itch/3"].through.as_ref().unwrap().only_page, "a client does not say Play");
 }
@@ -539,6 +568,18 @@ const REGISTRY: &str = r#"Windows Registry Editor Version 5.00
 "DisplayName"="Tidewater"
 "InstallLocation"="HERE/games/tide"
 "UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Tidewater\\Cleanup.exe\" uninstall_game -autologging"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1222670]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Program Files (x86)\\Steam\\steam.exe\" steam://uninstall/1222670"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 1222671]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Program Files\\Common Files\\EAInstaller\\Salt Road\\Cleanup.exe\" uninstall_game"
+[HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{0B}]
+"DisplayName"="Salt Road"
+"InstallLocation"="HERE/steamapps/common/Salt Road"
+"UninstallString"="\"C:\\Another\\remove.exe\""
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Uplay Install 5266]
 "DisplayName"="Orchard"
 [HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\5266]
@@ -607,10 +648,13 @@ fn each_launcher_on_windows_is_read_and_asked_in_its_own_way() {
     item("1", "Sugar", r#","AppCategories":["public","games"]"#);
     item("2", "SugarHats", r#","AppCategories":["addons"]"#);
     item("3", "Sugar&calc", "");
-    device.put(
-        "games/tide/__Installer/installerdata.xml",
-        r#"<?xml version="1.0"?><DiPManifest><contentIDs><contentID>1026023</contentID></contentIDs></DiPManifest>"#,
-    );
+    // (The second is one bought at Steam, which has EA's note as well and is not the EA app's.)
+    for (folder, number) in [("games/tide", "1026023"), ("steamapps/common/Salt Road", "1026024")] {
+        device.put(
+            &format!("{folder}/__Installer/installerdata.xml"),
+            format!("<DiPManifest><contentIDs><contentID>{number}</contentID></contentIDs></DiPManifest>"),
+        );
+    }
     device.put(
         "games/ember/MicrosoftGame.config",
         r#"<Game configVersion="1"><Identity Name="Maker.Ember"/><ExecutableList><Executable Name="e.exe" Id="Ember"/>
@@ -770,7 +814,8 @@ fn one_switch_turns_all_of_it_off() {
     let found = catalog.games_elsewhere(&device.places);
     assert!(found.copies.is_empty() && found.unread.is_empty());
     let found = crate::Catalog::demo(platform).games_elsewhere(&device.places);
-    assert!(found.copies.is_empty(), "the demo shows nothing of the person's own");
+    let ids: Vec<String> = found.copies.iter().map(|copy| copy.id.to_string()).collect();
+    assert_eq!(ids, ["elsewhere:heroic/windmill-line", "elsewhere:heroic/copperfin", "elsewhere:lutris/12"]);
 }
 
 /// Of a Windows whose administrator forbade `reg`: it is told, and what files say is shown.

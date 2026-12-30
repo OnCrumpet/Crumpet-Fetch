@@ -3,7 +3,9 @@
 //! So a game it was told to put in a folder elsewhere is not found, and since the number
 //! it starts a game by is only in that list, it is asked to open the game's page.
 //!
-//! \[The receipt's form as itch's butler (MIT) writes it. No real one was read here.\]
+//! \[The receipt's form as itch's butler (MIT) writes it: `game` in it is itch's own record of
+//! one, whose `url` is the "canonical address of the game's page" (`types.go` in go-itchio,
+//! MIT). No real one was read here.\]
 
 use super::*;
 
@@ -31,8 +33,14 @@ fn within(finder: &mut Finder, apps: &Path, flatpak: bool) {
         let Some(number) = game.get("id").and_then(|id| id.as_u64()) else { continue };
         let ask = Ask::Address(format!("itch://games/{number}")); // (not shown)
         let through = Through { flatpak, folder: Some(folder), only_page: true, ..Through::new(Launcher::Itch, ask) };
-        // (itch's number of a game is the same wherever it was installed from.)
-        finder.add(id_at(Launcher::Itch, false, &number.to_string()), said(game, "title"), through);
+        // The address of its page is its id at itch.io, by which it is one with the same game
+        // in the person's account. (Else itch's number of it, the same wherever it was
+        // installed from.)
+        let id = match crate::source::itch::key_of(said(game, "url")) {
+            Some(key) => AppId::new(SourceKind::Itch, key),
+            None => id_at(Launcher::Itch, false, &number.to_string()),
+        };
+        finder.add(id, said(game, "title"), through);
     }
 }
 

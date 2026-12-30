@@ -4,3 +4,5 @@
   Crumpet Market's own settings say counts.
 - The `crumpet-fetch` command goes by it: a source or a place that is switched off there is
   not asked by the command either. Windows and Android apps it still offers by its own settings.
+- An assistant that uses the `crumpet-fetch` command goes by the switches at every question,
+  and not only by what they said when it started.

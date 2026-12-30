@@ -48,7 +48,7 @@ use crate::games::Copy;
 use crate::launchers;
 use crate::model::{AppId, SourceKind};
 use crate::platform::Os;
-use crate::told::{Action, Told};
+use crate::told::{Action, First, Told};
 use registry::Registry;
 use std::path::{Component, Path, PathBuf};
 
@@ -483,8 +483,12 @@ fn gone(places: &Places, through: &Through) -> Told {
     let launcher = through.launcher;
     let told = Told::new(format!("{} was not found on this device.", launcher.name()))
         .detail(format!("The game was installed with {} and starts only through it.", launcher.name()));
+    // (To be put in, and then gone on with: see `First`.)
     match launcher.page(places.os) {
-        Some(page) => told.action(Action::OpenPage(page)),
+        Some(page) => {
+            let first = First { name: launcher.name().to_string(), any: vec![page], ..First::default() };
+            told.action(Action::InstallFirst(first))
+        }
         None => told,
     }
 }
