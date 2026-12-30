@@ -54,7 +54,7 @@ use crate::asset::{AndroidNeeds, AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::Error;
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
-use crate::platform::Os;
+use crate::platform::{Os, Platform};
 use crate::safety::{About, Fact, Mark};
 use crate::stores::{in_a_line, ABOUT, NAME};
 use crate::told::{Action, Section, Told};
@@ -559,6 +559,27 @@ pub fn releases_of(repo: &Repo, package: &Package, language: &str) -> Vec<Releas
         }
     }
     releases
+}
+
+/// F-Droid's names for the kinds of app that do nothing outside a phone's own Android:
+/// what stands in for its home screen or its keyboard, and what decorates it. (Other
+/// repositories use the same names.)
+const FOR_THE_PHONE_ITSELF: [&str; 4] = ["Launcher", "Icon Pack", "Keyboard & IME", "Wallpaper"]; // (not shown)
+
+/// May this app be listed on `here`, a Linux that runs Android apps through Teacake: does it
+/// do anything there, and has it a file that runs?
+pub fn suits_linux(repo: &Repo, row: &Row, here: &Platform) -> bool {
+    if row.categories.iter().any(|name| FOR_THE_PHONE_ITSELF.contains(&name.as_str())) {
+        return false;
+    }
+    let Some(app) = repo.app(&row.id) else { return false };
+    let releases = releases_of(repo, &app, "en"); // (not shown)
+    let mut files = releases.iter().flat_map(|release| &release.assets).filter_map(|asset| asset.info.as_ref());
+    // (Flatpak may be missing: that is said on the app's page, with the way to it.)
+    files.any(|info| {
+        let verdict = crate::compat::through_teacake(info, here);
+        verdict.usable() || verdict.note.as_deref() == Some(crate::compat::NO_FLATPAK)
+    })
 }
 
 /// What a version's file asks of the device, as its repository's list has it.

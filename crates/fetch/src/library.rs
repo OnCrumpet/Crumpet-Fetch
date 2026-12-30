@@ -311,8 +311,17 @@ fn measured(path: &Path) -> Option<(u64, String)> {
 
 /// Is this what starts a Windows program set up on Linux (`Windows/<its folder>/run`)?
 fn starts_in_windows(path: &str) -> bool {
+    starts_in(path, "Windows") // (not shown)
+}
+
+/// Is this what starts an Android app set up on Linux (`Android/<its package>/run`)?
+fn starts_in_android(path: &str) -> bool {
+    starts_in(path, "Android") // (not shown)
+}
+
+fn starts_in(path: &str, folder: &str) -> bool {
     let path = Path::new(path);
-    path.ends_with("run") && path.ancestors().nth(2).is_some_and(|folder| folder.ends_with("Windows"))
+    path.ends_with("run") && path.ancestors().nth(2).is_some_and(|is| is.ends_with(folder))
     // (not shown)
 }
 
@@ -848,8 +857,10 @@ impl Library {
             let left: Vec<String> = left.cloned().collect();
             app.left_behind.extend(left);
             // A Windows program's version that this one took the place of, with the Windows
-            // it ran in: that stays while the app does, and goes with it.
-            let ran_in = before.path.as_ref().filter(|path| before.placed() && starts_in_windows(path));
+            // it ran in: that stays while the app does, and goes with it. So does an Android
+            // app, which Teacake has.
+            let kept_with_it = |path: &&String| starts_in_windows(path) || starts_in_android(path);
+            let ran_in = before.path.as_ref().filter(|path| before.placed() && kept_with_it(path));
             app.left_behind.extend(ran_in.filter(|path| Some(*path) != app.path.as_ref()).cloned());
             app.left_behind.sort();
             app.left_behind.dedup();
@@ -865,6 +876,17 @@ impl Library {
             for other in self.library.iter_mut().filter(|other| other.flatpak == app.flatpak) {
                 other.flatpak.clear();
             }
+        }
+        // Nor is one Android app two entries': the same app from another source (the same
+        // people signed both) is this one from here on, and the other's updates, which count
+        // differently, would go over it.
+        if let Some(run) = app.path.clone().filter(|path| starts_in_android(path)) {
+            for other in self.library.iter().filter(|other| other.path.as_ref() == Some(&run)) {
+                app.played = app.played.saturating_add(other.played);
+                app.last_played = app.last_played.max(other.last_played);
+                app.left_behind.extend(other.left_behind.iter().filter(|left| **left != run).cloned());
+            }
+            self.library.retain(|other| other.path.as_ref() != Some(&run));
         }
         self.library.insert(0, app);
     }
@@ -1053,6 +1075,40 @@ mod tests {
         library.record_install(at("/apps/Harbor-2.AppImage"));
         library.record_install(at("/apps/Harbor-3.AppImage"));
         assert_eq!(library.library[0].left_behind, ["/apps/Windows/harbor/run"]);
+    }
+
+    /// The same of an Android app, which Teacake has with what was saved in it.
+    #[test]
+    fn an_android_app_that_a_linux_version_took_the_place_of_is_not_forgotten() {
+        let mut library = Library::default();
+        let at = |path: &str| InstalledApp { store_managed: true, path: Some(path.into()), ..app("github:a/b", "v1") };
+        library.record_install(at("/apps/Android/org.example.mines/run"));
+        library.record_install(at("/apps/Mines-2.AppImage"));
+        library.record_install(at("/apps/Mines-3.AppImage"));
+        assert_eq!(library.library[0].left_behind, ["/apps/Android/org.example.mines/run"]);
+    }
+
+    /// One Android app that two sources have is one thing on this computer: whichever was
+    /// installed last has it.
+    #[test]
+    fn an_android_app_from_another_source_is_not_there_twice() {
+        let mut library = Library::default();
+        let run = "/apps/Android/org.example.mines/run";
+        let at = |id: &str, path: &str, played: u64| InstalledApp {
+            store_managed: true,
+            path: Some(path.into()),
+            played,
+            ..app(id, "v1")
+        };
+        library.record_install(at("repo:izzyondroid/org.example.mines", run, 60));
+        library.record_install(at("github:c/d", "/apps/Android/org.example.other/run", 5));
+        library.record_install(at("github:a/b", run, 0));
+        let left: Vec<_> = library.library.iter().map(|app| (app.id.as_str(), app.played)).collect();
+        assert_eq!(left, [("github:a/b", 60), ("github:c/d", 5)]);
+        // (Any other file two entries name is theirs both: an earlier version could do that.)
+        library.record_install(at("github:e/f", "/apps/lamp", 0));
+        library.record_install(at("github:g/h", "/apps/lamp", 0));
+        assert_eq!(library.library.len(), 4);
     }
 
     /// Two projects' files for the same Flatpak app: whichever was installed last has

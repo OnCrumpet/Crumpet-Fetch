@@ -505,7 +505,7 @@ fn listed(catalog: &Catalog, app: &AppSummary) -> Value {
     if catalog.platform.os == Os::Linux && for_windows(app) {
         let doubtful = blocked.is_some() || cautions::not_for_linux(app);
         say("note", Some(if doubtful { compat::VIA_PROTON_ONLY } else { compat::VIA_PROTON }), 300);
-    } else if catalog.platform.runs_android() && app.id.source == SourceKind::FDroid {
+    } else if catalog.platform.runs_android() && crumpet_fetch::merge::for_android(app) {
         say("note", Some(compat::VIA_TEACAKE), 300);
     } else if app.through_proton {
         say("note", Some("A Windows game, which Steam runs here through Proton."), 300);
