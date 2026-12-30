@@ -742,6 +742,8 @@ fn an_app_known_by_its_package_is_whole_again_once_repology_is_back() {
         ("haswbstatement%3AP6931%3Dhades", fixture!("wikidata_search_hades.json")),
     ];
     pages.extend(HADES_PAGES);
+    // (Its makers have no channel at YouTube: said, and so not asked for again soon.)
+    pages.push(("action=wbgetclaims", r#"{"claims":{}}"#));
     pages.push(("wikidata.org", r#"{"search":[],"query":{"search":[]}}"#));
     let packages = vec![("arch".to_string(), "hades".to_string())];
     let known = Known { app: "aur:hades".into(), name: "Hades".into(), packages, ..Known::default() };
