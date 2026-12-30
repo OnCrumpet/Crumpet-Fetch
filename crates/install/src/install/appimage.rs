@@ -137,6 +137,7 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
             all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
+    crate::nile::game_removed(dirs, library, &entry.id);
     all.and(gone)
 }
 

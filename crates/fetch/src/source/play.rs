@@ -163,6 +163,14 @@ impl Source for GooglePlay {
 mod tests {
     use super::*;
 
+    /// A client that offers the source's own page as well offers the same button twice.
+    #[test]
+    fn what_gets_an_app_is_its_page_on_google_play() {
+        let releases = GooglePlay.releases("com.duolingo").unwrap();
+        let page = crate::model::source_page(&AppId::new(SourceKind::GooglePlay, "com.duolingo"), "");
+        assert_eq!(page.as_deref(), Some(releases[0].assets[0].url.as_str()));
+    }
+
     #[test]
     fn a_known_app_is_found_whatever_marks_its_name_has() {
         let source = GooglePlay;

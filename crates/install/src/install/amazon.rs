@@ -17,13 +17,13 @@ pub fn folder_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
     (own && inside.components().count() > 1).then(|| games.join(first))
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_games_folder_is_told_from_niles_own() {
-        let Some(dirs) = crate::legendary::tests::device("amazon-folder") else { return };
+        let dirs = crate::nile::tests::dirs_for("folder");
         let games = dirs.applications.join("Amazon");
         assert_eq!(folder_of(&dirs, &games.join("0a1b/bin/tide.exe")), Some(games.join("0a1b")));
         assert_eq!(folder_of(&dirs, &games.join(".nile/nile-1")), None);
