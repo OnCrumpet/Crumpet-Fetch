@@ -460,7 +460,8 @@ mod tests {
         std::fs::set_permissions(&runner, std::fs::Permissions::from_mode(0o755)).unwrap();
         let launcher = write_launcher(&folder, &runner, Path::new("/somewhere/app.exe")).unwrap();
         let ran = || {
-            assert!(std::process::Command::new(&launcher).env_remove("PROTONPATH").status().unwrap().success());
+            let mut run = std::process::Command::new(&launcher);
+            assert!(crate::install::not_while_busy(|| run.env_remove("PROTONPATH").status()).unwrap().success());
             std::fs::read_to_string(folder.join("ran")).unwrap().trim().to_string()
         };
         let cachyos = Choices { proton: Proton::Cachyos, ..Choices::default() };
@@ -514,8 +515,8 @@ mod tests {
             let _ = std::fs::remove_file(folder.join("ran"));
             let url = "https://example.org/ThingSetup.exe";
             let launcher = install_in(&folder, &Net(net), &dirs, url, &installer, &[], &mut |_, _| goes_on)?;
-            let started = std::process::Command::new(launcher).env_remove("PROTONPATH").status().unwrap();
-            assert!(started.success());
+            let mut run = std::process::Command::new(launcher);
+            assert!(crate::install::not_while_busy(|| run.env_remove("PROTONPATH").status()).unwrap().success());
             let ran = std::fs::read_to_string(folder.join("ran")).unwrap();
             Ok(ran.lines().map(|line| Path::new(line).canonicalize().unwrap_or(line.into())).collect::<Vec<_>>())
         };
