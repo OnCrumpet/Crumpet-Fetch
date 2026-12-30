@@ -639,7 +639,7 @@ impl Catalog {
         ));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
         catalog.keep_theirs();
-        // (Names kept from Microsoft's lists of games in the cloud, up to 0.12.)
+        // (Names kept from Microsoft's lists of games in the cloud, up to 0.13.)
         let _ = std::fs::remove_file(cache_dir.join("game-pass-names.json"));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
@@ -3780,6 +3780,34 @@ mod tests {
         assert!(catalog.details_for(&reef, Some("latest")).is_ok());
         // Removed, and still marked.
         catalog.set_theirs(&[], &marked);
+        assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
+    }
+
+    /// The same once the app was closed: only what was saved can say it then.
+    #[test]
+    fn a_marked_game_for_adults_is_still_known_as_one_after_a_restart() {
+        use crate::library::{Favourite, Library};
+        let mut library: Library = serde_json::from_value(serde_json::json!({
+            "library": [
+                { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest", "adult": true },
+                { "id": "amazon:reef-2", "name": "Reef", "version": "latest" },
+            ],
+            // (As an earlier version marked them, and one of them spelt another way.)
+            "favourites": [{ "id": "amazon:TIDE-1", "name": "Tidewater" }, { "id": "amazon:reef-2", "name": "Reef" }],
+        }))
+        .unwrap();
+        library.remove("amazon:tide-1").unwrap();
+        library.remove("amazon:reef-2").unwrap();
+        let saved = serde_json::to_string(&library).unwrap();
+        let library: Library = serde_json::from_str(&saved).unwrap();
+        let (tide, reef) = (id("amazon:tide-1"), id("amazon:reef-2"));
+        let mut catalog = demo("linux-x64-arch");
+        catalog.set_theirs(&library.library, &library.favourites);
+        let page = catalog.details(&tide).unwrap().summary;
+        assert!(page.adult && !catalog.details(&reef).unwrap().summary.adult);
+        // Marked from its page, it says so by itself.
+        assert!(Favourite::of(&page).adult);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: None });
         assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
     }
 
