@@ -6,6 +6,12 @@
   what provides Python, Flatpak, snapd, FUSE, GameMode, MangoHud or a torrent app on this
   system.
 - `source::winget::set_up` puts winget in where a Windows has none, or one too old.
+- On a Debian, Ubuntu or postmarketOS that never fetched its package lists, Flatpak, snapd
+  and Python are offered all the same, and installing a package fetches the lists first where
+  there are none or they are more than a day old. It is one password for both.
+- Steam comes through Flathub where a system's own cannot be had (Ubuntu's asks for another
+  kind of processor to be switched on). Where Flatpak is missing too, `first::look_up` says
+  so with the action to put that in, and is asked again after it.
 - `first` (in the install crate) carries an install on once what it needed is in: it finds
   the missing thing in the catalog, says what to ask before it goes in, and keeps what waits
   for it in line. Clients that install games can share it instead of each writing their own.

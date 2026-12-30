@@ -2131,6 +2131,34 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
 
 // (What is said instead of installing, then: `said::update_first`.)
 
+/// Installing one package with apt or apk goes by the lists on disk: with none (a fresh
+/// Ubuntu, Debian or postmarketOS) nothing is found, and with old ones the version they name
+/// may be gone from the server ("404 Not Found"). Where `command` is such an install and the
+/// lists are more than a day old, this is the shell text to run it by, which fetches them
+/// first: as root, with the same password. A list that cannot be fetched stops nothing, for
+/// the install says itself what it misses. (dnf and zypper look for newer lists themselves;
+/// for Arch see [`lists_ahead`].)
+pub(crate) fn fresh_lists_first(host: &dyn Host, command: &[&str], now: u64) -> Option<&'static str> {
+    const APT: &str = "umask 022; apt-get -o DPkg::Lock::Timeout=120 update; exec \"$@\""; // (not shown)
+    const APK: &str = "umask 022; apk update && touch /var/cache/apk; exec \"$@\""; // (not shown)
+    let is_list: fn(&str) -> bool;
+    let (folder, stamp, text) = match command {
+        ["apt-get", "install", ..] => {
+            is_list = |file| file.ends_with("_Packages") || file.contains("_Packages.");
+            ("/var/lib/apt/lists", "/var/lib/apt/periodic/update-success-stamp", APT)
+            // (not shown)
+        }
+        ["apk", "add", ..] => {
+            is_list = |file| file.starts_with("APKINDEX.") && file.ends_with(".tar.gz");
+            ("/var/cache/apk", "/var/cache/apk", APK) // (not shown)
+        }
+        _ => return None,
+    };
+    let fetched = [folder, stamp].iter().filter_map(|path| host.modified(path)).max().unwrap_or(0);
+    let fresh = host.list(folder).iter().any(|file| is_list(file)) && now.saturating_sub(fetched) < 86_400;
+    (!fresh).then_some(text)
+}
+
 // ---- before an update ---------------------------------------------------------------
 
 /// Whether the device is running on its battery, and how full that is.
@@ -6698,6 +6726,27 @@ esac
         assert_eq!(told.summary, "The repair could not finish.");
         assert!(told.detail.contains("dependency 'gone-lib' required by app"), "{}", told.detail);
         assert_eq!(told.action, crumpet_fetch::told::Action::Repair);
+    }
+
+    /// A new Ubuntu has never fetched its lists, and Flatpak was not to be had there.
+    #[test]
+    fn an_install_fetches_the_lists_it_goes_by_where_there_are_none_or_old_ones() {
+        let install = ["apt-get", "install", "-y", "flatpak"];
+        let now = 1_800_000_000;
+        let lists = "/var/lib/apt/lists";
+        let mut host = FakeHost::default().file(lists, "");
+        host.modified.insert(lists.to_string(), now - 60);
+        let text = fresh_lists_first(&host, &install, now).expect("there are none, however new the folder");
+        assert!(text.contains(" update; ") && text.ends_with("exec \"$@\""), "{text}");
+        let mut host = host.file(&format!("{lists}/archive.ubuntu.com_main_binary-amd64_Packages"), "Package: x");
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "fetched a minute ago");
+        host.modified.insert(lists.to_string(), now - 90_000);
+        assert!(fresh_lists_first(&host, &install, now).is_some(), "more than a day old");
+        host.modified.insert("/var/lib/apt/periodic/update-success-stamp".to_string(), now - 60);
+        assert_eq!(fresh_lists_first(&host, &install, now), None, "looked at a minute ago, with nothing newer");
+        assert_eq!(fresh_lists_first(&host, &["apt-get", "remove", "-y", "flatpak"], now), None);
+        assert_eq!(fresh_lists_first(&host, &["pacman", "-S", "flatpak"], now), None);
+        assert!(fresh_lists_first(&host, &["apk", "add", "flatpak"], now).is_some());
     }
 
     /// apt ends well when it reached no server; and openSUSE's and Alpine's lists have an

@@ -313,13 +313,15 @@ fn execute_step(
         let kernel = rest.first() == Some(&"pacman")
             && rest.get(1) == Some(&"-S")
             && rest.last().is_some_and(|name| is_kernel_package(name));
-        let with_menu: Vec<&str>;
-        let rest = match kernel && command.starts_with("sudo ") {
-            true => {
-                with_menu = [&["sh", "-c", WITH_GRUB_MENU, "sh"][..], &rest[..]].concat();
-                with_menu.clone()
-            }
-            false => rest,
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let around = match kernel && command.starts_with("sudo ") {
+            true => Some(WITH_GRUB_MENU),
+            false if real => crate::os::fresh_lists_first(&crate::os::RealHost, &rest, now),
+            false => None,
+        };
+        let rest = match around {
+            Some(text) => [&["sh", "-c", text, "sh"][..], &rest[..]].concat(),
+            None => rest,
         };
         run_program(&program, &rest, if command.starts_with("sudo ") { what } else { "The installer" }, progress)?;
         return Ok(Outcome {

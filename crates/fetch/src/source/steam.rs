@@ -2582,6 +2582,12 @@ pub fn steam_itself(platform: &Platform, sources: &[SourceKind]) -> Option<AppId
         Os::MacOs if has(SourceKind::Homebrew) => AppId::new(SourceKind::Homebrew, "steam"),
         Os::Linux if has(SourceKind::Flathub) => AppId::new(SourceKind::Flathub, "com.valvesoftware.Steam"),
         Os::Linux if has(SourceKind::Pacman) => AppId::new(SourceKind::Pacman, "steam"),
+        // Debian's own needs a second kind of processor switched on for the whole system
+        // (`dpkg --add-architecture i386`), and is refused without: Flathub's, with Flatpak
+        // before it. [Seen on Ubuntu 26.04.]
+        Os::Linux if has(SourceKind::Apt) && !platform.linux.as_ref().is_some_and(|l| l.flatpak || l.image) => {
+            AppId::new(SourceKind::Flathub, "com.valvesoftware.Steam")
+        }
         Os::Linux if has(SourceKind::Apt) => AppId::new(SourceKind::Apt, "steam-installer"),
         Os::Linux if has(SourceKind::Dnf) || has(SourceKind::Zypper) => {
             let suse = platform.linux.as_ref().is_some_and(|l| l.family == LinuxFamily::Suse);
