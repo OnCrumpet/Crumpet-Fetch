@@ -15,7 +15,7 @@ pub(super) struct MadeFor {
 }
 
 /// Names of releases, with whether it is Ubuntu's, and when it came out.
-const NAMES: [(&str, bool, u32); 16] = [
+const NAMES: [(&str, bool, u32); 22] = [
     ("buster", false, 1907),          // (not shown)
     ("bullseye", false, 2108),        // (not shown)
     ("bookworm", false, 2306),        // (not shown)
@@ -24,7 +24,13 @@ const NAMES: [(&str, bool, u32); 16] = [
     ("xenial", true, 1604),           // (not shown)
     ("bionic", true, 1804),           // (not shown)
     ("focal", true, 2004),            // (not shown)
+    ("groovy", true, 2010),           // (not shown)
+    ("hirsute", true, 2104),          // (not shown)
+    ("impish", true, 2110),           // (not shown)
     ("jammy", true, 2204),            // (not shown)
+    ("kinetic", true, 2210),          // (not shown)
+    ("lunar", true, 2304),            // (not shown)
+    ("mantic", true, 2310),           // (not shown)
     ("noble", true, 2404),            // (not shown)
     ("oracular", true, 2410),         // (not shown)
     ("plucky", true, 2504),           // (not shown)
@@ -40,10 +46,11 @@ const NEWER_THAN_KNOWN: u32 = u32::MAX;
 const DEBIAN: [(&str, u32); 5] = [("10", 1907), ("11", 2108), ("12", 2306), ("13", 2508), ("14", 2706)];
 
 impl MadeFor {
-    /// The release a system is. One with a name not known here is newer than those that are.
-    pub(super) fn system(ubuntu: bool, codename: &str) -> MadeFor {
-        let known = NAMES.iter().find(|(name, ..)| *name == codename);
-        MadeFor { ubuntu, when: known.map_or(NEWER_THAN_KNOWN, |(_, _, when)| *when) }
+    /// The release a system is. None where its name is not known here: one newer than this
+    /// list, or a system built on Debian with names of its own (Devuan).
+    pub(super) fn system(ubuntu: bool, codename: &str) -> Option<MadeFor> {
+        let (_, _, when) = NAMES.iter().find(|(name, ..)| *name == codename)?;
+        Some(MadeFor { ubuntu, when: *when })
     }
 
     /// The release a file's name says it was built for, where it says one.
@@ -74,7 +81,8 @@ impl MadeFor {
                 4 => number.to_string(),
                 _ => return None,
             };
-            when.parse().ok().map(|when| MadeFor { ubuntu: true, when })
+            // ("ubuntu64" is the processor.)
+            when.parse().ok().filter(|when| (1400..3200).contains(when)).map(|when| MadeFor { ubuntu: true, when })
         })
     }
 
@@ -126,7 +134,7 @@ mod tests {
     fn the_package_built_for_this_release_is_chosen() {
         let chosen = |ubuntu: bool, codename: &str, files: &[&str]| -> Vec<String> {
             let mut assets: Vec<Asset> = files.iter().map(|name| file(name)).collect();
-            MadeFor::system(ubuntu, codename).choose(&mut assets);
+            MadeFor::system(ubuntu, codename).expect(codename).choose(&mut assets);
             assets.into_iter().map(|asset| asset.name).collect()
         };
         let lact = [
@@ -138,7 +146,7 @@ mod tests {
         assert_eq!(chosen(true, "noble", &lact), [lact[1]]);
         assert_eq!(chosen(false, "bookworm", &lact), [lact[0]]);
         assert_eq!(chosen(true, "stonking", &lact), [lact[2]], "none for it: the newest before it");
-        assert_eq!(chosen(true, "named-later", &lact), [lact[2]]);
+        assert_eq!(MadeFor::system(false, "daedalus"), None, "not one of Debian's own names");
         assert!(chosen(true, "jammy", &lact).is_empty(), "all of them ask for newer libraries");
 
         let veracrypt = [
@@ -159,6 +167,8 @@ mod tests {
         // Names that say nothing of a release are left as they are.
         let others = ["trivy_0.77.0_Linux-64bit.deb", "fastfetch-linux-amd64.deb", "app-deb_12.1_amd64.deb"];
         assert_eq!(chosen(true, "resolute", &others), others);
+        assert_eq!(MadeFor::said_by("app-ubuntu64.deb"), None, "that is a processor");
+        assert_eq!(MadeFor::said_by("app-ubuntu-32.deb"), None);
         let one_marked = ["lightning_26.1_ubuntu2604_amd64.deb", "lightning_26.1_amd64.deb"];
         assert_eq!(chosen(false, "trixie", &one_marked), [one_marked[1]]);
         assert_eq!(chosen(true, "resolute", &one_marked), [one_marked[0]]);
