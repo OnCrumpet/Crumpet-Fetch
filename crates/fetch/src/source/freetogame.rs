@@ -1,8 +1,9 @@
 //! FreeToGame: a website's list of a few hundred games for Windows and for the browser that
 //! cost nothing to play, most of them online games.
 //!
-//! The list is asked for once a day, whole, and searched here: nobody is told what the
-//! person looks for. Nothing is downloaded from it. A game's button opens its page at
+//! The list is asked for once a day, whole, and searched here: the words a person looks for
+//! are sent to nobody. The pictures come from FreeToGame too, each as its game is shown, so
+//! the website can tell which games a device showed. No game is downloaded from it. A game's button opens its page at
 //! FreeToGame, from where the person goes on to its makers.
 //!
 //! What it asks for ("Free for personal and commercial use; attribution to FreeToGame

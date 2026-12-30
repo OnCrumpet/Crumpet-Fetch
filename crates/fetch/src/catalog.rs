@@ -800,13 +800,15 @@ impl Catalog {
 
     /// Does Family mode leave out all this source has here? F-Droid and the repositories
     /// like it give no ages, and on a Linux no Android stands between an app and a child:
-    /// with an age chosen, none of them is known to be for it.
-    /// FreeToGame gives none either, and has only games.
+    /// with an age chosen, none of them is known to be for it. FreeToGame gives none either,
+    /// on any system.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        (kind == SourceKind::FreeToGame
-            || (matches!(kind, SourceKind::FDroid | SourceKind::Repo) && self.platform.runs_android()))
-            && self.parental.family_mode
-            && self.parental.up_to_age.is_some()
+        let unrated = match kind {
+            SourceKind::FreeToGame => true,
+            SourceKind::FDroid | SourceKind::Repo => self.platform.runs_android(),
+            _ => false,
+        };
+        unrated && self.parental.family_mode && self.parental.up_to_age.is_some()
     }
 
     /// Is this source asked in a search? Those of this device; and, when everything is
