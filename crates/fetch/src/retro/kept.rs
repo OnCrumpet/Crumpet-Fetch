@@ -207,6 +207,34 @@ mod tests {
         std::fs::remove_dir_all(here).unwrap();
     }
 
+    /// What each app did once, and which program of a folder's starts its game, reach the other.
+    #[test]
+    fn what_two_apps_took_over_and_chose_for_a_file_is_both_kept() {
+        let here = folder("taken");
+        let file = here.join("own-games.json");
+        let mut one = Kept::default();
+        let mut one_was = one.clone();
+        one.add(Path::new("/games/a"));
+        one.save_beside(&file, &mut one_was).unwrap();
+        let mut two = Kept::open(&file).0;
+        let mut two_was = two.clone();
+        assert!(one.take_over("games", &paths(&["/games/old"])));
+        one.files.insert("/games/a/Tide".into(), "/games/a/Tide/TIDE.EXE".into());
+        assert!(two.take_over("market", &paths(&["/games/older"])));
+        two.files.insert("/games/a/Moss".into(), "/games/a/Moss/MOSS.EXE".into());
+        one.save_beside(&file, &mut one_was).unwrap();
+        two.save_beside(&file, &mut two_was).unwrap();
+        assert_eq!(two.files.len(), 2, "{:?}", two.files);
+        // A folder that was removed since does not come back with either's next start.
+        let mut next = Kept::open(&file).0;
+        next.remove(Path::new("/games/old"));
+        next.remove(Path::new("/games/older"));
+        assert!(!next.take_over("games", &paths(&["/games/old"])));
+        assert!(!next.take_over("market", &paths(&["/games/older"])));
+        assert_eq!(next.folders, paths(&["/games/a"]));
+        std::fs::remove_dir_all(here).unwrap();
+    }
+
     #[test]
     fn what_another_app_saves_while_this_one_waits_for_its_turn_is_kept() {
         let here = folder("turn");

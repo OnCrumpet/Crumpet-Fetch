@@ -242,6 +242,40 @@ fn upgrade_then_remove() {
     );
 }
 
+/// While another app installs a game from itch.io nothing of it is removed, and it is not said
+/// to be: without its entry nothing would lead to the game any more.
+#[test]
+fn a_game_from_itch_that_could_not_be_removed_stays_in_the_library() {
+    let home = home();
+    let id = "itch:quill/kite";
+    let dirs = crumpet_fetch::dirs::Dirs::for_current_user();
+    let own = crumpet_fetch_install::winrun::folder_for_app(&dirs, id, None);
+    let own = home.join("Applications/itch").join(own.file_name().unwrap());
+    std::fs::create_dir_all(own.join("game")).unwrap();
+    std::fs::write(own.join("start.sh"), "").unwrap();
+    std::fs::write(own.join("game/save.dat"), "forty hours").unwrap();
+    // (Any installed app, for a library to write this one into.)
+    let install = ["--demo", "--as", "linux-x64-arch", "install", "github:tidewave/tidewave"];
+    assert!(run_in(&home, &install).status.success());
+    let file = find(&home, "demo-library.json").expect("the library");
+    let mut library: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let entry = &mut library["library"][0];
+    (entry["id"], entry["name"]) = (id.into(), "Kite".into());
+    entry["path"] = own.join("start.sh").display().to_string().into();
+    std::fs::write(&file, library.to_string()).unwrap();
+
+    let turn = crumpet_fetch::turn::Turn::now(&own).unwrap();
+    let remove = || run_in(&home, &["--demo", "--as", "linux-x64-arch", "remove", id]);
+    let refused = remove();
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && said.contains("It is still here"), "{said}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains(id) && own.join("game/save.dat").is_file());
+    drop(turn);
+    let removed = remove();
+    assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains(id) && !own.exists());
+}
+
 /// What the app checks or asks about before an update is not passed over here: it is left
 /// to the app, and said.
 #[test]
