@@ -195,9 +195,15 @@ impl Mark for Held<'_> {
         self.machine.script(r#"cat "$1" 2>/dev/null || true"#, &[&self.file]) // (not shown)
     }
     fn write(&self, words: &str) -> Result<()> {
-        let script = r#"if [ -z "$2" ]; then rm -f "$1"; exit; fi
-mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1.${2%% *}" && mv -f "$1.${2%% *}" "$1""#; // (not shown)
-        self.machine.script(script, &[&self.file, words]).map(drop)
+        if words.is_empty() {
+            return self.machine.script(r#"rm -f "$1""#, &[&self.file]).map(drop);
+            // (not shown)
+        }
+        // (Read by `cat`, which says of a full disk that it is full. The shell of Debian and
+        // Ubuntu speaks of an "I/O error" there: see `no_room`.)
+        let script = r#"mkdir -p "$(dirname "$1")" && cat > "$1.$2" && mv -f "$1.$2" "$1""#; // (not shown)
+        let who = words.split(' ').next().unwrap_or_default();
+        self.machine.script_reading(script, &[&self.file, who], words).map(drop)
     }
 }
 
@@ -607,7 +613,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             &[&self.home(id)],
         )?; // (not shown)
         let now = self.installed(id)?;
-        let old = self.before(id).ok().filter(|old| old.app.version == to);
+        let old = match self.before(id) {
+            Err(Error::NotFound(_)) => None,
+            old => Some(old?).filter(|old| old.app.version == to),
+        };
         // (It was on its way there already, or another device was quicker.)
         if now.app.version == to && (old.is_none() || mended != Mended::Nothing) {
             return Ok(now);
@@ -701,7 +710,12 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
                 let now = self.installed(id)?;
                 self.undo_copying(&now, tell)
             }
-            Stage::Changing => self.finish_changing(&doing, tell).inspect_err(|_| self.wall_as_it_is(target)),
+            Stage::Changing => self.finish_changing(&doing, tell).inspect_err(|_| {
+                // (The firewall was only opened where it was to be shared.)
+                if target.shared && doing.from.as_ref().is_some_and(|from| !from.shared) {
+                    self.wall_as_it_is(target);
+                }
+            }),
             // (The new version may have been running for days, with nobody to say it had
             // come up: it is asked again, and kept if it does.)
             Stage::Switching => return self.switch_again(&doing, tell),
@@ -843,11 +857,21 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         let Some(doing) = self.doing(id)? else { return self.inside(LET_GO, &[&home]).map(drop) };
         let copied = || self.machine.script(r#"[ ! -d "$1/data.kept" ] || echo yes"#, &[&home]); // (not shown)
         match doing.stage {
-            Stage::GoingBack => self.data_goes_back(&doing),
-            Stage::Switching => not_in_the_middle(self.mend_now(id, &mut |_| true)?),
-            Stage::Installing if !copied()?.trim().is_empty() => self.mend_now(id, &mut |_| true).map(drop),
-            _ => Ok(()),
+            Stage::GoingBack => self.data_goes_back(&doing)?,
+            Stage::Switching => not_in_the_middle(self.mend_now(id, &mut |_| true)?)?,
+            Stage::Copying | Stage::Changing => {}
+            Stage::Installing if !copied()?.trim().is_empty() => {
+                // (Set up on data from an earlier time, and it does not come up: what stays is
+                // that data as it was, and not what this version made of it.)
+                if let Mended::Stuck(_) = self.mend_now(id, &mut |_| true)? {
+                    journal::note("It never came up, so its data is as it was before."); // (not shown)
+                    self.take_away(&doing)?;
+                }
+                return Ok(());
+            }
+            Stage::Installing | Stage::Removing => return Ok(()),
         }
+        self.inside(LET_GO, &[&home]).map(drop)
     }
 
     fn remove_now(&self, id: &str, data_too: bool) -> Result<()> {

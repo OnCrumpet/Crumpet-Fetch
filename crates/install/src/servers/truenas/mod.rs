@@ -896,7 +896,15 @@ impl TrueNas {
         match doing.stage {
             Stage::GoingBack => self.data_goes_back(doing),
             Stage::Switching => not_in_the_middle(self.mend_now(id, &mut |_| true)?),
-            Stage::Installing if !doing.snapshot.is_empty() => self.mend_now(id, &mut |_| true).map(drop),
+            Stage::Installing if !doing.snapshot.is_empty() => {
+                // (Set up on data from an earlier time, and it does not come up: what stays is
+                // that data as it was, and not what this version made of it.)
+                if let Mended::Stuck(_) = self.mend_now(id, &mut |_| true)? {
+                    journal::note("It never came up, so its data is as it was before."); // (not shown)
+                    self.take_back(doing)?;
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

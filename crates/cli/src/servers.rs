@@ -188,23 +188,28 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
         }
         ["mend", _] => {
             let mut what = "Nothing is left unfinished.";
-            let done = journal::keep(|| {
-                match place.mend(id, &mut tell)? {
+            let done = journal::keep(|| match place.mend(id, &mut tell)? {
                 Mended::Nothing | Mended::Finished => Ok(()),
                 Mended::Starting => {
                     what = "The new version is still starting. It is left to it.";
                     Ok(())
                 }
-                Mended::WentBack(why) => Err(Error::Unsupported(format!(
-                    "The new version did not work, so the old one runs again. {why}"
-                ))),
+                Mended::WentBack(why) => {
+                    Err(Error::Unsupported(format!("The new version did not work, so the old one runs again. {why}")))
+                }
                 Mended::TakenOff(why) => {
                     Err(Error::Unsupported(format!("It did not start, so it was taken off again. {why}")))
                 }
-                Mended::Stuck(why) => Err(Error::Unsupported(format!(
-                    "It does not run. \"server back {id}\" goes back to the version before, \"server remove {id}\" removes it. {why}"
-                ))),
-            }
+                Mended::Stuck(why) => {
+                    let earlier = place.find(id)?.is_some_and(|found| found.before.is_some());
+                    let next = match earlier {
+                        true => format!("\"server back {id}\" goes back to the version before."),
+                        false => {
+                            format!("\"server remove {id}\" removes it. Data it had from before stays as it was then.")
+                        }
+                    };
+                    Err(Error::Unsupported(format!("It does not run. {next} {why}")))
+                }
             });
             (done, what)
         }

@@ -76,10 +76,10 @@ const CUT: &str = r#"#!/bin/sh
 if [ -f "$STATE/left" ]; then
   read -r left < "$STATE/left"
   if [ "$left" -le 0 ]; then
-    # (`rm` got as far as the library.)
+    # (`rm` got as far as the files, and the folders are left.)
     if [ "${0##*/}" = rm ]; then
-      for one; do for lib in "$one"/main/config/library "$one"/data/main/config/library; do
-        if [ -f "$lib" ]; then PATH="${PATH#*:}" rm -f "$lib"; fi
+      for one; do for at in "$one"/main/config "$one"/data/main/config; do
+        if [ -d "$at" ]; then PATH="${PATH#*:}" rm -f "$at/library" "$at/version"; fi
       done; done
     fi
     : > "$STATE/cut"; kill -9 "$PPID"; exit 1
@@ -236,7 +236,12 @@ impl Machine for Box_ {
         let full = full && writes && self.root.join("data/crumpet/servers/.aside").exists();
         if full || no_room.is_some_and(|with| input.contains(with)) {
             *no_room = None;
-            let stderr = "sh: 1: cannot create it: No space left on device".into();
+            // (In the words of `cat`, and of the shell of Debian for what it writes itself.)
+            let stderr = match input.is_empty() {
+                true => "sh: 1: printf: I/O error",
+                false => "cat: write error: No space left on device",
+            };
+            let stderr = stderr.into();
             return Ok(Output { code: 2, stdout: String::new(), stderr });
         }
         std::mem::drop(no_room);
@@ -877,4 +882,30 @@ fn a_folder_is_chosen_from_those_that_are_there() {
     let (at, names) = computer.folders_in(&films).unwrap();
     assert!(at == films && names == ["art house", "Series"]);
     assert!(computer.folders_in("/no/such/place").is_err());
+}
+
+/// Set up again on its data from before, cut off, and found long after not to come up: removed
+/// then, what stays is the data as it was, also for a version that would start on the other.
+#[test]
+fn removed_when_it_never_came_up_it_leaves_the_data_from_before() {
+    let here = Box_::with("never-up", '1');
+    let podman = here.podman();
+    let file = here.home().join("doing.json");
+    let cut = (1..200).find(|cuts| {
+        podman.remove("jellyfin", false).unwrap();
+        here.cut_after(Some(*cuts));
+        let _ = podman.install(&jellyfin('9'), &Default::default(), &mut |_| true);
+        here.cut_after(None);
+        file.exists() && here.kept().1 == "spoiled"
+    });
+    assert!(cut.is_some());
+    let mut doing: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    doing["since"] = 1_700_000_000.into();
+    std::fs::write(&file, doing.to_string()).unwrap();
+    assert!(matches!(podman.mend("jellyfin", &mut |_| true).unwrap(), Mended::Stuck(_)));
+    podman.remove("jellyfin", false).unwrap();
+    assert!(podman.find("jellyfin").unwrap().is_none() && podman.kept("jellyfin").unwrap());
+    podman.install(&jellyfin('9'), &Default::default(), &mut |_| true).unwrap_err();
+    podman.install(&jellyfin('2'), &Default::default(), &mut |_| true).unwrap();
+    assert_eq!(here.kept(), ("2".into(), "mine".into()));
 }

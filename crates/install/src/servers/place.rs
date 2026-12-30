@@ -9,6 +9,7 @@ use super::{account, Found, Installed, Machine, Mended, Podman, Ready, State, St
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::servers::Server;
+use crumpet_fetch::told::{Action, Told};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -201,6 +202,9 @@ struct Made {
     kept: BTreeSet<String>,
     lacks_podman: bool,
     nas: bool,
+    away: bool,
+    wants_password: bool,
+    let_go: usize,
 }
 
 impl Pretend {
@@ -219,6 +223,34 @@ impl Pretend {
     pub fn fails(&self, id: &str) {
         if let Some(found) = self.made().apps.get_mut(id) {
             found.state = State::Failed;
+        }
+    }
+
+    /// It does not answer any more, or does again.
+    pub fn away(&self, away: bool) {
+        self.made().away = away;
+    }
+
+    /// The next time sharing is changed, that is done but for the firewall, which its
+    /// administrator's password is wanted for.
+    pub fn wants_password(&self) {
+        self.made().wants_password = true;
+    }
+
+    /// How often it was asked to forget the key of the device that asks.
+    pub fn let_go_of(&self) -> usize {
+        self.made().let_go
+    }
+
+    /// As if the app had been set up anew: whoever had an account in it has none.
+    pub fn loses_owner(&self, id: &str) {
+        self.made().owners.remove(id);
+    }
+
+    fn answers(&self) -> Result<()> {
+        match self.made().away {
+            true => Err(Told::new("That computer doesn't answer.").into()),
+            false => Ok(()),
         }
     }
 
@@ -247,16 +279,20 @@ impl Pretend {
 
 impl Place for Pretend {
     fn ready(&self) -> Result<Ready> {
+        self.answers()?;
         let lacked = std::mem::take(&mut self.made().lacks_podman);
         Ok(if lacked { Ready::NeedsPodman } else { Ready::Yes })
     }
     fn list(&self) -> Result<Vec<Found>> {
+        self.answers()?;
         Ok(self.made().apps.values().cloned().collect())
     }
     fn find(&self, id: &str) -> Result<Option<Found>> {
+        self.answers()?;
         Ok(self.made().apps.get(id).cloned())
     }
     fn install(&self, app: &Server, folders: &Folders, tell: Tell) -> Result<Installed> {
+        self.answers()?;
         Pretend::download(app, tell)?;
         tell(Step::Starting);
         let mut installed = Installed::of(app.clone(), app.port);
@@ -273,6 +309,7 @@ impl Place for Pretend {
         Ok(installed)
     }
     fn update(&self, app: &Server, tell: Tell) -> Result<Updated> {
+        self.answers()?;
         let old = self.find(&app.id)?.ok_or_else(|| Error::NotFound(app.id.clone()))?.installed;
         if old.app.same_images(app) {
             return Ok(Updated::Same);
@@ -288,6 +325,7 @@ impl Place for Pretend {
         Ok(Updated::Yes)
     }
     fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
+        self.answers()?;
         let old = self.made().before.remove(id).filter(|old| old.app.version == to);
         let old = old.ok_or_else(|| Error::NotFound(id.into()))?;
         tell(Step::GoingBack);
@@ -300,15 +338,23 @@ impl Place for Pretend {
         Ok(Mended::Nothing)
     }
     fn share(&self, id: &str, shared: bool, _: Tell) -> Result<Installed> {
-        self.change(id, |found| found.installed.shared = shared)
+        self.answers()?;
+        let changed = self.change(id, |found| found.installed.shared = shared)?;
+        match std::mem::take(&mut self.made().wants_password) {
+            true => Err(Told::new("Your password on that computer is needed for this.").action(Action::Password).into()),
+            false => Ok(changed),
+        }
     }
     fn give_folders(&self, id: &str, folders: &Folders, _: Tell) -> Result<Installed> {
+        self.answers()?;
         self.change(id, |found| found.installed.folders = folders.clone())
     }
     fn turn(&self, id: &str, on: bool, _: Tell) -> Result<Installed> {
+        self.answers()?;
         self.change(id, |found| found.installed.off = !on)
     }
     fn remove(&self, id: &str, data_too: bool) -> Result<()> {
+        self.answers()?;
         let mut made = self.made();
         made.apps.remove(id);
         made.before.remove(id);
@@ -320,12 +366,14 @@ impl Place for Pretend {
         Ok(())
     }
     fn kept(&self, id: &str) -> Result<bool> {
+        self.answers()?;
         Ok(self.made().kept.contains(id))
     }
     fn always_shared(&self) -> bool {
         self.made().nas
     }
     fn address(&self, installed: &Installed) -> Result<String> {
+        self.answers()?;
         Ok(format!("http://127.0.0.1:{}", installed.port)) // (not shown)
     }
     fn address_at_home(&self, installed: &Installed) -> Option<String> {
@@ -333,6 +381,7 @@ impl Place for Pretend {
         // (not shown)
     }
     fn folders_in(&self, at: &str) -> Result<(String, Vec<String>)> {
+        self.answers()?;
         let names: &[&str] = match at {
             "" | "/home/sam" => &["Audiobooks", "Documents", "Music", "Videos"], // (not shown)
             "/home/sam/Videos" => &["Films", "Series"],                          // (not shown)
@@ -343,14 +392,21 @@ impl Place for Pretend {
         let here = if at.is_empty() { "/home/sam" } else { at }; // (not shown)
         Ok((here.into(), names.iter().map(|name| name.to_string()).collect()))
     }
+    fn let_go(&self) -> Result<()> {
+        self.answers()?;
+        self.made().let_go += 1;
+        Ok(())
+    }
     fn get_podman(&self) -> Result<()> {
         self.made().lacks_podman = false;
         Ok(())
     }
     fn has_owner(&self, _: &dyn Http, installed: &Installed) -> Result<bool> {
+        self.answers()?;
         Ok(!account::known(&installed.app) || self.made().owners.contains(&installed.app.id))
     }
     fn make_owner(&self, _: &dyn Http, installed: &Installed, who: &Owner) -> Result<()> {
+        self.answers()?;
         if let Some(problem) = account::problem(&who.name, &who.password) {
             return Err(Error::Unsupported(problem.into()));
         }

@@ -779,3 +779,28 @@ fn a_download_can_be_called_off() {
     assert_eq!(steps[0], Step::Downloading(all / 100 * 50, all));
     assert_eq!(hold(&nas.0).datasets.keys().collect::<Vec<_>>(), ["tank/crumpet"]);
 }
+
+#[test]
+fn removed_when_it_never_came_up_it_leaves_the_data_from_before() {
+    let nas = Nas::with('1');
+    let place = nas.place();
+    let cut = (1..200).find(|cuts| {
+        place.remove("jellyfin", false).unwrap();
+        nas.cut_after(Some(*cuts), false);
+        let _ = place.install(&jellyfin('9'), &Default::default(), &mut yes);
+        nas.cut_after(None, false);
+        match place.notes("jellyfin").unwrap().unwrap().doing {
+            Some(mut doing) if doing.stage == Stage::Installing && nas.kept().1 == "spoiled" => {
+                doing.since = 1_700_000_000;
+                place.alone("jellyfin", || place.set_doing(&doing)).unwrap();
+                true
+            }
+            _ => false,
+        }
+    });
+    assert!(cut.is_some());
+    assert!(matches!(place.mend("jellyfin", &mut yes).unwrap(), Mended::Stuck(_)));
+    place.remove("jellyfin", false).unwrap();
+    assert!(place.find("jellyfin").unwrap().is_none() && place.kept("jellyfin").unwrap());
+    assert_eq!(nas.kept().1, "mine");
+}
