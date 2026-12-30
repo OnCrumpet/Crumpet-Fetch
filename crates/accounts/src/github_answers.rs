@@ -18,9 +18,9 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::{url_encode, Http};
 use serde::{Deserialize, Serialize};
 
-/// Identifies the app to GitHub. Not a secret (see `github_login::CLIENT_ID`). Empty until
-/// it is registered: nothing can be sent before that, and answers wait on the device.
-pub const CLIENT_ID: &str = "";
+/// Identifies the app ("Crumpet Market Answers", <https://github.com/apps/crumpet-market-answers>)
+/// to GitHub. Not a secret (see `github_login::CLIENT_ID`).
+pub const CLIENT_ID: &str = "Iv23liAn2cOxxcDy9I5O";
 
 /// Where the person sees what they allowed, and can take it back.
 pub const ALLOWED: &str = "https://github.com/settings/apps/authorizations";

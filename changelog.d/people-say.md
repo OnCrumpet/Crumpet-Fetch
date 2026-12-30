@@ -4,5 +4,4 @@
   posts the answer under their GitHub name (`works_with::send`). An app enough people say
   works on a TV or a handheld counts as one there (`AppSummary::suits_here`, `fit_here`).
 - A sign-in to GitHub that can only post those answers
-  (`crumpet_fetch_accounts::github_answers`), renewed by itself. [Not usable yet: its
-  client id is still to come.]
+  (`crumpet_fetch_accounts::github_answers`), renewed by itself.
