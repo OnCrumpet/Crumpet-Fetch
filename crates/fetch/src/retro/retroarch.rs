@@ -215,6 +215,21 @@ fn named(folder: &Path, end: &str) -> Vec<(String, PathBuf)> {
     found
 }
 
+/// Is this a program for Windows of 32 bits? (Its header says: Microsoft's "PE Format".)
+fn is_of_32_bits(program: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let machine = || -> std::io::Result<[u8; 6]> {
+        let mut file = std::fs::File::open(program)?;
+        let (mut at, mut says) = ([0; 4], [0; 6]);
+        file.seek(SeekFrom::Start(0x3c))?;
+        file.read_exact(&mut at)?;
+        file.seek(SeekFrom::Start(u32::from_le_bytes(at).into()))?;
+        file.read_exact(&mut says)?;
+        Ok(says)
+    };
+    machine().is_ok_and(|says| says == *b"PE\0\0\x4c\x01") // (not shown)
+}
+
 impl RetroArch {
     /// The RetroArch here; of two, the one that has more cores.
     pub fn find(places: &Places) -> Option<RetroArch> {
@@ -276,6 +291,9 @@ impl RetroArch {
         };
         let of = Kept { on: On::Windows, base: folder, papers: folder, whole: &whole, inside: folder, more: &[] };
         let mut found = Self::with(places, of);
+        if is_of_32_bits(&program) {
+            found.cores_at = None; // (It loads none of the cores fetched here.)
+        }
         found.program = program;
         Some(found)
     }
@@ -403,7 +421,8 @@ impl RetroArch {
             let first = first.copied().unwrap_or_default();
             let noted = noted(&first).map(|core| core.title.clone());
             let ending = self.on.core();
-            let may = self.fetches_cores && !first.is_empty() && systems::is_free(first);
+            // (A folder that is not said in full would be one beside whatever is running.)
+            let may = self.fetches_cores && self.cores_in.has_root() && !first.is_empty() && systems::is_free(first);
             let fetch = self.cores_at.clone().filter(|_| may);
             return Err(NoCore {
                 system: game.system,

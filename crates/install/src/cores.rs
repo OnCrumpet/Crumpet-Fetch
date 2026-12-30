@@ -16,6 +16,7 @@ use crumpet_fetch::told::Told;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The most a core may be, unpacked. (The largest, MAME's, was about 400 MB.)
 const LARGEST: u64 = 1 << 30;
@@ -39,6 +40,7 @@ pub fn fetch(
     let own = std::process::id();
     let packed = core.into.join(format!(".{packed_name}.{own}"));
     let fresh = core.into.join(format!(".{}.{own}", core.file));
+    clear_left(&core.into, &core.file);
     let done = http
         .download(&format!("{}{packed_name}", core.from), &packed, progress)
         .and_then(|_| unpack(&packed, &core.file, crc, &fresh))
@@ -46,6 +48,21 @@ pub fn fetch(
     let _ = std::fs::remove_file(&packed);
     let _ = std::fs::remove_file(&fresh);
     done
+}
+
+/// What a fetch that was cut off left there, a day ago or more: another may be going now.
+fn clear_left(folder: &Path, file: &str) {
+    let day = Duration::from_secs(24 * 3600);
+    let old = |entry: &std::fs::DirEntry| {
+        let changed = entry.metadata().and_then(|about| about.modified()).ok();
+        changed.and_then(|at| at.elapsed().ok()).is_some_and(|age| age > day)
+    };
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_str().is_some_and(|name| name.starts_with(&format!(".{file}.")));
+        if ours && old(&entry) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// What the list says the core's CRC-32 is. Its lines are "2026-12-29 cedfd54e mesen_libretro.so.zip".
@@ -143,6 +160,13 @@ mod tests {
         fetch(server.clone(), &core, &mut |_, _| true).unwrap();
         assert_eq!(std::fs::read(core.into.join("moss_libretro.so")).unwrap(), b"plays moss");
         assert_eq!(left(&core), ["moss_libretro.so"], "and nothing else is left there");
+        // What was left by one that was cut off goes, and what one is fetching now stays.
+        let old = std::fs::File::create(core.into.join(".moss_libretro.so.zip.1")).unwrap();
+        old.set_modified(std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600)).unwrap();
+        std::fs::write(core.into.join(".moss_libretro.so.zip.2"), b"").unwrap();
+        fetch(server.clone(), &core, &mut |_, _| true).unwrap();
+        assert!(!left(&core).contains(&".moss_libretro.so.zip.1".into()) && left(&core).len() == 2);
+        std::fs::remove_file(core.into.join(".moss_libretro.so.zip.2")).unwrap();
         // Stopped: what was there stays.
         assert!(matches!(fetch(server.clone(), &core, &mut |_, _| false), Err(Error::Cancelled)));
         assert_eq!(left(&core), ["moss_libretro.so"]);

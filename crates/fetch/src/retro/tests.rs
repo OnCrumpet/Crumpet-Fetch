@@ -253,6 +253,33 @@ mod started {
         assert!(fetch.into.ends_with("home/cores"), "where its settings say: {fetch:?}");
     }
 
+    fn found_on(on: On, folder: &Folder) -> Option<RetroArch> {
+        let [home, config, root] = ["home", "roaming", "root"].map(|name| folder.0.join(name));
+        let programs = [folder.0.join("bin")];
+        let flatpak = Path::new("flatpak");
+        let places =
+            Places { home: &home, config: &config, flatpak_roots: &[], flatpak, programs: &programs, root: &root };
+        RetroArch::find_on(on, &places)
+    }
+
+    #[test]
+    fn a_core_is_not_fetched_for_a_retroarch_that_could_not_load_it() {
+        let games = Folder::new("bits-games");
+        games.put("Tidewater.sfc", b"");
+        let fetches = |bits: &[u8], cores: &str| {
+            let folder = Folder::new("bits");
+            let mut program = vec![0; 0x40];
+            program[0x3c] = 0x40;
+            program.extend([b"PE\0\0", bits].concat());
+            folder.put("root/RetroArch/retroarch.exe", &program);
+            folder.put("root/RetroArch/retroarch.cfg", format!("libretro_directory = \"{cores}\"\n").as_bytes());
+            let found = found_on(On::Windows, &folder).unwrap();
+            found.start(&game(&games), false).unwrap_err().fetch.is_some()
+        };
+        assert!(fetches(b"\x64\x86", ":\\cores") && !fetches(b"\x4c\x01", ":\\cores"));
+        assert!(!fetches(b"\x64\x86", "cores"), "nor into a folder that nobody can tell");
+    }
+
     #[test]
     fn a_core_that_may_not_be_used_to_earn_is_never_fetched_for_somebody() {
         let games = Folder::new("free-games");
@@ -302,14 +329,7 @@ mod started {
         let shelf = look(std::slice::from_ref(&games.0));
         let (orbit, tide) = (&shelf.games[0], &shelf.games[1]);
         let folder = Folder::new("others");
-        let find = |on: On| {
-            let [home, config, root] = ["home", "roaming", "root"].map(|name| folder.0.join(name));
-            let programs = [folder.0.join("bin")];
-            let flatpak = Path::new("flatpak");
-            let places =
-                Places { home: &home, config: &config, flatpak_roots: &[], flatpak, programs: &programs, root: &root };
-            RetroArch::find_on(on, &places)
-        };
+        let find = |on: On| found_on(on, &folder);
         let note = |name: &str| {
             format!("database = \"Sony - PlayStation\"\nsupported_extensions = \"chd\"\ncorename = \"{name}\"\nfirmware_count = 1\nfirmware0_path = \"one.bin\"\n")
         };
