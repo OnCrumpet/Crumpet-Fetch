@@ -570,7 +570,7 @@ mod tests {
     /// A computer with an SSH of its own, on this one: it lets in who has the password, or a
     /// key on its list, and runs what it is told in its own home folder. It says that it is a
     /// Linux, whatever the tests run on: everything on this side of the connection is tried on a
-    /// Mac too, and what is done on the other side to get in and out is plain `sh`.
+    /// Mac too, and what is done on the other side to get in and out works there as well.
     struct Cellar {
         home: PathBuf,
         address: String,
@@ -872,8 +872,9 @@ mod tests {
         // Called off: stopped over there too.
         let file = there.home.join("still");
         let script = format!("n=0; while :; do n=$((n+1)); echo $n > '{}'; sleep 0.05; done", file.display());
+        // (Not before it has begun, or there would be nothing to see it stop by.)
         let started = std::time::Instant::now();
-        let going = || started.elapsed() < Duration::from_millis(600);
+        let going = || started.elapsed() < Duration::from_millis(if file.exists() { 600 } else { 10_000 });
         assert!(matches!(far.run(&["sh", "-c", &script], "", &going), Err(Error::Cancelled)));
         // (It writes twenty times a second: the same for this long, and it is over.)
         until("it stops", || {
