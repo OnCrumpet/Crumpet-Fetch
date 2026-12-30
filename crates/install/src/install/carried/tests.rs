@@ -638,7 +638,7 @@ fn of_two_saves_from_two_folders_the_newest_is_read() {
         let (newest, other) = if inner > outer { ("inner", "outer") } else { ("outer", "inner") };
         assert_eq!(
             place.all(),
-            [format!("7/run=two"), format!("7/saves/one (older)={other}"), format!("7/saves/one={newest}")]
+            ["7/run=two".to_string(), format!("7/saves/one (older)={other}"), format!("7/saves/one={newest}")]
         );
     }
 }
