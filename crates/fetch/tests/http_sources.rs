@@ -988,7 +988,7 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     assert_eq!(hits[0].id, AppId::new(SourceKind::Snap, "vlc"));
     assert_eq!((hits[0].name.as_str(), hits[0].author.as_str()), ("VLC", "VideoLAN"));
     // Filed under Crumpet Market's kind for the Snap Store's "photo-and-video".
-    assert_eq!(hits[0].categories, ["graphics"]);
+    assert_eq!(hits[0].categories, ["photos"]);
     let release = &source.releases("vlc").unwrap()[0];
     assert!(!release.version.is_empty() && release.assets[0].size > 0);
     assert_eq!(release.assets[0].info.as_ref().unwrap().format, crumpet_fetch::asset::Format::SnapStore);
@@ -1577,8 +1577,11 @@ fn a_google_play_page_is_read_and_google_play_is_never_searched() {
     assert_eq!(app.downloads, Some(100_000_000));
     assert_eq!(app.popularity, Some(100_000_000));
     assert_eq!((app.min_age, app.adult), (Some(10), false), "\"Everyone 10+\", as its page says");
-    // Its page files it under Google Play's "GAME_ARCADE".
-    assert_eq!((app.categories.as_slice(), app.game_kind), (&["games"][..], Some("arcade")));
+    // Categories take nothing from it: neither the word its page files an app under, nor
+    // its lists, which its terms keep for personal, non-commercial use.
+    assert_eq!((app.categories.as_slice(), app.game_kind), (&[][..], None));
+    assert!(crumpet_fetch::categories::ALL.iter().all(|kind| !source.lists_kind(kind.key)));
+    assert!(source.browse("games", None, 10).is_none());
     assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
     let release = &source.releases("com.mojang.minecraftpe").unwrap()[0];
     assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");
@@ -2189,6 +2192,50 @@ fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
     // Named by the entry: one app, wherever it is found.
     assert_eq!(on("macos-arm64", "tern"), [["github:harbour/tern", "brew:tern"]]);
     assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
+}
+
+/// Flathub's lists are wider than a category: what is filed elsewhere is left out and
+/// another page read to make up for it, and what only says it of itself is found by the
+/// category's words, unless it is a game or a browser.
+#[test]
+fn a_category_leaves_out_what_flathub_files_elsewhere() {
+    use crumpet_fetch::source::{flathub::Flathub, Source};
+    let hit = |id: &str, main: &str, sub: &str, says: &str, installs: u32| {
+        format!(
+            r#"{{"app_id":"org.example.{id}","name":"{id}","summary":"{says}","main_categories":"{main}","sub_categories":["{sub}"],"installs_last_month":{installs}}}"#
+        )
+    };
+    let hits = |all: &[String]| format!(r#"{{"hits":[{}]}}"#, all.join(","));
+    let found = hits(&[
+        hit("Said", "utility", "", "A VPN for everyone", 5000),
+        hit("Played", "game", "ArcadeGame", "Escape the VPN", 9000),
+        hit("Unknown", "utility", "", "A VPN nobody uses", 3),
+        hit("Unrelated", "utility", "", "A clock", 9000),
+    ]);
+    let server = Server::start(vec![("/fh/search?locale=en", Reply::json(&found))]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said"]);
+    assert_eq!(list[0].categories[0], "privacy");
+    let asked: Vec<String> = server.requests().iter().map(|(path, _)| path.clone()).collect();
+    let page = asked.iter().find(|path| path.contains("/collection/category/")).unwrap().clone();
+
+    let first = hits(&[
+        hit("Vault", "utility", "Security", "Keeps passwords", 900),
+        hit("Chatty", "network", "Chat", "Talk", 8000),
+    ]);
+    let second = hits(&[hit("Keyring", "utility", "Security", "Keeps keys", 700)]);
+    let next = page.replace("page=1&", "page=2&");
+    let server = Server::start(vec![
+        (page.as_str(), Reply::json(&first)),
+        (next.as_str(), Reply::json(&second)),
+        ("/fh/search?locale=en", Reply::json(&found)),
+    ]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said", "Vault", "Keyring"], "the most installed first, and no chat");
 }
 
 /// A tag asks each store what it files under it: Steam by the tag's number, leaving out

@@ -3,6 +3,7 @@
 //! screenshots run with no network, while exercising the real parsing and filtering
 //! code. None of these projects exist.
 
+pub mod books;
 pub mod watch;
 
 use crate::error::{Error, Result};
@@ -1252,7 +1253,7 @@ fn meadow_says(question: &str) -> Option<String> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
-        if let Some(answer) = watch::get(url) {
+        if let Some(answer) = books::get(url).or_else(|| watch::get(url)) {
             return answer;
         }
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1527,7 +1528,14 @@ impl Http for DemoHttp {
             }
             if rest.starts_with("category/") {
                 let tool = FLATPAKS.iter().min_by_key(|a| a.installs).filter(|_| rest.starts_with("category/Utility"));
-                let hits: Vec<Value> = tool.into_iter().map(flatpak_hit).collect();
+                // (Filed there, as all that Flathub lists under a kind is.)
+                let as_a_tool = |app: &DemoFlatpak| {
+                    let mut hit = flatpak_hit(app);
+                    hit["main_categories"] = json!("utility");
+                    hit["sub_categories"] = json!([]);
+                    hit
+                };
+                let hits: Vec<Value> = tool.into_iter().map(as_a_tool).collect();
                 return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
             }
             // Popular: most installed first. The other lists: the same apps, turned round.
@@ -1694,6 +1702,9 @@ impl Http for DemoHttp {
     /// lets anyone in but "nobody", takes every torrent and has each half fetched,
     /// and its one plugin finds one torrent for any search.
     fn talk(&self, url: &str, form: &str, _cookie: &str) -> Result<(String, Option<String>)> {
+        if let Some(answer) = books::talk(url, form) {
+            return answer;
+        }
         let Some(what) = url.strip_prefix(QBITTORRENT).and_then(|rest| rest.strip_prefix("/api/v2/")) else {
             return Err(Error::NotFound(url.to_string()));
         };
@@ -1807,7 +1818,7 @@ impl Http for DemoHttp {
     }
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
-        if let Some(answer) = watch::signed(url, authorization) {
+        if let Some(answer) = books::signed(url, authorization).or_else(|| watch::signed(url, authorization)) {
             return answer;
         }
         // What was bought at the made-up store, told to whoever signed in there.
@@ -1895,6 +1906,9 @@ impl Http for DemoHttp {
     }
 
     fn get_private(&self, url: &str) -> Result<String> {
+        if let Some(answer) = books::private(url) {
+            return answer;
+        }
         if url.starts_with(watch::SERVER) {
             return self.get(url);
         }
@@ -1997,6 +2011,9 @@ impl Http for DemoHttp {
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        if let Some(answer) = books::sent(url, body) {
+            return answer;
+        }
         if url.starts_with("https://flathub.org/api/v2/search") {
             let query = serde_json::from_str::<Value>(body)
                 .ok()
@@ -2108,7 +2125,7 @@ impl Http for DemoHttp {
             return Ok(hex(&Sha256::digest(b"")));
         }
         // The made-up movies' posters.
-        if let Some(bytes) = watch::picture(url) {
+        if let Some(bytes) = books::picture(url).or_else(|| watch::picture(url)) {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -2272,7 +2289,7 @@ pub fn index() -> Index {
         tv_only: false,
         files: vec![],
     }));
-    Index { apps }
+    Index { apps, tv_row_only: false }
 }
 
 /// Arch's news feed in the demo (see `news`).

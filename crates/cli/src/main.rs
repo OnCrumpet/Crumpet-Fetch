@@ -11,6 +11,7 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod books;
 mod mcp;
 mod meta;
 mod plugins;
@@ -98,6 +99,18 @@ COMMANDS:
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
+    books books|audiobooks|comics [page]
+                           What most people read or listen to: books, free audiobooks,
+                           manga and webcomics
+    books find books|audiobooks|comics <words>
+    books show <id>        One of them, with where it is (comic:mu-13015731700)
+    books follow <id|address>
+                           Follow a series at WEBTOON
+    books new              New episodes of the series you follow
+    books on <address> [name]
+                           What is on your own book server (Audiobookshelf, Kavita, Komga,
+                           Calibre and others), with your password in BOOKS_PASSWORD
+    books free             What free libraries have added last
     watch                  The streaming services there are (Netflix, Disney+, ...)
     watch front            A front page of them, as an app would show it
     watch on <service> [movies|shows] [newest] [buy] [page]
@@ -132,6 +145,7 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
+    HARDCOVER_KEY          Your own Hardcover key (hardcover.app), for `books` to find any book
     STREAMING_KEY          Your own key for the Streaming Availability API, for `watch` (developers.movieofthenight.com)
 ";
 
@@ -360,6 +374,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("discover") => {
+            // (The order is by the stores' own numbers, asked for once a day.)
+            if !demo {
+                catalog.load_charts(&dirs.cache);
+            }
             discover(&catalog);
             Ok(())
         }
@@ -433,6 +451,9 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
+        Some("books") if !demo => {
+            books::run(catalog.http().as_ref(), &dirs.cache, &dirs.config, catalog_language, family, &args[1..])
+        }
         Some("watch") if !demo => {
             watch::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
         }

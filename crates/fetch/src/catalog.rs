@@ -3,6 +3,7 @@
 //! exactly can this machine install from this app?
 
 use crate::asset::classify;
+use crate::charts::Charts;
 use crate::compat::evaluate;
 use crate::error::{Error, Result};
 use crate::http::Http;
@@ -69,7 +70,7 @@ pub const OPERATING_SYSTEMS: &str = "Operating systems";
 
 pub struct Catalog {
     pub platform: Platform,
-    sources: Vec<Arc<dyn Source>>,
+    pub(crate) sources: Vec<Arc<dyn Source>>,
     index: Index,
     http: Arc<dyn Http>,
     /// How many search hits per source get their releases checked. Each check is one
@@ -113,7 +114,7 @@ pub struct Catalog {
     ages_matter: Arc<std::sync::atomic::AtomicBool>,
     /// What only an app's own page says of its age, as far as it was asked for in Family
     /// mode, and when (see [`Catalog::look_up_ages`]). None: there was no answer.
-    ages: std::sync::Mutex<std::collections::HashMap<AppId, KnownAge>>,
+    pub(crate) ages: std::sync::Mutex<std::collections::HashMap<AppId, KnownAge>>,
     /// The games the person's GOG account owns, shared with the GOG source: for
     /// these it offers the installer itself, not only GOG's page.
     gog_owned: Arc<std::sync::RwLock<Vec<u64>>>,
@@ -137,10 +138,16 @@ pub struct Catalog {
     /// Star ratings, once loaded, and the catalog that links packages to rated ids.
     /// Shared, so a rebuilt catalog keeps what an earlier one fetched.
     ratings: Arc<std::sync::RwLock<Option<Rated>>>,
+    /// How widely each app is used, by the public numbers (see `charts`): the bundled
+    /// ones until [`Catalog::load_charts`]. Shared like the ratings.
+    charts: Arc<std::sync::RwLock<Arc<Charts>>>,
+    /// The last days' picks, once read from their file (see `picks`).
+    pub(crate) picks_kept: std::sync::Mutex<Option<crate::picks::Kept>>,
     /// Where the distribution's AppStream catalog is (empty in the demo and tests).
     pub appstream_dirs: Vec<std::path::PathBuf>,
     /// The home page's rows as last worked out, with what they were worked out from
-    /// (the sources in use, and whether the essentials are shown). The page is redrawn
+    /// (the sources in use, the stores' numbers, and whether what is most used is shown).
+    /// The page is redrawn
     /// often and a search looks at it too; the rows only change when those do.
     featured_cache: std::sync::Mutex<Option<FeaturedRows>>,
     /// The person's language, shared with the sources that have texts in several
@@ -199,6 +206,7 @@ type Told = std::sync::Mutex<std::collections::HashMap<String, (std::time::Insta
 struct FeaturedRows {
     sources: Vec<SourceKind>,
     essentials: bool,
+    charts: Arc<Charts>,
     rows: Vec<Section>,
 }
 
@@ -449,6 +457,8 @@ impl Catalog {
             built_in: Vec::new(),
             android_here: Default::default(),
             ratings: Arc::default(),
+            charts: Arc::new(std::sync::RwLock::new(Arc::new(Charts::bundled()))),
+            picks_kept: Default::default(),
             appstream_dirs: Vec::new(),
         }
     }
@@ -520,6 +530,8 @@ impl Catalog {
             built_in: Vec::new(),
             android_here: Default::default(),
             ratings: Arc::default(),
+            charts: Arc::new(std::sync::RwLock::new(Arc::new(Charts::bundled()))),
+            picks_kept: Default::default(),
             appstream_dirs: Vec::new(),
         }
     }
@@ -596,6 +608,7 @@ impl Catalog {
         // The other F-Droid-format repositories, as built in until the client says
         // what the person chose (`use_repositories`).
         catalog.repos_cache = Some(cache_dir.clone());
+        catalog.charts = Arc::new(std::sync::RwLock::new(Arc::new(Charts::last_kept(&cache_dir))));
         catalog.stores_at = Some(crate::source::signed::Places {
             lists: cache_dir.join("stores"),
             learned: dirs.config.join("stores"),
@@ -960,7 +973,7 @@ impl Catalog {
     }
 
     /// Those that the lists of well-known apps may pick from (see `essentials`).
-    fn to_pick_from(&self) -> Vec<SourceKind> {
+    pub(crate) fn to_pick_from(&self) -> Vec<SourceKind> {
         crate::essentials::to_pick_from(&self.active_sources(), &self.platform)
     }
 
@@ -990,13 +1003,17 @@ impl Catalog {
     /// The rows as they are kept, for everyone alike.
     fn picks(&self, wait: bool) -> Vec<Section> {
         let active = self.to_pick_from();
+        let charts = self.charts();
         let kept = |cache: &Option<FeaturedRows>| {
             let kept = cache.as_ref()?;
-            (kept.sources == active && kept.essentials == self.essentials).then(|| kept.rows.clone())
+            let same = kept.sources == active && kept.essentials == self.essentials;
+            (same && Arc::ptr_eq(&kept.charts, &charts)).then(|| kept.rows.clone())
         };
         if !wait {
             // (Someone else working them out holds the kept ones: not waited for either.)
-            let Ok(mut cache) = self.featured_cache.try_lock() else { return self.featured_from(&active, false) };
+            let Ok(mut cache) = self.featured_cache.try_lock() else {
+                return self.featured_from(&active, &charts, false);
+            };
             if let Some(rows) = kept(&cache) {
                 return rows;
             }
@@ -1004,9 +1021,10 @@ impl Catalog {
             // too: a source switched on or off would otherwise have every later look at the
             // page work them out again.
             let all = active.iter().all(|kind| self.source(*kind).is_ok_and(|source| source.ready()));
-            let rows = self.featured_from(&active, false);
+            let rows = self.featured_from(&active, &charts, false);
             if all {
-                *cache = Some(FeaturedRows { sources: active, essentials: self.essentials, rows: rows.clone() });
+                *cache =
+                    Some(FeaturedRows { sources: active, essentials: self.essentials, charts, rows: rows.clone() });
             }
             return rows;
         }
@@ -1014,29 +1032,36 @@ impl Catalog {
         if let Some(rows) = kept(&cache) {
             return rows;
         }
-        let rows = self.featured_from(&active, true);
-        *cache = Some(FeaturedRows { sources: active, essentials: self.essentials, rows: rows.clone() });
+        let rows = self.featured_from(&active, &charts, true);
+        *cache = Some(FeaturedRows { sources: active, essentials: self.essentials, charts, rows: rows.clone() });
         rows
     }
 
-    fn featured_from(&self, active: &[SourceKind], wait: bool) -> Vec<Section> {
+    fn featured_from(&self, active: &[SourceKind], charts: &Charts, wait: bool) -> Vec<Section> {
         let mut sections = self.index.sections(&self.platform);
         for s in &mut sections {
             s.apps.retain(|a| active.contains(&a.id.source));
         }
         sections.retain(|s| !s.apps.is_empty());
-        // The names everyone knows come first, in the version this device can use.
+        // What was made for a TV is a fact; which of it comes first is by its numbers.
+        let own_row = crate::index::own_row(self.platform.handheld);
+        if let Some(own) = sections.first_mut().filter(|row| row.title == own_row) {
+            own.apps.sort_by_cached_key(|app| {
+                let score = charts.of_listed(app).score;
+                (std::cmp::Reverse((score * 1_000_000.0) as u32), app.name.to_lowercase())
+            });
+        }
+        // What is most used comes first, in the version this device can use.
         if self.essentials {
             // (What the system's own package manager has is asked of its lists, which
             // are read once: a distribution's package of Firefox before a Windows one.)
             let has = |id: &AppId| {
                 (wait || self.source(id.source).is_ok_and(|source| source.ready())) && self.source_summary(id).is_ok()
             };
-            let rows = crate::essentials::rows_with(active, &self.platform, &has);
+            let rows = crate::essentials::rows_with(active, &self.platform, &has, charts);
             let picked: Vec<Section> = rows.into_iter().map(|(title, apps)| Section { title, apps }).collect();
             // On a TV, what was made for TVs stays on top.
-            let at =
-                usize::from(sections.first().is_some_and(|s| s.title == crate::index::own_row(self.platform.handheld)));
+            let at = usize::from(sections.first().is_some_and(|s| s.title == own_row));
             sections.splice(at..at, picked);
         }
         // Whole systems to put on a computer, which their makers give away: a row
@@ -1056,7 +1081,7 @@ impl Catalog {
         }
         // Websites are among the apps of their kind above; one row is only websites.
         if active.contains(&SourceKind::Web) {
-            sections.push(Section { title: "Web apps".to_string(), apps: crate::source::web::featured() });
+            sections.push(Section { title: "Web apps".to_string(), apps: crate::source::web::featured(charts) });
         }
         // One row per name: the starter list's apps join the row of the same name.
         let mut merged: Vec<Section> = Vec::new();
@@ -1073,8 +1098,8 @@ impl Catalog {
             }
         }
         // What was made for TVs is in its own row and nowhere else: Kodi is not there
-        // and again among the essentials under it.
-        if merged.first().is_some_and(|row| row.title == crate::index::own_row(self.platform.handheld)) {
+        // and again among the most used under it.
+        if merged.first().is_some_and(|row| row.title == own_row) {
             let (tv, rest) = merged.split_at_mut(1);
             for row in rest.iter_mut() {
                 row.apps
@@ -1595,32 +1620,62 @@ impl Catalog {
     /// listed when there is something to put in it: names the store knows itself, or a
     /// source in use that files apps under it.
     pub fn categories(&self) -> Vec<String> {
-        let active = self.active_sources();
+        let (active, charts) = (self.active_sources(), self.charts());
         crate::categories::ALL
             .iter()
             .filter(|category| category.suits(&self.platform))
             .filter(|category| {
                 self.sources.iter().any(|source| self.uses(source.as_ref()) && source.lists_kind(category.key))
-                    || (self.essentials && !category.known(&active, &self.platform).is_empty())
+                    || (self.essentials && !category.known(&active, &self.platform, &charts).is_empty())
                     // Or a recipe that came with the store is filed under it.
                     || (active.contains(&SourceKind::Recipe)
-                        && crate::recipe::bundled().iter().any(|r| r.category.as_deref() == Some(category.title)))
+                        && crate::recipe::bundled().iter().any(|recipe| {
+                            let filed = recipe.category.as_deref().and_then(crate::categories::find);
+                            filed.is_some_and(|filed| filed.key == category.key)
+                        }))
             })
             .map(|category| category.title.to_string())
             .collect()
     }
 
-    /// The title of a category's first list: what Crumpet Market itself knows of the kind.
-    pub const PICKS: &'static str = "Picked by Crumpet Market";
+    /// What Crumpet Market itself knows of a category, the most used first, without asking
+    /// anyone: enough to show what is in it before it is opened.
+    pub fn known_in(&self, title: &str, limit: usize) -> Vec<AppSummary> {
+        let Some(category) = crate::categories::find(title).filter(|_| self.essentials) else { return Vec::new() };
+        let mut apps = category.known(&self.to_pick_from(), &self.platform, &self.charts());
+        self.for_this_family_only(&mut apps);
+        apps.retain(|app| !app.restricted && !app.adult);
+        apps.truncate(limit);
+        apps
+    }
 
-    /// A category, a kind of game, or one of the home page's rows, in full: the names
-    /// everyone knows first, then each source's apps of the kind taken in turn, each
+    /// The sources in use that have a list of this category, by which it is filled.
+    pub fn sources_filing(&self, title: &str) -> Vec<SourceKind> {
+        let Some(category) = crate::categories::find(title) else { return Vec::new() };
+        let sources =
+            self.sources.iter().filter(|source| self.uses(source.as_ref()) && source.lists_kind(category.key));
+        let mut kinds: Vec<SourceKind> = Vec::new();
+        for kind in sources.map(|source| source.kind()) {
+            if !kinds.contains(&kind) {
+                kinds.push(kind);
+            }
+        }
+        kinds
+    }
+
+    /// The title of a category's first list: the apps of the kind that go by a name of
+    /// their own at several stores, by how many use them over all of these (`charts`).
+    /// (What nobody has a number for comes last.)
+    pub const PICKS: &'static str = "Across all stores, most used first";
+
+    /// A category, a kind of game, or one of the home page's rows, in full: the most
+    /// used first, then each source's apps of the kind taken in turn, each
     /// in its own order. Fetched over the network.
     pub fn category(&self, title: &str, limit: usize) -> Vec<AppSummary> {
         Self::in_turn(self.category_lists(title, limit), limit)
     }
 
-    /// A category's lists as one: Picked by Crumpet Market first, then one from each source in
+    /// A category's lists as one: the most used first, then one from each source in
     /// turn. The sources' own orders do not compare (installs on Flathub, sales on
     /// Steam), so none is put above another.
     pub fn in_turn(mut lists: Vec<Section>, limit: usize) -> Vec<AppSummary> {
@@ -1681,7 +1736,7 @@ impl Catalog {
             .collect()
     }
 
-    /// The same, a list at a time: Crumpet Market's own picks (titled "Picked by Crumpet Market", and
+    /// The same, a list at a time: Crumpet Market's own picks (titled "Across all stores, most used first", and
     /// always first when there are any), then each source's, titled with what its
     /// order is ("Top sellers on Steam"). The sources are asked at the same time.
     pub fn category_lists(&self, title: &str, limit: usize) -> Vec<Section> {
@@ -1698,13 +1753,21 @@ impl Catalog {
         let kind: Option<(&str, Option<&str>)> = crate::categories::find(title).map(|c| (c.key, None)).or_else(|| {
             crate::categories::GAME_KINDS.iter().find(|k| k.title == title).map(|k| ("games", Some(k.key)))
         });
-        let mut picks: Vec<AppSummary> =
-            match kind.and_then(|(key, game)| crate::categories::by_key(key).filter(|_| game.is_none())) {
-                Some(category) if self.essentials => category.known(&self.to_pick_from(), &self.platform),
-                _ => Vec::new(),
-            };
-        // A row of the home page with this name holds what the bundled list adds to it.
-        for app in self.picks(true).into_iter().find(|row| row.title == title).map(|row| row.apps).unwrap_or_default() {
+        let mut picks: Vec<AppSummary> = match kind
+            .and_then(|(key, game)| crate::categories::by_key(key).filter(|_| game.is_none()))
+        {
+            Some(category) if self.essentials => category.known(&self.to_pick_from(), &self.platform, &self.charts()),
+            _ => Vec::new(),
+        };
+        // A row of the home page with this name holds what the bundled list adds to it. The
+        // row is wider than the category (it has six kinds for all there is), so what is
+        // filed elsewhere is left there.
+        let own = |app: &AppSummary| match kind {
+            Some((key, None)) => app.categories.is_empty() || app.categories.contains(&key),
+            _ => true,
+        };
+        let row = self.picks(true).into_iter().find(|row| row.title == title).map(|row| row.apps);
+        for app in row.unwrap_or_default().into_iter().filter(own) {
             if !picks.iter().any(|seen| seen.id == app.id || seen.name.eq_ignore_ascii_case(&app.name)) {
                 picks.push(app);
             }
@@ -1752,10 +1815,10 @@ impl Catalog {
                 list.apps.retain(|app| !app.adult);
             }
             list.apps.retain(|app| !app.restricted && !self.not_for_this_age(app));
-            // Launchers and game tools have a page of their own: the whole of Games is
+            // Emulators and launchers have pages of their own: the whole of Games is
             // the games themselves (Crumpet Market's own picks aside, which name the launchers).
             if kind == Some(("games", None)) && list.title != Self::PICKS {
-                list.apps.retain(|app| app.game_kind != Some("launchers"));
+                list.apps.retain(|app| !crate::categories::is_no_game(app.game_kind));
             }
             for app in &mut list.apps {
                 app.rating = app.rating.or_else(|| self.rating_for(&app.id));
@@ -2102,15 +2165,43 @@ impl Catalog {
         true
     }
 
+    /// How widely each app is used, as far as is known now (see `charts`).
+    pub fn charts(&self) -> Arc<Charts> {
+        self.charts.read().unwrap_or_else(|held| held.into_inner()).clone()
+    }
+
+    /// Bring the stores' numbers up to date, where the copy kept in `cache_dir` is old.
+    /// Uses the network, so not on the thread that draws. A store the person switched off
+    /// is not asked. True where they changed, and the home page's order may have.
+    pub fn load_charts(&self, cache_dir: &std::path::Path) -> bool {
+        let language = self.language.read().map(|held| held.clone()).unwrap_or_default();
+        let on = |kind: SourceKind| self.essentials && !self.disabled.contains(&kind);
+        let ask = crate::charts::Ask { flathub: on(SourceKind::Flathub), homebrew: on(SourceKind::Homebrew) };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let fresh = Charts::load(self.http.as_ref(), cache_dir, &language, ask, now);
+        {
+            let mut held = self.charts.write().unwrap_or_else(|held| held.into_inner());
+            if **held == fresh {
+                return false;
+            }
+            *held = Arc::new(fresh);
+        }
+        // (Apps have joined the rows whose age nobody has asked for: Family mode needs it.)
+        self.look_up_featured_ages();
+        true
+    }
+
     /// Forget the ratings (the person turned them off).
     pub fn drop_ratings(&self) {
         *self.ratings.write().unwrap() = None;
     }
 
-    /// Keep using the ratings another catalog already loaded, and the ages it asked for:
-    /// without those, [`Catalog::featured`] leaves out in Family mode what was there before.
+    /// Keep using the ratings and the stores' numbers another catalog already loaded, and the
+    /// ages it asked for: without those, [`Catalog::featured`] leaves out in Family mode what
+    /// was there before.
     pub fn share_ratings_with(&mut self, other: &Catalog) {
         self.ratings = other.ratings.clone();
+        self.charts = other.charts.clone();
         // (Not that a page gave no answer: this catalog may ask it at once.)
         let known = other
             .ages
@@ -2598,6 +2689,19 @@ impl Catalog {
         self.sources.iter().find(|source| source.kind() == app.id.source).filter(|source| source.lists_tell_no_age())
     }
 
+    /// The app with what its page said of its age, where Family mode goes by that. `None`
+    /// where the page has not been asked, or gave no answer.
+    pub(crate) fn with_its_age(&self, app: &AppSummary) -> Option<AppSummary> {
+        let said = |id: &AppId| self.ages.lock().unwrap().get(id).is_some_and(|(_, said)| said.is_some());
+        if self.told_on_its_page(app).is_some() && !said(&app.id) {
+            return None;
+        }
+        let mut one = [app.clone()];
+        self.note_ages(&mut one);
+        let [app] = one;
+        Some(app)
+    }
+
     /// In Family mode, learn the ages of the apps in [`Catalog::featured`], which itself asks
     /// nobody and leaves out what it knows no age of. `collections` does this too: a page
     /// that shows both is right once those have come.
@@ -2614,7 +2718,7 @@ impl Catalog {
     }
 
     /// Does Family mode leave this out?
-    fn left_out(&self, app: &AppSummary) -> bool {
+    pub(crate) fn left_out(&self, app: &AppSummary) -> bool {
         ((app.adult || app.restricted) && self.parental.family_mode) || self.not_for_this_age(app)
     }
 
@@ -4010,6 +4114,42 @@ mod tests {
         assert!(catalog.category("Nothing of the kind", 10).is_empty());
     }
 
+    /// The page of a category holds what is filed under it, and not all that shares its row
+    /// on the home page; and what is said of it beforehand is on that page.
+    #[test]
+    fn a_categorys_page_leaves_out_what_is_filed_elsewhere() {
+        let web: Arc<dyn Source> =
+            Arc::new(crate::source::web::Websites::new(&Platform::preset("linux-x64-arch").unwrap()));
+        let steam: Arc<dyn Source> = Arc::new(Lister(SourceKind::Steam, "Steam"));
+        let catalog = Catalog::with_sources(
+            Platform::preset("linux-x64-arch").unwrap(),
+            Arc::new(crate::demo::DemoHttp),
+            vec![web, steam],
+            Index::default(),
+        );
+        let page = |title: &str| -> Vec<String> {
+            let lists = catalog.category_lists(title, 200);
+            lists
+                .into_iter()
+                .filter(|list| list.title == Catalog::PICKS)
+                .flat_map(|list| list.apps)
+                .map(|app| app.name)
+                .collect()
+        };
+        let utilities = page("Utilities");
+        for elsewhere in ["NHL", "Allrecipes", "PayPal", "Amazon", "Google Docs", "Goodreads", "Wikipedia"] {
+            assert!(!utilities.iter().any(|name| name == elsewhere), "{elsewhere} is no utility");
+        }
+        assert!(page("Sports and scores").contains(&"NHL".to_string()));
+
+        let known: Vec<String> = catalog.known_in("Shopping", 3).into_iter().map(|app| app.name).collect();
+        assert_eq!(known.len(), 3);
+        assert!(known.iter().all(|name| page("Shopping").contains(name)), "{known:?}");
+        assert!(catalog.known_in("Nothing of the kind", 3).is_empty());
+        assert_eq!(catalog.sources_filing("Games"), [SourceKind::Steam]);
+        assert!(catalog.sources_filing("Money").is_empty() && catalog.sources_filing("Strategy").is_empty());
+    }
+
     fn demo(preset: &str) -> Catalog {
         Catalog::demo(Platform::preset(preset).unwrap())
     }
@@ -4847,16 +4987,14 @@ mod tests {
     }
 
     #[test]
-    fn the_apps_everyone_expects_lead_the_home_page_and_can_be_switched_off() {
+    fn what_is_most_used_leads_the_home_page_and_can_be_switched_off() {
         let platform = Platform::preset("linux-x64-debian").unwrap();
         let mut catalog = Catalog::new(platform, Arc::new(crate::demo::DemoHttp), crate::demo::index());
         let rows = catalog.featured();
-        assert_eq!(rows[0].title, "Essentials");
+        assert_eq!(rows[0].title, crate::essentials::MOST_POPULAR);
         let first: Vec<String> = rows[0].apps.iter().map(|a| a.id.to_string()).collect();
-        assert!(
-            first.contains(&"flathub:org.mozilla.firefox".to_string()),
-            "the version this device can use: {first:?}"
-        );
+        let all: Vec<String> = rows.iter().flat_map(|row| &row.apps).map(|app| app.id.to_string()).collect();
+        assert!(all.contains(&"flathub:org.mozilla.firefox".to_string()), "the version this device can use: {all:?}");
         assert!(first.contains(&"web:youtube.com".to_string()) && first.contains(&"web:netflix.com".to_string()));
         assert!(rows.iter().any(|r| r.title == "Web browsers") && rows.iter().any(|r| r.title == "Games"));
         // A source switched off takes its apps out of these rows too.
@@ -4865,7 +5003,10 @@ mod tests {
         catalog.disabled.clear();
         // Switched off: only what the sources and the starter list say.
         catalog.essentials = false;
-        assert!(!catalog.featured().iter().any(|r| r.title == "Essentials" || r.title == "Web browsers"));
+        assert!(!catalog
+            .featured()
+            .iter()
+            .any(|r| r.title == crate::essentials::MOST_POPULAR || r.title == "Web browsers"));
     }
 
     #[test]

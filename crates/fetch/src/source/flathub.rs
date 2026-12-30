@@ -64,6 +64,9 @@ pub fn app_of_flatpakref(text: &str) -> Option<String> {
         .then_some(name)
 }
 
+/// How many apps are asked for at a time.
+const PAGE: usize = 50;
+
 /// Flathub's subcategories of Game for a kind of game, as freedesktop names them.
 /// Racing has none of its own there.
 fn game_subcategories(kind: &str) -> &'static [&'static str] {
@@ -79,7 +82,8 @@ fn game_subcategories(kind: &str) -> &'static [&'static str] {
         "simulation" => &["Simulation"],
         "sports" => &["SportsGame"],
         "kids" => &["KidsGame"],
-        "launchers" => &["PackageManager", "Emulator", "GameTool", "LauncherStore"],
+        "emulators" => &["Emulator"],
+        "launchers" => &["PackageManager", "GameTool", "LauncherStore"],
         _ => &[],
     }
 }
@@ -149,27 +153,107 @@ impl Flathub {
         apps
     }
 
+    /// A category's apps, the most installed first: from Flathub's lists of it, and those
+    /// that say of themselves that they are of the kind, for which it has no list.
+    fn of_category(&self, category: &crate::categories::Category, limit: usize) -> Vec<AppSummary> {
+        // Flathub's lists are wider than a category (its Utility holds the password
+        // managers and the wallpapers), so what is filed elsewhere is left there, and a
+        // page or two more is read to make up for it.
+        let own = |app: &AppSummary| app.categories.is_empty() || app.categories.contains(&category.key);
+        let paths: Vec<String> = category.flathub.iter().map(|path| path.to_string()).collect();
+        let mut apps = match paths.is_empty() {
+            true => Vec::new(),
+            false => self.pages_with(&paths, limit, limit.div_ceil(PAGE).max(1) + 2, &own),
+        };
+        for said in super::read_lists(category.words, |word| self.saying(word, &[word.to_string()])) {
+            for mut app in said {
+                // (A browser with an assistant in it is a browser, and a game about
+                // cooking a game.)
+                let other = app.categories.iter().any(|key| matches!(*key, "browsers" | "games"));
+                if other || apps.iter().any(|seen| seen.id == app.id) {
+                    continue;
+                }
+                app.categories.retain(|key| *key != category.key);
+                app.categories.insert(0, category.key);
+                app.categories.truncate(2);
+                apps.push(app);
+            }
+        }
+        // Several lists, each in the order of installs, as one in that order.
+        if paths.len() + category.words.len() > 1 {
+            apps.sort_by_key(|app| std::cmp::Reverse(app.popularity));
+        }
+        apps.truncate(limit);
+        apps
+    }
+
+    /// What Flathub finds for `query` that says one of `words` of itself, in its name, its
+    /// line or its keywords, the most installed first.
+    fn saying(&self, query: &str, words: &[String]) -> Vec<AppSummary> {
+        /// Installed by fewer than this in a month, nothing speaks for an app: Flathub has
+        /// no ratings.
+        const SOME: u64 = 250;
+        let body = serde_json::json!({ "query": query, "hits_per_page": 50, "page": 1 }).to_string();
+        let ask = |locale: &str| -> Vec<Hit> {
+            let answer = self.http.post_json(&format!("{}/search?locale={locale}", self.api), &body).ok();
+            let answer = answer.and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
+            answer.map(|answer| answer.hits).unwrap_or_default()
+        };
+        let says = |hit: &Hit| {
+            let keywords = hit.keywords.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
+            let said: Vec<String> =
+                [hit.name.as_str(), hit.summary.as_str()].into_iter().chain(keywords).map(said_plainly).collect();
+            words.iter().any(|word| said.iter().any(|text| format!(" {text} ").contains(&format!(" {word} "))))
+        };
+        let mut hits: Vec<Hit> = ask("en").into_iter().filter(says).collect();
+        if self.locale != "en" && !hits.is_empty() {
+            // (One missing there keeps its English words.)
+            for theirs in ask(&self.locale) {
+                if let Some(hit) = hits.iter_mut().find(|hit| hit.app_id == theirs.app_id) {
+                    *hit = theirs;
+                }
+            }
+        }
+        let mut apps = self.summaries_of(hits);
+        apps.retain(|app| app.popularity.is_some_and(|installs| installs >= SOME));
+        apps.sort_by_key(|app| std::cmp::Reverse(app.popularity));
+        apps
+    }
+
     /// Flathub's lists at these paths under `collection/`, taken in turn, page after
     /// page, until there are `limit` apps or no more.
     fn pages_of(&self, paths: &[String], limit: usize) -> Vec<AppSummary> {
-        const PAGE: usize = 50;
+        self.pages_with(paths, limit, limit.div_ceil(PAGE).max(1), &|_| true)
+    }
+
+    /// The same, of those apps that are to be kept, from this many pages at most.
+    fn pages_with(
+        &self,
+        paths: &[String],
+        limit: usize,
+        pages: usize,
+        keep: &dyn Fn(&AppSummary) -> bool,
+    ) -> Vec<AppSummary> {
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
         let mut apps: Vec<AppSummary> = Vec::new();
-        for page in 1..=limit.div_ceil(PAGE).max(1) {
-            let mut lists = Vec::new();
-            for path in paths {
+        for page in 1..=pages {
+            // (Several at a time: a category is up to seven of Flathub's lists.)
+            let mut lists = super::read_lists(&paths, |path| {
                 let url = format!("{}/collection/{path}page={page}&per_page={PAGE}&locale={}", self.api, self.locale);
                 let hits = self.http.get(&url).ok().and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
-                lists.push(hits.map(|resp| self.summaries_of(resp.hits)).unwrap_or_default().into_iter());
+                hits.map(|resp| self.summaries_of(resp.hits)).unwrap_or_default()
+            });
+            if lists.iter().all(|list| list.len() == 0) {
+                break;
             }
-            let before = apps.len();
             while lists.iter().any(|list| list.len() > 0) {
                 for app in lists.iter_mut().filter_map(Iterator::next) {
-                    if !apps.iter().any(|seen| seen.id == app.id) {
+                    if keep(&app) && !apps.iter().any(|seen| seen.id == app.id) {
                         apps.push(app);
                     }
                 }
             }
-            if apps.len() == before || apps.len() >= limit {
+            if apps.len() >= limit {
                 break;
             }
         }
@@ -255,28 +339,14 @@ impl Flathub {
 
     /// Search only for what is built for this processor.
     pub fn for_arch(mut self, arch: crate::platform::Arch) -> Flathub {
-        use crate::platform::Arch;
-        self.arch = Some(match arch {
-            Arch::X86_64 => "x86_64",
-            Arch::Aarch64 => "aarch64",
-            // Flathub builds for those two alone.
-            Arch::X86 => "i386",
-            Arch::Arm32 => "arm",
-            Arch::Riscv64 => "riscv64",
-        });
+        self.arch = Some(arch_here(arch));
         self
     }
 
     /// Ask for names and descriptions in this language (a code such as `fr`), where
     /// an app's makers have published them in it; English otherwise.
     pub fn in_language(mut self, code: &str) -> Flathub {
-        self.locale = match code {
-            "" => "en",
-            "pt" => "pt-BR",
-            "zh" => "zh-Hans-CN",
-            other => other,
-        }
-        .to_string();
+        self.locale = locale_of(code).to_string();
         self
     }
 
@@ -369,7 +439,7 @@ pub fn installed_games(roots: &[PathBuf]) -> Vec<(String, String, Option<PathBuf
             let filed = menu.lines().find_map(|line| line.strip_prefix("Categories="))?;
             let filed: Vec<&str> = filed.trim().split(';').collect();
             let is = |kind: &str| filed.contains(&kind);
-            let starts_others = crate::categories::map::freedesktop(&filed).1 == Some("launchers");
+            let starts_others = crate::categories::is_no_game(crate::categories::map::freedesktop(&filed).1);
             if !is("Game") || starts_others || is("FileTransfer") {
                 return None;
             }
@@ -717,6 +787,7 @@ impl Flathub {
             // Not built for this processor: Flatpak would not install it here.
             .filter(|h| h.arches.is_empty() || self.arch.is_none_or(|arch| h.arches.iter().any(|a| a == arch)))
             .map(|h| {
+                let filed = h.filed();
                 let mut controls = self.declared(&h.app_id);
                 controls.touch |= h.mobile_friendly;
                 let mut app = self.summary_from(h.app_id, h.name, h.summary, h.developer_name);
@@ -726,26 +797,19 @@ impl Flathub {
                 app.icon_url = own_media(h.icon);
                 app.verified = h.verification_verified;
                 app.momentum = h.trending.map(|t| if t > 0.0 { 0.75 } else { 0.25 });
-                let main: Vec<String> = match &h.main_categories {
-                    serde_json::Value::String(one) => vec![one.clone()],
-                    serde_json::Value::Array(all) => {
-                        all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                let names: Vec<&String> = main.iter().chain(&h.sub_categories).collect();
-                crate::categories::map::file_freedesktop(&mut app, &names);
+                crate::categories::map::file_freedesktop(&mut app, &filed);
                 app
             })
             .collect()
     }
 }
 
-const LISTS: [(&str, &str); 3] = [
-    ("Popular on Flathub", "popular"),
-    ("Trending on Flathub", "trending"),
-    ("New and updated on Flathub", "recently-updated"),
-];
+/// The titles of its lists that the day's picks go by (see `picks`).
+pub(crate) const TRENDING: &str = "Trending on Flathub";
+pub(crate) const UPDATED: &str = "New and updated on Flathub";
+
+const LISTS: [(&str, &str); 3] =
+    [("Popular on Flathub", "popular"), (TRENDING, "trending"), (UPDATED, "recently-updated")];
 // Flathub files every app under what it is for. Those lists, most used first,
 // fill the home page's rows of the same kind: the row is then everything of
 // that kind worth having, not only the handful the store names itself.
@@ -781,10 +845,10 @@ const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
         kind("games", "Popular on Flathub: Games", "category/Game"),
         kind("new", "New on Flathub", "recently-added"),
         kind("graphics", "Popular on Flathub: Graphics", "category/Graphics"),
-        (Shelf { key: "trending", title: "Trending on Flathub", per: 50, first: 2 }, "trending"),
+        (Shelf { key: "trending", title: TRENDING, per: 50, first: 2 }, "trending"),
         kind("office", "Popular on Flathub: Office", "category/Office"),
         kind("develop", "Popular on Flathub: Development", "category/Development"),
-        (Shelf { key: "updated", title: "New and updated on Flathub", per: 50, first: 2 }, "recently-updated"),
+        (Shelf { key: "updated", title: UPDATED, per: 50, first: 2 }, "recently-updated"),
         kind("learning", "Popular on Flathub: Education", "category/Education"),
         kind("science", "Popular on Flathub: Science", "category/Science"),
         kind("chat", "Popular on Flathub: Networking", "category/Network"),
@@ -792,6 +856,67 @@ const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
         kind("utilities", "Popular on Flathub: Utilities", "category/Utility"),
     ]
 };
+
+/// A processor as Flathub names it.
+pub(crate) fn arch_here(arch: crate::platform::Arch) -> &'static str {
+    use crate::platform::Arch;
+    match arch {
+        Arch::X86_64 => "x86_64",
+        Arch::Aarch64 => "aarch64",
+        // Flathub builds for those two alone.
+        Arch::X86 => "i386",
+        Arch::Arm32 => "arm",
+        Arch::Riscv64 => "riscv64",
+    }
+}
+
+/// Flathub's own name for a language, which it wants the region with for two of them.
+fn locale_of(code: &str) -> &str {
+    match code {
+        "" => "en",
+        "pt" => "pt-BR",
+        "zh" => "zh-Hans-CN",
+        other => other,
+    }
+}
+
+impl Hit {
+    /// What Flathub files it under, in its own words. (The main ones come as one word or
+    /// as a list.)
+    fn filed(&self) -> Vec<String> {
+        let main: Vec<String> = match &self.main_categories {
+            serde_json::Value::String(one) => vec![one.clone()],
+            serde_json::Value::Array(all) => all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            _ => Vec::new(),
+        };
+        main.into_iter().chain(self.sub_categories.iter().cloned()).collect()
+    }
+}
+
+/// Flathub's most used apps, for `charts`: the first `most` of its list of what is popular,
+/// each with its installs in the last month. One request.
+pub(crate) fn most_used(http: &dyn Http, language: &str, most: usize) -> Result<Vec<crate::charts::Charted>> {
+    let locale = locale_of(language);
+    let url = format!("{FLATHUB_API}/collection/popular?page=1&per_page={most}&locale={locale}");
+    let said: SearchResponse = serde_json::from_str(&http.get(&url)?)?;
+    let charted = said.hits.into_iter().filter_map(|hit| {
+        let filed = hit.filed();
+        Some(crate::charts::Charted {
+            installs: hit.installs_last_month.filter(|installs| *installs > 0)?,
+            name: if hit.name.is_empty() { return None } else { hit.name },
+            id: hit.app_id,
+            author: hit.developer_name.unwrap_or_default(),
+            summary: hit.summary,
+            icon: own_media(hit.icon),
+            license: hit.project_license,
+            verified: hit.verification_verified,
+            filed,
+            arches: hit.arches,
+            touch: hit.mobile_friendly,
+        })
+    });
+    Ok(charted.filter(|app| valid_key(SourceKind::Flathub, &app.id)).collect())
+}
 
 /// The end of 11 November 2011. Flathub's builder sets the clock to that day, so that a
 /// build comes out the same each time, and an app whose own build writes the day into
@@ -831,35 +956,8 @@ impl Source for Flathub {
     /// Asked in English, which the tag is in; then in the person's language, for what is
     /// shown of those found.
     fn filed_under(&self, tag: &str, limit: usize) -> Vec<AppSummary> {
-        /// Installed by fewer than this in a month, nothing speaks for a game: Flathub has
-        /// no ratings.
-        const SOME: u64 = 250;
-        let body = serde_json::json!({ "query": tag, "hits_per_page": 50, "page": 1 }).to_string();
-        let ask = |locale: &str| -> Vec<Hit> {
-            let answer = self.http.post_json(&format!("{}/search?locale={locale}", self.api), &body).ok();
-            let answer = answer.and_then(|text| serde_json::from_str::<SearchResponse>(&text).ok());
-            answer.map(|answer| answer.hits).unwrap_or_default()
-        };
-        let words = crate::tagged::words_for(tag);
-        let says = |hit: &Hit| {
-            let keywords = hit.keywords.as_array().into_iter().flatten().filter_map(serde_json::Value::as_str);
-            let said: Vec<String> =
-                [hit.name.as_str(), hit.summary.as_str()].into_iter().chain(keywords).map(said_plainly).collect();
-            words.iter().any(|word| said.iter().any(|text| format!(" {text} ").contains(&format!(" {word} "))))
-        };
-        let mut hits: Vec<Hit> = ask("en").into_iter().filter(says).collect();
-        if self.locale != "en" && !hits.is_empty() {
-            // (One missing there keeps its English words.)
-            for theirs in ask(&self.locale) {
-                if let Some(hit) = hits.iter_mut().find(|hit| hit.app_id == theirs.app_id) {
-                    *hit = theirs;
-                }
-            }
-        }
-        let mut games = self.summaries_of(hits);
-        games.retain(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"));
-        games.retain(|app| app.popularity.is_some_and(|installs| installs >= SOME));
-        games.sort_by_key(|app| std::cmp::Reverse(app.popularity));
+        let mut games = self.saying(tag, &crate::tagged::words_for(tag));
+        games.retain(|app| app.categories.contains(&"games") && !crate::categories::is_no_game(app.game_kind));
         games.truncate(limit);
         games
     }
@@ -1016,11 +1114,12 @@ impl Source for Flathub {
     }
 
     fn lists_kind(&self, key: &str) -> bool {
-        crate::categories::by_key(key).is_some_and(|category| !category.flathub.is_empty())
+        crate::categories::by_key(key)
+            .is_some_and(|category| !category.flathub.is_empty() || !category.words.is_empty())
     }
 
     fn browse(&self, key: &str, game: Option<&str>, limit: usize) -> Option<super::Browsed> {
-        let paths: Vec<String> = match game {
+        let apps = match game {
             Some(kind) => {
                 let names = game_subcategories(kind);
                 if names.is_empty() {
@@ -1028,15 +1127,17 @@ impl Source for Flathub {
                 }
                 // One list each: of several in one address Flathub reads only the first.
                 // [2026-12-24: "BlocksGame" with "LogicGame" gave the four of the first.]
-                names.iter().map(|name| format!("category/Game/subcategories?subcategory={name}&")).collect()
+                let paths: Vec<String> =
+                    names.iter().map(|name| format!("category/Game/subcategories?subcategory={name}&")).collect();
+                // (An emulator is filed under the kind of game it plays, too: it has its own list.)
+                let own = |app: &AppSummary| match crate::categories::is_no_game(Some(kind)) {
+                    true => app.game_kind == Some(kind),
+                    false => !crate::categories::is_no_game(app.game_kind),
+                };
+                self.pages_with(&paths, limit, limit.div_ceil(PAGE).max(1), &own)
             }
-            None => crate::categories::by_key(key)?.flathub.iter().map(|path| path.to_string()).collect(),
+            None => self.of_category(crate::categories::by_key(key)?, limit),
         };
-        let mut apps = if paths.is_empty() { Vec::new() } else { self.pages_of(&paths, limit) };
-        // (An emulator is filed under the kind of game it plays, too: it has its own list.)
-        if game.is_some_and(|kind| kind != "launchers") {
-            apps.retain(|app| app.game_kind != Some("launchers"));
-        }
         if !apps.is_empty() {
             // Flathub orders a category by how many installed it in the last month.
             return Some(super::Browsed { order: "Most installed on Flathub".to_string(), apps });

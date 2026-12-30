@@ -256,14 +256,16 @@ struct Manifest {
 }
 
 /// This store's own kinds of app, as lists for the end of the home page.
-const KINDS_ON_OPENSTORE: [(&str, &str); 7] = [
+const KINDS_ON_OPENSTORE: [(&str, &str); 9] = [
     ("utilities", "On OpenStore: Utilities"),
     ("games", "On OpenStore: Games"),
     ("chat", "On OpenStore: Chat and social"),
     ("music", "On OpenStore: Music"),
     ("video", "On OpenStore: Video"),
     ("office", "On OpenStore: Office"),
-    ("reading", "On OpenStore: News and reading"),
+    ("news", "On OpenStore: News and weather"),
+    ("reading", "On OpenStore: Books and comics"),
+    ("travel", "On OpenStore: Maps and travel"),
 ];
 
 impl Source for OpenStore {

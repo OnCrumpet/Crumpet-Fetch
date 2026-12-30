@@ -99,7 +99,13 @@ pub const STREAMING_KEY: &str = "streaming-availability-api-key"; // (not shown)
 /// The person's own Jellyfin, Emby and Plex servers, all under one name (see
 /// `media_server`).
 pub const MEDIA_SERVERS: &str = "media-servers"; // (not shown)
-const STORES: [(&str, &str); 9] = [
+/// The person's own book servers, all under one name (see `book_server`).
+pub const BOOK_SERVERS: &str = "book-servers"; // (not shown)
+/// The person's own key for Hardcover, which `crumpet_fetch::books` finds any book with.
+/// Without one, only the books of the lists that come with Fetch and Project Gutenberg's
+/// are found.
+pub const HARDCOVER_KEY: &str = "hardcover-api-key"; // (not shown)
+const STORES: [(&str, &str); 11] = [
     (AMAZON, "Amazon Games sign-in"),                  // (not shown)
     (EPIC, "Epic Games sign-in"),                      // (not shown)
     (GOG, "GOG sign-in"),                              // (not shown)
@@ -109,6 +115,8 @@ const STORES: [(&str, &str); 9] = [
     (ADDED_STORES, "Stores you added"),                // (not shown)
     (STREAMING_KEY, "Streaming Availability API key"), // (not shown)
     (MEDIA_SERVERS, "Your media servers"),             // (not shown)
+    (BOOK_SERVERS, "Your book servers"),               // (not shown)
+    (HARDCOVER_KEY, "Hardcover API key"),              // (not shown)
 ];
 
 /// What the person sees an entry called in their keyring's own list.

@@ -239,8 +239,6 @@ fn live_category_lists() {
     let games = lists(&microsoft, "games", None, 10);
     assert!(games.iter().all(|app| app.categories.contains(&"games")), "the Microsoft Store's games");
     assert!(microsoft.browse("games", Some("racing"), 10).is_none(), "it has no kinds of game to list");
-    let play = lists(&crumpet_fetch::source::play::GooglePlay::new(net()), "games", Some("puzzle"), 10);
-    assert!(play.iter().all(|app| app.icon_url.is_some()), "Google Play's pictures");
 }
 
 /// F-Droid's page still says which processor each build is for: VLC is built once per

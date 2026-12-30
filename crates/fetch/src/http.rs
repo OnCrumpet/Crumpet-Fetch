@@ -1204,6 +1204,9 @@ impl Http for NetHttp {
         if !cookie.is_empty() {
             request = request.header("Cookie", cookie);
         }
+        // (In all: one that trickles its answer would hold up whatever waits for it, such as
+        // signing out.)
+        let request = request.config().timeout_global(Some(ANSWER_DEADLINE)).build();
         match request.send(form) {
             Ok(mut resp) if resp.status().as_u16() < 400 => {
                 // "NAME=value; HttpOnly; path=/": the first part is the cookie.
@@ -1329,8 +1332,7 @@ pub fn being_fetched(dest: &Path) -> bool {
 
 /// The address `next`, given by a redirect from `here`, stands for: a whole one, or one
 /// written relative to `here`. `None` where it is no address of a page or file.
-#[cfg(feature = "net")]
-fn address_from(here: &str, next: &str) -> Option<String> {
+pub(crate) fn address_from(here: &str, next: &str) -> Option<String> {
     let next = next.trim();
     let whole = |scheme: &str| next.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
     if whole("https://") || whole("http://") {
@@ -2520,6 +2522,7 @@ mod tests {
                 scope.spawn(|| http.get_if_changed(&at, None, None, 64 << 20).is_err()),
                 scope.spawn(|| http.ask_form(&at, "a=b").is_err()),
                 scope.spawn(|| http.get_signed(&at, "Bearer x").is_err()),
+                scope.spawn(|| http.talk(&at, "a=b", "").is_err()),
             ];
             asked.into_iter().for_each(|asked| assert!(asked.join().unwrap()));
         });

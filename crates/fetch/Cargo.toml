@@ -38,6 +38,8 @@ sha1 = "0.11"
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 # The same family as the two above.
 md-5 = "0.11"
+# Letters with their marks taken off, so that "Bronte" finds "Brontë" however it was typed.
+unicode-normalization = "0.1"
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 
