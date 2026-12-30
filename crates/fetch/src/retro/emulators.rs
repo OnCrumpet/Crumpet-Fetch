@@ -24,6 +24,8 @@
 use super::retroarch::On;
 use super::{ending, folders, parts, retroarch, Found, LISTS};
 use crate::model::{AppId, SourceKind};
+use std::collections::HashSet;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 /// What a program from Flathub may read of the person's files by itself.
@@ -451,8 +453,9 @@ pub fn emulator(id: &str) -> Option<&'static Emulator> {
 #[derive(Debug, Clone)]
 pub struct Places<'a> {
     pub usual: retroarch::Places<'a>,
-    /// Where AppImages are kept, on Windows where programs are installed or unpacked, and
-    /// on a Mac the Applications folders. See [`folders_of_programs`].
+    /// Where AppImages are kept, on Windows where programs are installed or unpacked (and
+    /// winget's own folder, which it does that in for some), and on a Mac the Applications
+    /// folders. See [`folders_of_programs`].
     pub apps: &'a [PathBuf],
 }
 
@@ -469,14 +472,17 @@ pub fn folders_of_programs(home: &Path, applications: &Path) -> Vec<PathBuf> {
             let all = ["ProgramFiles", "ProgramFiles(x86)"].into_iter().filter_map(var); // (not shown)
             let own = var("LOCALAPPDATA").map(|folder| folder.join("Programs")); // (not shown)
             let deck = var("APPDATA").map(|folder| folder.join("EmuDeck/Emulators")); // (not shown)
-            all.chain(own).chain(deck).chain([home.join("Emulators")]).collect()
+                                                                                      // (Its own, for one person and for everybody.)
+            let winget = var("LOCALAPPDATA").map(|folder| folder.join("Microsoft/WinGet")); // (not shown)
+            let winget = winget.into_iter().chain(var("ProgramFiles").map(|folder| folder.join("WinGet"))); // (not shown)
+            all.chain(own).chain(deck).chain([home.join("Emulators")]).chain(winget).collect()
             // (not shown)
         }
         Some(On::Mac) => vec!["/Applications".into(), home.join("Applications")],
         None => Vec::new(),
     };
     folders.insert(0, applications.to_path_buf());
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     folders.retain(|folder| seen.insert(folder.clone()));
     folders
 }
@@ -494,15 +500,23 @@ enum How {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
     pub emulator: &'static Emulator,
+    on: On,
     how: How,
     /// The program itself (for a Flatpak, `flatpak`; for a bundle, `open`).
-    program: PathBuf,
+    pub(super) program: PathBuf,
     /// The bundle, for a Mac.
     bundle: PathBuf,
     home: PathBuf,
-    /// Files from the console that are known not to be there for it, each in words, and
-    /// the folder it looks in. (`None`: they are there, or that could not be told.)
-    lacks: Option<Lacks>,
+    files: Files,
+}
+
+/// What is known of the files from the console that a program asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Files {
+    There,
+    NotThere(Lacks),
+    /// Where it keeps them here is not known.
+    NotTold,
 }
 
 /// What a program looks for and does not find.
@@ -544,9 +558,17 @@ fn runs(path: &Path) -> bool {
 
 /// Is there a thing of exactly this name? A Mac takes "CEmu.app" (a pocket calculator)
 /// for "Cemu.app".
+///
+/// Windows does the same, and has a game's file sharer in `Ares.exe`.
 fn exactly(path: &Path) -> bool {
     let beside = path.parent().and_then(|folder| std::fs::read_dir(folder).ok());
     beside.into_iter().flatten().flatten().any(|entry| Some(entry.file_name().as_os_str()) == path.file_name())
+}
+
+/// Of files or folders whose names differ in a version, the newest: 2.10 comes after 2.9.
+fn newest(of: impl Iterator<Item = PathBuf>) -> Option<PathBuf> {
+    let name = |path: &PathBuf| path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+    of.max_by(|one, other| crate::version::compare_deb(&name(one), &name(other)))
 }
 
 impl Emulator {
@@ -562,6 +584,15 @@ impl Emulator {
             On::Mac => (SourceKind::Homebrew, self.cask),
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
+    }
+
+    /// Whether there is one for such a device at all.
+    pub(super) fn is_for(&self, on: On) -> bool {
+        match on {
+            On::Linux => !self.linux.is_empty(),
+            On::Windows => !self.windows.is_empty(),
+            On::Mac => !self.mac.is_empty(),
+        }
     }
 
     pub fn plays(&self, system: &str) -> bool {
@@ -589,11 +620,12 @@ impl Emulator {
         let usual = &places.usual;
         let made = |how: How, program: PathBuf| Installed {
             emulator: self,
+            on,
             how,
             program,
             bundle: PathBuf::new(),
             home: usual.home.to_path_buf(),
-            lacks: None,
+            files: Files::NotTold,
         };
         let on_path = |name: &str| usual.programs.iter().map(|folder| folder.join(name)).find(|path| runs(path));
         let mut found = match on {
@@ -611,10 +643,13 @@ impl Emulator {
             }
             On::Windows => {
                 let mut installed = places.apps.iter().flat_map(|apps| self.windows.iter().map(|file| apps.join(file)));
-                let program = installed
-                    .find(|path| path.is_file())
-                    .or_else(|| self.windows.iter().find_map(|file| on_path(Path::new(file).file_name()?.to_str()?)));
-                made(How::Program, program?)
+                let on_path = || {
+                    let mut paths = usual.programs.iter().flat_map(|folder| self.exes().map(|exe| folder.join(exe)));
+                    paths.find_map(|path| self.of_windows(path))
+                };
+                let program = installed.find_map(|path| self.of_windows(path));
+                let program = program.or_else(|| places.apps.iter().find_map(|folder| self.of_winget(folder)));
+                made(How::Program, program.or_else(on_path)?)
             }
             On::Mac => {
                 let bundle = places.apps.iter().map(|apps| apps.join(self.mac)).find(|bundle| exactly(bundle));
@@ -625,12 +660,53 @@ impl Emulator {
                 }
             }
         };
-        found.lacks = found.look_for_files(on, usual);
+        found.files = found.look_for_files(on, usual);
         Some(found)
     }
 
-    /// Its AppImage in one of these folders: of several, the last by name, which is the
-    /// newest as they are numbered.
+    /// What its program for Windows is called.
+    fn exes(&self) -> impl Iterator<Item = &'static Path> {
+        self.windows.iter().filter_map(|file| Some(Path::new(Path::new(file).file_name()?)))
+    }
+
+    /// This file, if it is its program for Windows; where it is a link, what that leads to,
+    /// as the program looks for its own files beside itself.
+    fn of_windows(&self, path: PathBuf) -> Option<PathBuf> {
+        // (Not only a file: Windows would take "CEmu.exe" for it as well.)
+        if !path.is_file() || !exactly(&path) {
+            return None;
+        }
+        let path = std::fs::read_link(&path).ok().filter(|real| real.is_absolute()).unwrap_or(path);
+        // A program to share files is called Ares as well: ares has these beside it.
+        let its = |name: &str| path.with_file_name(name).exists();
+        (self.id != "ares" || ["Shaders", "Database", "settings.bml"].into_iter().any(its)).then_some(path)
+        // (not shown)
+    }
+
+    /// Where winget unpacked it, of a program that has no installer: under its id in
+    /// `Packages`, as a rule in a folder named after the version. The folder for `Links` to
+    /// such programs is on the PATH, but not on that of an app that ran before there was
+    /// one. [As the packages at winget and its own code have it; not run.]
+    fn of_winget(&self, folder: &Path) -> Option<PathBuf> {
+        let begins = format!("{}_", self.winget.to_lowercase());
+        let inside = |folder: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(folder).into_iter().flatten().flatten().take(10_000);
+            entries.map(|entry| entry.path()).filter(|path| path.is_dir()).collect()
+        };
+        let its = |path: &PathBuf| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+            !self.winget.is_empty() && name.starts_with(&begins)
+        };
+        let has = |folder: &PathBuf| self.exes().find_map(|exe| self.of_windows(folder.join(exe)));
+        let of = |package: PathBuf| {
+            let deeper = || newest(inside(&package).into_iter().filter(|folder| has(folder).is_some()));
+            has(&package).or_else(|| has(&deeper()?))
+        };
+        let mut packages = inside(&folder.join("Packages")).into_iter().filter(its); // (not shown)
+        packages.find_map(of).or_else(|| has(&folder.join("Links"))) // (not shown)
+    }
+
+    /// Its AppImage in one of these folders: of several, the newest as they are numbered.
     fn appimage(&self, folders: &[PathBuf]) -> Option<PathBuf> {
         let is = |path: &PathBuf| {
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
@@ -641,7 +717,7 @@ impl Emulator {
         };
         let of = |folder: &PathBuf| {
             let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-            entries.map(|entry| entry.path()).filter(is).max()
+            newest(entries.map(|entry| entry.path()).filter(is))
         };
         folders.iter().find_map(of)
     }
@@ -665,28 +741,33 @@ fn in_list(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// The files a game on disc is made of beyond the one that is started, that are not
-/// there; each by its name. (A list may name a list: an `.m3u` of `.cue` files.)
-pub(super) fn missing_parts(game: &Path) -> Vec<String> {
-    fn look(list: &Path, deep: usize, missing: &mut Vec<String>) {
-        let ending = ending(list);
-        if deep > 2 {
+/// The files a game's list names, in its order, with those that the lists among them name.
+/// (An `.m3u` may name `.cue` files.) What lies outside of a list's own folder is left out:
+/// nothing is looked for there. Each list is read once, however often it is named, and of
+/// all of them no more than [`super::PARTS`] files.
+pub(super) fn made_of(game: &Path) -> Vec<PathBuf> {
+    fn look(list: &Path, deep: usize, read: &mut HashSet<PathBuf>, made: &mut Vec<PathBuf>) {
+        if deep > 2 || !read.insert(list.to_path_buf()) {
             return;
         }
-        for part in in_list(list) {
-            // (Beside a `.ccd` only the `.img` has to be.)
-            let needed = ending != "ccd" || self::ending(&part) == "img";
-            if stays(list, &part) && part.is_file() {
-                look(&part, deep + 1, missing);
-            } else if needed && missing.len() < 100 {
-                let name = part.file_name().unwrap_or(part.as_os_str()).to_string_lossy().to_string();
-                missing.push(name);
+        for part in in_list(list).into_iter().filter(|part| stays(list, part)) {
+            if made.len() >= super::PARTS {
+                return;
             }
+            made.push(part.clone());
+            look(&part, deep + 1, read, made);
         }
     }
-    let mut missing = Vec::new();
-    look(game, 0, &mut missing);
-    missing
+    let mut made = Vec::new();
+    look(game, 0, &mut HashSet::new(), &mut made);
+    made
+}
+
+/// The files a game on disc is made of beyond the one that is started, that are not
+/// there; each by its name. (One that was not looked for is not said to be missing.)
+pub(super) fn missing_parts(game: &Path) -> Vec<String> {
+    let missing = made_of(game).into_iter().filter(|part| !part.is_file());
+    missing.map(|part| part.file_name().unwrap_or(part.as_os_str()).to_string_lossy().to_string()).take(100).collect()
 }
 
 impl Installed {
@@ -700,10 +781,7 @@ impl Installed {
         if self.takes(path) {
             return Some(path.to_path_buf());
         }
-        let here = in_list(path).into_iter().filter(|part| stays(path, part) && part.is_file());
-        let deeper =
-            |part: &PathBuf| in_list(part).into_iter().find(|one| stays(part, one) && self.takes(one) && one.is_file());
-        here.into_iter().find_map(|part| if self.takes(&part) { Some(part) } else { deeper(&part) })
+        made_of(path).into_iter().find(|part| self.takes(part) && part.is_file())
     }
 
     /// The program and its arguments for this game, on the whole screen where asked.
@@ -730,8 +808,11 @@ impl Installed {
                 args.push(format!("--path={}", text(&place)?));
                 // A game's short word where one is written down, else what ScummVM itself
                 // finds in the folder.
-                let said = (!folder).then(|| std::fs::read(&game.path).ok()).flatten().unwrap_or_default();
-                let said = String::from_utf8_lossy(&said[..said.len().min(100)]).trim().to_string();
+                let mut said = Vec::new();
+                if let Some(file) = (!folder).then(|| std::fs::File::open(&game.path).ok()).flatten() {
+                    let _ = file.take(100).read_to_end(&mut said);
+                }
+                let said = String::from_utf8_lossy(&said).trim().to_string();
                 let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_');
                 let is_word = !said.is_empty() && !said.starts_with('-') && said.chars().all(plain);
                 args.push(if is_word { said } else { "--auto-detect".into() });
@@ -754,15 +835,18 @@ impl Installed {
             "mame" => {
                 self.handed(&game.path).ok_or(Not::Its)?;
                 let place = text(&shown)?;
-                // (It reads several folders out of this, parted by `;`, and names between
-                // `$` as the system's own.)
-                if place.contains([';', '$']) {
+                let called = super::stem(&game.path);
+                // (It reads several folders out of this, parted by `;`, and a name after `$`,
+                // on Windows between `%`, as one the system has a value for. And a game that
+                // begins with "-" would be an option: it can write files.)
+                let for_system = if self.on == On::Windows { '%' } else { '$' };
+                if place.contains([';', for_system]) || called.starts_with('-') {
                     return Err(Not::Its);
                 }
                 if !whole_screen {
                     args.push("-window".into());
                 }
-                args.extend(["-rompath".into(), place, super::stem(&game.path)]);
+                args.extend(["-rompath".into(), place, called]);
             }
             _ => {
                 let file = match (folder, game.system.key) {
@@ -790,10 +874,22 @@ impl Installed {
         match self.how {
             How::Flatpak => {
                 before.push("run".to_string());
-                let inside = shown.starts_with(&self.home) && emulator.sees != Sees::Nothing;
-                if emulator.sees != Sees::All && !inside {
+                // Where a link leads is what it has to be shown too, of a folder or of the
+                // game's own file: it would see the link, and nothing behind it.
+                let real = |path: &Path| std::fs::canonicalize(path).ok();
+                let mut places = vec![shown.clone()];
+                places.extend(real(&shown));
+                places.extend(real(&game.path).filter(|file| !places.iter().any(|place| file.starts_with(place))));
+                places.dedup();
+                let homes = [Some(self.home.clone()), real(&self.home)];
+                let sees = |place: &PathBuf| match emulator.sees {
+                    Sees::All => true,
+                    Sees::Home => homes.iter().flatten().any(|home| place.starts_with(home)),
+                    Sees::Nothing => false,
+                };
+                for place in places.iter().filter(|place| !sees(place)) {
                     // For this once. (Not only to read: some keep a game's saves beside it.)
-                    let place = text(&shown)?.replace('\\', "\\\\").replace(':', "\\:");
+                    let place = text(place)?.replace('\\', "\\\\").replace(':', "\\:");
                     before.push(format!("--filesystem={place}")); // (not shown)
                 }
                 before.push(emulator.flatpak.to_string());
@@ -807,17 +903,21 @@ impl Installed {
 
     /// Where it looks for files from the console, if they are known not to be there.
     pub fn lacks(&self, system: &str) -> Option<&Lacks> {
-        self.lacks.as_ref().filter(|_| self.emulator.asks(system))
+        match &self.files {
+            Files::NotThere(lacks) if self.emulator.asks(system) => Some(lacks),
+            _ => None,
+        }
     }
 
-    /// Whether what it needs of the console could be looked for at all.
+    /// Whether it is known if what it needs of the console is there.
     pub fn is_sure(&self) -> bool {
-        matches!(self.emulator.id, "pcsx2" | "rpcs3" | "xemu") && self.how != How::Bundle
+        self.files != Files::NotTold
     }
 
     /// Only whether files are there is looked at, never what is in them. [Where each looks
-    /// is as its source has it; for DuckStation, ares and Mesen it is not looked for.]
-    fn look_for_files(&self, on: On, places: &retroarch::Places) -> Option<Lacks> {
+    /// is as its source has it; for DuckStation, ares and Mesen it is not looked for, nor
+    /// for PCSX2 on Windows, nor for any on a Mac.]
+    fn look_for_files(&self, on: On, places: &retroarch::Places) -> Files {
         let sandbox = places.home.join(".var/app").join(self.emulator.flatpak);
         let beside = self.program.parent().unwrap_or(Path::new("")).to_path_buf();
         let (config, data) = match (self.how, on) {
@@ -828,15 +928,27 @@ impl Installed {
         let filled = |folder: &Path| std::fs::read_dir(folder).is_ok_and(|entries| entries.flatten().next().is_some());
         let settings =
             |file: PathBuf| retroarch::settings(&String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()));
-        let folder = match (self.emulator.id, on) {
+        let files = |there: bool, folder: PathBuf| match there {
+            true => Files::There,
+            false => Files::NotThere(Lacks { folder }),
+        };
+        match (self.emulator.id, on) {
             ("pcsx2", On::Linux) => {
                 let base = config.join("PCSX2");
                 let said = settings(base.join("inis/PCSX2.ini"));
                 let folder = base.join(said.get("Bios").map_or("bios", String::as_str));
-                (!filled(&folder)).then_some(folder)
+                files(filled(&folder), folder)
             }
-            ("rpcs3", On::Linux) => Some(config.join("rpcs3/dev_flash")),
-            ("rpcs3", On::Windows) => Some(beside.join("dev_flash")),
+            ("rpcs3", On::Linux | On::Windows) => {
+                let base = match on {
+                    // (A folder of that name beside it is where it keeps everything.)
+                    _ if beside.join("portable").is_dir() => beside.join("portable"),
+                    On::Windows => beside,
+                    _ => config.join("rpcs3"),
+                };
+                let folder = base.join("dev_flash");
+                files(filled(&folder.join("sys/external")), folder)
+            }
             ("xemu", On::Linux | On::Windows) => {
                 let base = data.join("xemu/xemu");
                 let own = beside.join("xemu.toml");
@@ -847,12 +959,10 @@ impl Installed {
                     let path = said.get(name).map(|path| path.trim_matches('\'')).unwrap_or_default();
                     !path.is_empty() && Path::new(path).is_file()
                 };
-                (!["bootrom_path", "flashrom_path", "hdd_path"].into_iter().all(there)).then_some(base)
+                files(["bootrom_path", "flashrom_path", "hdd_path"].into_iter().all(there), base)
                 // (not shown)
             }
-            _ => None,
-        };
-        let folder = folder.filter(|folder| self.emulator.id != "rpcs3" || !filled(&folder.join("sys/external")))?;
-        Some(Lacks { folder })
+            _ => Files::NotTold,
+        }
     }
 }

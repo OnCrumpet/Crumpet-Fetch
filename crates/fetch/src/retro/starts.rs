@@ -55,8 +55,9 @@ pub struct Start {
 /// Why nothing starts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missing {
-    /// Nothing here plays it; `get` does.
-    Program { system: &'static System, get: Option<Get> },
+    /// Nothing here plays it; `get` does. Where there is nothing to install, `known` is the
+    /// name of one that would, and that Crumpet cannot install on such a device.
+    Program { system: &'static System, get: Option<Get>, known: Option<&'static str> },
     /// RetroArch is here, without a core for it.
     Core {
         system: &'static System,
@@ -93,10 +94,14 @@ impl Missing {
             names.iter().take(5).cloned().collect::<Vec<_>>().join(", ") + more
         };
         match self {
-            Missing::Program { system, get: Some(get) } => {
+            Missing::Program { system, get: Some(get), .. } => {
                 format!("{} plays {} games, and is not on this device yet.", get.name, system.name)
             }
-            Missing::Program { system, get: None } => {
+            Missing::Program { system, get: None, known: Some(known) } => format!(
+                "{known} plays {} games. It is not on this device, and cannot be installed from here.",
+                system.name
+            ),
+            Missing::Program { system, get: None, known: None } => {
                 format!("No program that plays {} games is known for this device.", system.name)
             }
             Missing::Core { system, title, .. } => format!(
@@ -259,10 +264,17 @@ impl Here {
                 in_retroarch: core.in_retroarch,
                 get: get.filter(|get| get.id != RETROARCH),
             }),
-            None if get.is_none() && not.is_some() => {
-                Err(Missing::Unread { system, ending: super::ending(&game.path) })
+            None if get.is_some() => Err(Missing::Program { system, get, known: None }),
+            None => {
+                let there_are = |one: &&Emulator| on.is_some_and(|on| one.is_for(on)) && one.plays(system.key);
+                let mut known = EMULATORS.iter().filter(there_are).peekable();
+                let some = known.peek().is_some();
+                let here = |one: &&Emulator| self.emulators.iter().any(|here| here.emulator == *one);
+                match known.find(|one| one.opens(game) && !here(one)) {
+                    None if some => Err(Missing::Unread { system, ending: super::ending(&game.path) }),
+                    known => Err(Missing::Program { system, get, known: known.map(|one| one.name) }),
+                }
             }
-            None => Err(Missing::Program { system, get }),
         }
     }
 
@@ -296,5 +308,5 @@ impl Here {
     }
 }
 
-#[cfg(all(test, unix))] // (What is a program, and which paths are whole, is Linux' and a Mac's way.)
+#[cfg(test)]
 mod tests;

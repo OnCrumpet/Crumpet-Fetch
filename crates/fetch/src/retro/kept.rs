@@ -24,6 +24,10 @@ pub struct Kept {
     pub files: BTreeMap<String, String>,
     /// The apps whose own list of folders was taken in.
     taken_from: BTreeSet<String>,
+    /// When this list was begun, as a word for it. One that is begun anew, because the file
+    /// was damaged or gone, is another: that it lacks a folder does not say that somebody
+    /// removed it. 0 before it is first written down.
+    begun: u64,
     /// What a newer version keeps here, handed on as it is.
     #[serde(flatten)]
     more: BTreeMap<String, serde_json::Value>,
@@ -102,9 +106,14 @@ impl Kept {
             Err(Opened::Unreadable(why)) => return Err(Error::Io(std::io::Error::other(why))),
             Err(_) => None,
         };
+        if theirs.is_none() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            self.begun = u64::try_from(now.as_nanos()).unwrap_or(u64::MAX);
+        }
         let theirs = theirs.filter(|theirs| theirs != was);
         if let Some(theirs) = &theirs {
-            *self = Kept::joined(was, self, theirs);
+            let nothing = Kept::default();
+            *self = Kept::joined(if theirs.begun == was.begun { was } else { &nothing }, self, theirs);
         }
         crate::library::write_private(file, serde_json::to_string_pretty(self)?.as_bytes())?;
         *was = self.clone();
@@ -141,6 +150,7 @@ impl Kept {
             programs: map(&was.programs, &mine.programs, &theirs.programs),
             files: map(&was.files, &mine.files, &theirs.files),
             taken_from: mine.taken_from.union(&theirs.taken_from).cloned().collect(),
+            begun: theirs.begun,
             more: map(&was.more, &mine.more, &theirs.more),
         }
     }
@@ -189,6 +199,64 @@ mod tests {
         assert_eq!(two.folders, paths(&["/games/b", "/games/c", "/games/d"]));
         assert_eq!(two.programs, BTreeMap::from([("gb".into(), "ares".into())]), "the later word");
         assert_eq!(Kept::open(&file).0, two);
+        std::fs::remove_dir_all(here).unwrap();
+    }
+
+    #[test]
+    fn what_another_app_saves_while_this_one_waits_for_its_turn_is_kept() {
+        let here = folder("turn");
+        let file = here.join("own-games.json");
+        let mut kept = Kept::default();
+        let mut was = kept.clone();
+        kept.add(Path::new("/games/a"));
+        kept.save_beside(&file, &mut was).unwrap();
+        let mut other = kept.clone();
+        other.add(Path::new("/games/b"));
+        let turn = crate::turn::Turn::wait(&file);
+        let (done, waiting) = std::sync::mpsc::channel();
+        let there = file.clone();
+        let saving = std::thread::spawn(move || {
+            kept.add(Path::new("/games/c"));
+            let taken = kept.save_beside(&there, &mut was).unwrap();
+            done.send(()).unwrap();
+            (kept, taken)
+        });
+        assert!(waiting.recv_timeout(std::time::Duration::from_millis(200)).is_err(), "it is not its turn yet");
+        crate::library::write_private(&file, serde_json::to_string(&other).unwrap().as_bytes()).unwrap();
+        drop(turn);
+        let (kept, taken) = saving.join().unwrap();
+        assert!(taken);
+        assert_eq!(kept.folders, paths(&["/games/a", "/games/b", "/games/c"]));
+        assert_eq!(Kept::open(&file).0, kept);
+        std::fs::remove_dir_all(here).unwrap();
+    }
+
+    #[test]
+    fn folders_come_back_after_another_app_set_a_damaged_list_aside() {
+        let here = folder("aside");
+        let file = here.join("own-games.json");
+        let mut one = Kept::default();
+        let mut one_was = one.clone();
+        one.add(Path::new("/games/a"));
+        one.add(Path::new("/games/b"));
+        one.save_beside(&file, &mut one_was).unwrap();
+        std::fs::write(&file, b"{\"folders\": [").unwrap();
+        // The second app finds it damaged, and begins anew.
+        let (mut two, told) = Kept::open(&file);
+        assert!(matches!(told, Opened::SetAside(_)));
+        let mut two_was = two.clone();
+        two.add(Path::new("/games/c"));
+        two.save_beside(&file, &mut two_was).unwrap();
+        // The first still knows what was in it.
+        one.choose("gb", Some("mgba"));
+        assert!(one.save_beside(&file, &mut one_was).unwrap());
+        assert_eq!(one.folders, paths(&["/games/c", "/games/a", "/games/b"]));
+        // From then on it is one list again: what is removed is gone.
+        two.remove(Path::new("/games/c"));
+        two.save_beside(&file, &mut two_was).unwrap();
+        one.add(Path::new("/games/d"));
+        one.save_beside(&file, &mut one_was).unwrap();
+        assert_eq!(Kept::open(&file).0.folders, paths(&["/games/a", "/games/b", "/games/d"]));
         std::fs::remove_dir_all(here).unwrap();
     }
 

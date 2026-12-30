@@ -54,9 +54,37 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The programs of an MS-DOS game that could start it.
+/// The programs of an MS-DOS game that could start it. None where what is there is for
+/// Windows: people keep those games in a folder called "pc" too.
 pub(super) fn programs(folder: &Path) -> Vec<PathBuf> {
-    files(folder).into_iter().filter(|file| PROGRAMS.contains(&ending(file).as_str())).collect()
+    let programs = files(folder).into_iter().filter(|file| PROGRAMS.contains(&ending(file).as_str()));
+    let (windows, dos): (Vec<_>, Vec<_>) = programs.partition(|file| ending(file) == "exe" && for_windows(file));
+    // (A .bat beside a program for Windows starts that.)
+    match !windows.is_empty() && dos.iter().all(|file| ending(file) == "bat") {
+        true => Vec::new(),
+        false => dos,
+    }
+}
+
+/// Is this `.exe` for Windows? It begins as one for MS-DOS does, and that says where the
+/// header for Windows is. (The other kinds there are, `LE` and `LX`, are of MS-DOS games
+/// that use all of the memory.)
+pub(super) fn for_windows(file: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let read = || -> std::io::Result<[u8; 2]> {
+        let mut file = std::fs::File::open(file)?;
+        let (mut begins, mut at, mut kind) = ([0; 2], [0; 4], [0; 2]);
+        file.read_exact(&mut begins)?;
+        if begins != *b"MZ" {
+            return Ok(kind);
+        }
+        file.seek(SeekFrom::Start(0x3c))?;
+        file.read_exact(&mut at)?;
+        file.seek(SeekFrom::Start(u32::from_le_bytes(at).into()))?;
+        file.read_exact(&mut kind)?;
+        Ok(kind)
+    };
+    read().is_ok_and(|kind| kind == *b"PE" || kind == *b"NE")
 }
 
 /// The one of them that does: named as the folder is, or the only one that sets nothing
