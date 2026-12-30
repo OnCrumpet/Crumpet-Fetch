@@ -1171,10 +1171,11 @@ fn steam_apps_are_found_and_handed_to_steam() {
     assert_eq!(app.warning, None, "Portal 2 has a Linux build and Steam is here: nothing to warn about");
     assert_eq!(with_steam.pictures("620").len(), 2);
 
-    // Without Steam on the machine there is nothing to hand over to: the web page says how to get it.
+    // Without Steam on the machine it goes in first; the page to look at is the one on the web.
     let without = Steam::with_api(http(), &server.url("/st"), &linux, vec![], false);
     let release = &without.releases("620").unwrap()[0];
-    assert_eq!(release.assets[0].url, "https://store.steampowered.com/app/620");
+    let links: Vec<&str> = release.assets.iter().map(|a| a.url.as_str()).collect();
+    assert_eq!(links, ["steam://install/620", "https://store.steampowered.com/app/620"]);
     assert!(without.summary("620").unwrap().warning.unwrap().contains("Steam is not installed"));
 
     // A game made only for Windows: its page says how players find it on Linux, from
