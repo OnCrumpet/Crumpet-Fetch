@@ -112,8 +112,7 @@ impl Kept {
         }
         let theirs = theirs.filter(|theirs| theirs != was);
         if let Some(theirs) = &theirs {
-            let nothing = Kept::default();
-            *self = Kept::joined(if theirs.begun == was.begun { was } else { &nothing }, self, theirs);
+            *self = Kept::joined(was, self, theirs, theirs.begun == was.begun);
         }
         crate::library::write_private(file, serde_json::to_string_pretty(self)?.as_bytes())?;
         *was = self.clone();
@@ -121,16 +120,22 @@ impl Kept {
     }
 
     /// Two apps began with `was`: what either added is there, what either removed is gone,
-    /// and of one thing chosen in both, `mine` stands, the later word.
-    fn joined(was: &Kept, mine: &Kept, theirs: &Kept) -> Kept {
+    /// and of one thing chosen in both, `mine` stands, the later word. Where `theirs` is not
+    /// the `same_list`, but one begun anew, what it lacks was not removed there, and what
+    /// `mine` still has of `was` is put back.
+    fn joined(was: &Kept, mine: &Kept, theirs: &Kept, same_list: bool) -> Kept {
         fn map<T: Clone + PartialEq>(
             was: &BTreeMap<String, T>,
             mine: &BTreeMap<String, T>,
             theirs: &BTreeMap<String, T>,
+            same_list: bool,
         ) -> BTreeMap<String, T> {
             let mut joined = theirs.clone();
             for key in was.keys().chain(mine.keys()) {
                 match mine.get(key) {
+                    Some(same) if !same_list && !theirs.contains_key(key) => {
+                        joined.insert(key.clone(), same.clone());
+                    }
                     same if same == was.get(key) => {}
                     Some(changed) => drop(joined.insert(key.clone(), changed.clone())),
                     None => drop(joined.remove(key)),
@@ -141,17 +146,17 @@ impl Kept {
         let mut folders = theirs.folders.clone();
         folders.retain(|folder| mine.folders.contains(folder) || !was.folders.contains(folder));
         for folder in &mine.folders {
-            if !was.folders.contains(folder) && !folders.contains(folder) {
+            if (!same_list || !was.folders.contains(folder)) && !folders.contains(folder) {
                 folders.push(folder.clone());
             }
         }
         Kept {
             folders,
-            programs: map(&was.programs, &mine.programs, &theirs.programs),
-            files: map(&was.files, &mine.files, &theirs.files),
+            programs: map(&was.programs, &mine.programs, &theirs.programs, same_list),
+            files: map(&was.files, &mine.files, &theirs.files, same_list),
             taken_from: mine.taken_from.union(&theirs.taken_from).cloned().collect(),
             begun: theirs.begun,
-            more: map(&was.more, &mine.more, &theirs.more),
+            more: map(&was.more, &mine.more, &theirs.more, same_list),
         }
     }
 }
@@ -257,6 +262,42 @@ mod tests {
         one.add(Path::new("/games/d"));
         one.save_beside(&file, &mut one_was).unwrap();
         assert_eq!(Kept::open(&file).0.folders, paths(&["/games/a", "/games/b", "/games/d"]));
+        std::fs::remove_dir_all(here).unwrap();
+    }
+
+    #[test]
+    fn a_folder_removed_after_the_list_was_begun_anew_stays_gone() {
+        let here = folder("anew");
+        let file = here.join("own-games.json");
+        let mut one = Kept::default();
+        let mut one_was = one.clone();
+        one.add(Path::new("/games/a"));
+        one.add(Path::new("/games/b"));
+        for (of, program) in [("nes", "mesen"), ("gb", "mgba"), ("gba", "mgba")] {
+            one.choose(of, Some(program));
+        }
+        one.save_beside(&file, &mut one_was).unwrap();
+        let mut two = Kept::open(&file).0;
+        let mut two_was = two.clone();
+        std::fs::write(&file, b"{\"folders\": [").unwrap();
+        // The second app, which knew them too, writes them anew, with a later choice.
+        two.choose("nes", Some("ares"));
+        two.choose("gb", None);
+        two.save_beside(&file, &mut two_was).unwrap();
+        // What the first takes away now is its own word.
+        one.remove(Path::new("/games/b"));
+        one.choose("gba", None);
+        assert!(one.save_beside(&file, &mut one_was).unwrap());
+        assert_eq!(one.folders, paths(&["/games/a"]));
+        assert_eq!(one.programs.get("gba"), None);
+        // And what it left as it was does not go over the later choice; what the new list
+        // lacks altogether is put back, as nobody can tell why it is not there.
+        assert_eq!(one.programs.get("nes").map(String::as_str), Some("ares"));
+        assert_eq!(one.programs.get("gb").map(String::as_str), Some("mgba"));
+        assert_eq!(Kept::open(&file).0, one);
+        two.add(Path::new("/games/c"));
+        two.save_beside(&file, &mut two_was).unwrap();
+        assert_eq!(two.folders, paths(&["/games/a", "/games/c"]));
         std::fs::remove_dir_all(here).unwrap();
     }
 
