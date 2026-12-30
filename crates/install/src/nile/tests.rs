@@ -325,7 +325,15 @@ fn a_sign_in_nobody_can_tell_amazon_of_is_not_kept() {
 #[test]
 fn a_keyring_that_is_not_there_at_one_start_is_waited_for() {
     let device = device("no-keyring");
+    // (Nor is there a settings folder yet, to note in when it was first tried.)
+    std::fs::remove_dir_all(device.dirs.config.join(WINDOW)).unwrap();
+    let elsewhere = device.root.join("library.json");
+    std::fs::rename(&device.file, &elsewhere).unwrap();
+    std::fs::remove_dir_all(&device.dirs.config).unwrap();
     let file = || Keeper::new(Arc::new(FileVault::new(device.root.join("secrets.json"))));
+    assert_eq!(forget_now(&device.dirs, &elsewhere, &file(), 1000), None);
+    std::fs::rename(&elsewhere, &device.file).unwrap();
+    std::fs::create_dir_all(device.dirs.config.join(WINDOW)).unwrap();
     let without = |now| forget_now(&device.dirs, &device.file, &file(), now);
     assert_eq!((without(1000), without(1000 + DAY)), (None, None));
     assert!(device.untouched() && !device.keyless());

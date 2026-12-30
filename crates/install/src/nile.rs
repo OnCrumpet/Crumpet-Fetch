@@ -174,7 +174,10 @@ fn tried_long_enough(first_try: &Path, now: u64) -> bool {
             Ok(first) if first <= now => now - first >= LONGEST.as_secs(),
             _ => true,
         },
-        Err(_) => std::fs::write(first_try, now.to_string()).is_err(),
+        Err(_) => {
+            let _ = first_try.parent().map(std::fs::create_dir_all);
+            std::fs::write(first_try, now.to_string()).is_err()
+        }
     }
 }
 
