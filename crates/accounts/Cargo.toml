@@ -32,6 +32,11 @@ getrandom = "0.3"
 # Opening what a phone sealed for the TV (see `sealed`): AES-256-GCM, which is what
 # a browser can seal with by itself.
 aes-gcm = "0.11"
+# The TV's one-time pair of keys for what a phone sends and what stays good for long (see
+# `sealed`): ECDH on P-256, which every browser can do by itself. Pure Rust, unlike
+# aws-lc-rs, which is there only with the network: these crates are checked for phones
+# without a C compiler. Its HKDF comes with it.
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
 
 # The system's keyring: the Secret Service on Linux (spoken to with `zbus`, which the
 # interface already brings for screen readers), the Keychain on a Mac, the Credential

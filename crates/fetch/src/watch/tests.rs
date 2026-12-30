@@ -1575,11 +1575,13 @@ fn a_server_that_repeats_itself_is_not_read_for_ever() {
 fn a_plex_library_is_read_with_its_other_ids() {
     // [As Plex 1.43.6 answered on 2026-12-29, shortened; the names are others.]
     let sections = json!({ "MediaContainer": { "size": 3, "Directory": [
+        { "type": "movie", "title": "No key" }, { "key": "../9", "type": "movie", "title": "An odd one" },
         { "key": "1", "type": "movie", "title": "Filme" }, { "key": "2", "type": "show", "title": "Serien" },
         { "key": "3", "type": "artist", "title": "Musik" } ] } });
     let movies = json!({ "MediaContainer": { "size": 2, "Metadata": [
         { "ratingKey": "3", "type": "movie", "title": "Laterne", "year": 1997, "contentRating": "de/12",
           "guid": "plex://movie/5d77", "Guid": [{ "id": "imdb://tt0000011" }, { "id": "tmdb://11" }, { "id": "tvdb://9413" }] },
+        { "ratingKey": 5, "type": "movie" }, { "ratingKey": "../a5", "type": "movie", "title": "An odd one" },
         { "ratingKey": "4", "type": "movie", "title": "Urlaub" } ] } });
     let shows = json!({ "MediaContainer": { "size": 1, "Metadata": [
         { "ratingKey": "6", "type": "show", "title": "Die Laterne", "year": 2016, "leafCount": 3, "childCount": 1, "Guid": [] } ] } });
@@ -1669,7 +1671,7 @@ fn the_front_page_begins_with_what_is_the_persons_own() {
     assert_eq!(rows(&mine, None)[..3], ["marked", "own", "today"]);
     // One kind alone: neither the other's rows, nor a row of the person's with nothing of it.
     let movies = rows(&mine, Some(Kind::Movie));
-    assert!(movies[0] == "marked" && movies[1..].iter().all(|key| key.ends_with("-movie")), "{movies:?}");
+    assert!(movies[0] == "marked-movie" && movies[1..].iter().all(|key| key.ends_with("-movie")), "{movies:?}");
     // A service that is switched off makes room for the next.
     mine.choices.off = vec!["watch:netflix".into(), "server:jellyfin".into()];
     let rows = rows(&mine, None);
@@ -1693,8 +1695,8 @@ fn family_mode_leaves_the_persons_own_out_by_the_same_rule() {
         let cards = row.read(&web, ask, &mine, 0).unwrap().cards;
         cards.into_iter().map(|card| card.name).collect::<Vec<_>>()
     };
-    assert_eq!(row(&kids, front::Row::Own), ["Laterne"]);
-    assert!(row(&kids, front::Row::Marked).is_empty());
+    assert_eq!(row(&kids, front::Row::Own(None)), ["Laterne"]);
+    assert!(row(&kids, front::Row::Marked(None)).is_empty());
     assert_eq!(row(&kids, front::Row::OwnFound("e".into())), ["Laterne"]);
     assert_eq!(row(&ask(), front::Row::OwnFound("KÉRZE".into())), ["Kerze"]);
     let rows = keys(&front::rows(&kids, &open::services("DE"), &mine, None));
@@ -1724,7 +1726,7 @@ fn a_card_says_what_the_person_has_and_means_to_watch() {
             item("Our holidays", Kind::Movie, Ids::default(), None),
         ])
     };
-    let own = front::Row::Own.read(&web, &ask(), &named, 0).unwrap().cards;
+    let own = front::Row::Own(None).read(&web, &ask(), &named, 0).unwrap().cards;
     assert_eq!(own[0].opens, front::Opens::Page(TitleId::parse("show:30").unwrap()));
     assert!(matches!(&own[1].opens, front::Opens::Own(at) if at.contains("/web/#/details?id=")), "{:?}", own[1].opens);
     // Switched off, the server is not looked in.
@@ -1753,9 +1755,16 @@ fn a_titles_page_has_the_persons_own_first_and_no_service_that_is_switched_off()
 #[test]
 fn an_own_title_has_a_page_when_nobody_answers() {
     let mine = theirs(vec![item("The Lantern", Kind::Show, tmdb_id(30), Some(12))]);
-    let page = front::at_once(&mine, TitleId::parse("show:30").unwrap()).unwrap();
+    let page = front::at_once(&mine, TitleId::parse("show:30").unwrap(), None).unwrap();
     assert_eq!((page.details.title.name.as_str(), page.own.len()), ("The Lantern", 1));
-    assert!(front::at_once(&mine, TitleId::parse("show:31").unwrap()).is_none());
+    // One only a list told of begins with what its card has, and with where to look for it.
+    let other = TitleId::parse("show:31").unwrap();
+    assert!(front::at_once(&mine, other, None).is_none());
+    let card =
+        front::Card { min_age: Some(12), ..front::Card::of(title(Kind::Show, "Kerze", 2020, tmdb_id(31)), &mine) };
+    let page = front::at_once(&mine, other, card.title()).unwrap();
+    assert_eq!((page.details.title.name.as_str(), page.details.title.min_age), ("Kerze", Some(12)));
+    assert_eq!(page.details.title.ids, tmdb_id(31));
 }
 
 #[test]
@@ -1817,4 +1826,127 @@ fn a_new_episode_is_on_a_service_that_is_switched_on() {
     mine.choices.off = vec!["watch:netflix".into()];
     let cards = front::Row::Today.read(&web, &ask(), &mine, 0).unwrap().cards;
     assert_eq!(cards.iter().map(|card| card.name.as_str()).collect::<Vec<_>>(), ["Kerze"]);
+}
+
+/// Whoever has more movies than a row holds sees their shows in it all the same, and what is
+/// on their second server.
+#[test]
+fn a_large_library_does_not_push_the_rest_out_of_the_row() {
+    let movies = (1..=80).map(|n| item(&format!("Movie {n}"), Kind::Movie, tmdb_id(n), None));
+    let shows = (1..=3).map(|n| item(&format!("Show {n}"), Kind::Show, tmdb_id(100 + n), None));
+    let mut mine = theirs(movies.chain(shows).collect());
+    // (Of the same software: what tells them apart is which server it is.)
+    let second = theirs(vec![item("Elsewhere", Kind::Movie, tmdb_id(200), None)]);
+    mine.shelves.extend(second.shelves.into_iter().map(|shelf| Shelf { server: "another".into(), ..shelf }));
+    let row = |only: Option<Kind>| front::Row::Own(only).read(&Web::default(), &ask(), &mine, 0).unwrap();
+    let names = |shown: &front::Shown| shown.cards.iter().map(|card| card.name.clone()).collect::<Vec<_>>();
+    let all = row(None);
+    assert!(all.more && all.cards.len() == 60);
+    assert_eq!(names(&all)[..4], ["Movie 1", "Show 1", "Elsewhere", "Movie 2"]);
+    assert_eq!(names(&row(Some(Kind::Show))), ["Show 1", "Show 2", "Show 3"]);
+    let both = [front::Row::Own(None).key(), front::Row::Own(Some(Kind::Show)).key()];
+    assert_eq!(both, ["own", "own-show"]);
+}
+
+/// Nobody is asked for new episodes where no service is on that could have one.
+#[test]
+fn with_every_service_off_nobody_is_asked_for_new_episodes() {
+    let services = open::services("DE");
+    let mut mine = front::Theirs::default();
+    mine.choices.off = services.iter().filter(|one| !one.is_free_for_everyone()).map(Service::plugin).collect();
+    let rows = keys(&front::rows(&ask(), &services, &mine, None));
+    assert!(!rows.is_empty() && !rows.contains(&"today".to_string()), "{rows:?}");
+    mine.choices.off = services.iter().map(Service::plugin).collect();
+    assert!(front::rows(&ask(), &services, &mine, None).is_empty());
+}
+
+/// What a search finds has the person's own before the rest, by every word that was typed.
+#[test]
+fn a_search_looks_on_the_persons_own_server_first() {
+    let mine = theirs(vec![
+        item("Die alte Laterne", Kind::Movie, tmdb_id(1), None),
+        item("Die Laterne", Kind::Movie, tmdb_id(2), None),
+    ]);
+    assert_eq!(keys(&front::found(&ask(), &mine, " laterne   alte ")), ["own-found", "found"]);
+    let row = &front::found(&ask(), &mine, " laterne   alte ")[0];
+    let cards = row.read(&Web::default(), &ask(), &mine, 0).unwrap().cards;
+    assert_eq!(cards.iter().map(|card| card.name.as_str()).collect::<Vec<_>>(), ["Die alte Laterne"]);
+    assert_eq!(keys(&front::found(&ask(), &front::Theirs::default(), "laterne")), ["found"]);
+    assert!(front::found(&ask(), &mine, "  ").is_empty());
+}
+
+/// Why a row is shorter than it would be, and that there is more, stays with it.
+#[test]
+fn a_row_says_what_its_list_said() {
+    let web = movie_of_the_night();
+    let row = front::Row::On(Box::new(service(&with_key(), "netflix")), Kind::Movie);
+    let read = |web: &Web| row.read(web, &with_key(), &front::Theirs::default(), 0).unwrap();
+    assert!(read(&web).more);
+    web.fail("/v4/", 429);
+    let shown = row.read(&web, &with_key(), &front::Theirs::default(), 0).unwrap();
+    assert!(shown.note.unwrap().summary.contains("reached its limit") && !shown.here);
+    let list = rows(vec![row_with_age("Q1", "Laterne", 1), row_with_age("Q2", "Kerze", 2)]);
+    let web = Web::with(vec![("query.wikidata.org", list)]);
+    let kids = Ask { policy: family(Some(12)), ..ask() };
+    let shown = row.read(&web, &kids, &front::Theirs::default(), 0).unwrap();
+    assert_eq!((shown.cards.len(), shown.left_out), (0, 2), "nobody rated them");
+}
+
+fn row_with_age(item: &str, name: &str, number: u64) -> Value {
+    row(item, name, &[("movie", &number.to_string())])
+}
+
+/// After signing in or out, or a mark, what is on the screen is right without asking anybody.
+#[test]
+fn a_card_and_a_page_are_said_again_from_what_the_person_has_now() {
+    let web = the_open_web();
+    let id = TitleId::parse("show:30").unwrap();
+    let nothing = front::Theirs::default();
+    let mut mine =
+        theirs(vec![item("Another name", Kind::Show, Ids { imdb: Some("tt30".into()), ..Ids::default() }, None)]);
+    let mut page = front::page(&web, &ask(), &nothing, id).unwrap().unwrap();
+    let ids = Ids { imdb: Some("tt30".into()), ..tmdb_id(30) };
+    let mut card = front::Card::of(title(Kind::Show, "The Lantern", 2016, ids), &nothing);
+    assert!(!card.own && page.own.is_empty());
+    let before: Vec<String> = page.details.offers.iter().map(|offer| offer.service.clone()).collect();
+    mine.watchlist = vec![front::Marked { title: page.details.title.clone(), since: 1 }];
+    mine.choices.off = vec!["watch:netflix".into()];
+    card.renew(&mine);
+    page.renew(&mine);
+    assert!(card.own && card.marked && page.own.len() == 1 && page.marked);
+    assert_eq!(page.switched_off, ["Netflix"]);
+    card.renew(&nothing);
+    page.renew(&nothing);
+    assert!(!card.own && !card.marked && page.own.is_empty() && !page.marked && page.switched_off.is_empty());
+    let after: Vec<String> = page.details.offers.iter().map(|offer| offer.service.clone()).collect();
+    assert_eq!(after, before, "in the order it had");
+}
+
+#[test]
+fn a_picture_on_the_persons_own_server_is_known_by_its_address() {
+    let mine = theirs(Vec::new());
+    assert!(mine.at_home("http://192.168.1.10:8096/Items/1/Images/Primary").is_some());
+    for other in ["http://192.168.1.10:80961/x", "https://static.tvmaze.com/1.jpg", ""] {
+        assert!(mine.at_home(other).is_none(), "{other}");
+    }
+}
+
+/// A title it does not know is asked for once, not each time its page is opened: every
+/// question is one of the month's thousand.
+#[test]
+fn what_is_not_known_with_the_key_is_not_asked_for_again_at_once() {
+    let (web, ask) = (the_open_web(), with_key());
+    let id = TitleId::parse("show:30").unwrap();
+    assert!(details(&web, &ask, id).unwrap().is_some());
+    let first = of_the_api(&web).len();
+    assert!(first > 0 && details(&web, &ask, id).unwrap().is_some());
+    assert_eq!(of_the_api(&web).len(), first);
+}
+
+/// One entry of a search that is not as expected does not lose the others.
+#[test]
+fn a_search_with_a_key_does_not_lose_all_for_one() {
+    let found = json!([{ "title": 7 }, its_title("movie/13", "Kerze", json!({ "showType": "movie" }))]);
+    let web = Web::with(vec![("/shows/search/title", found)]);
+    assert_eq!(names(&streaming::find(&web, &with_key(), "kerze").unwrap()), ["Kerze"]);
 }
