@@ -28,8 +28,8 @@ pub(super) fn put_in(host: &dyn Host, progress: &mut dyn FnMut(u64, Option<u64>)
         None => command.clone(),
     };
     if let Err(e) = package::run_as_administrator(host, command[0], &args, progress) {
-        journal::note(format!("Going on without {PACKAGE}, which controllers may need: {e}"));
-        // (not shown)
+        let what = format!("Going on without {PACKAGE}, which controllers may need: {e}"); // (not shown)
+        journal::note(what);
     }
 }
 
