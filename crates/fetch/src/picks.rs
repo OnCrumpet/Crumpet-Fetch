@@ -392,7 +392,7 @@ impl Catalog {
             && !app.restricted
             && !self.left_out(app)
             && !crate::model::is_itself(&app.id)
-            && self.active_sources().contains(&app.id.source)
+            && self.to_pick_from().contains(&app.id.source)
             && (app.id.source != SourceKind::Web || SITES.contains(&kind(app)))
             && !fetches_videos(app)
     }
@@ -556,7 +556,7 @@ impl Catalog {
             let group = crate::alike::groups().iter().find(|group| group.members.iter().any(is_it));
             let mut apps: Vec<AppSummary> = match group {
                 Some(group) => {
-                    let sources = self.active_sources();
+                    let sources = self.to_pick_from();
                     let others = group.members.iter().filter(|other| !is_it(other));
                     // (As a list has it, which knows more of it; else as the group does.)
                     others
