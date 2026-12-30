@@ -238,6 +238,15 @@ fn a_list_that_names_itself_over_and_over_is_read_once() {
     // (Read again for each line it would be hours; and there is an end to it.)
     let made = |lines: String| emulators::made_of(&games.put("dreamcast/Ring.m3u", lines.as_bytes())).len();
     assert_eq!((made("Ring.m3u\n".repeat(3)), made("Tide.gdi\n".repeat(5000))), (3, 2000));
+    for list in ["One", "Two"] {
+        games.put(&format!("dreamcast/{list}.m3u"), "Tide.gdi\n".repeat(1500).as_bytes());
+    }
+    assert_eq!(made("One.m3u\nTwo.m3u\n".into()), 2000);
+    // (Also of a list whose lines all lead elsewhere, and so count for nothing.)
+    assert_eq!(
+        super::super::parts(&games.put("dreamcast/Far.m3u", "../Tide.gdi\n".repeat(5000).as_bytes())).len(),
+        2000
+    );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20), "{:?}", begun.elapsed());
 }
 
