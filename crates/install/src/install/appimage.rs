@@ -117,8 +117,8 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
     // stays, for the person to try again. See `teacake::is_still_here`.)
     // (One outside this Applications folder is none that it could remove.)
     for left in entry.left_behind.iter().map(Path::new).filter(|left| crate::teacake::folder_of(dirs, left).is_some()) {
-        if left.is_file() && !anothers(left) && !remove_placed(dirs, left) {
-            return false;
+        if left.is_file() && !anothers(left) {
+            remove_or_why(dirs, left)?;
         }
     }
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
