@@ -190,7 +190,7 @@ pub fn of_flatpak(text: &str, platform: &Platform, have: &Have) -> Result<Offer>
 }
 
 /// What Crumpet Market's own sources are called where an app says where it is from.
-const TAKEN: [SourceKind; 17] = {
+const TAKEN: [SourceKind; 20] = {
     use SourceKind::*;
     [
         GitHub,
@@ -210,6 +210,9 @@ const TAKEN: [SourceKind; 17] = {
         GooglePlay,
         Epic,
         Amazon,
+        HuggingFace,
+        Itch,
+        FreeToGame,
     ]
 };
 

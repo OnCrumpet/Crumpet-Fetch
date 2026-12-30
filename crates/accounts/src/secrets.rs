@@ -26,6 +26,14 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The name this device's key to the person's other computers at home is kept under
+/// (`crumpet_fetch_install::servers::remote::Key`).
+pub const HOME_KEY: &str = "home-key"; // (not shown)
+
+/// The name and password of the Sunshine on this computer
+/// (`crumpet_fetch_install::servers::sunshine::Owner`).
+pub const SUNSHINE_KEY: &str = "sunshine"; // (not shown)
+
 /// Where a vault keeps what it is given.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {

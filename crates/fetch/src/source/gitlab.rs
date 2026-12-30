@@ -54,6 +54,7 @@ struct Namespace {
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
+    name: Option<String>,
     released_at: Option<String>,
     description: Option<String>,
     #[serde(default)]
@@ -117,6 +118,28 @@ fn file_name(link: &Link) -> String {
     }
 }
 
+impl GitLab {
+    /// A project's newest releases, as GitLab tells them.
+    fn answered(&self, key: &str) -> Result<Vec<ApiRelease>> {
+        check(key)?;
+        let url = format!("{}/projects/{}/releases?per_page={RELEASES_PER_APP}", self.api, url_encode(key));
+        let body = match self.http.get(&url) {
+            // Turned away for asking too often: said so, not taken for "has published
+            // nothing" (which an update check would read as up to date).
+            Err(Error::Status { code: 429, .. }) => {
+                return Err(Error::RateLimited { source: "GitLab", hint: "Try again in a little while.".to_string() })
+            }
+            // A project whose owner turned its Releases off: GitLab answers 403 (seen for
+            // four of the projects a search for "vlc" found on 2026-12-03). It publishes
+            // nothing there, which is not a failed search.
+            Err(Error::Status { code: 403, .. }) => return Ok(Vec::new()),
+            other => other?,
+        };
+        let releases: Vec<ApiRelease> = serde_json::from_str(&body)?;
+        Ok(releases.into_iter().filter(|r| !r.upcoming_release).collect())
+    }
+}
+
 impl Source for GitLab {
     fn kind(&self) -> SourceKind {
         SourceKind::GitLab
@@ -172,24 +195,9 @@ impl Source for GitLab {
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        check(key)?;
-        let url = format!("{}/projects/{}/releases?per_page={RELEASES_PER_APP}", self.api, url_encode(key));
-        let body = match self.http.get(&url) {
-            // Turned away for asking too often: said so, not taken for "has published
-            // nothing" (which an update check would read as up to date).
-            Err(Error::Status { code: 429, .. }) => {
-                return Err(Error::RateLimited { source: "GitLab", hint: "Try again in a little while.".to_string() })
-            }
-            // A project whose owner turned its Releases off: GitLab answers 403 (seen for
-            // four of the projects a search for "vlc" found on 2026-12-03). It publishes
-            // nothing there, which is not a failed search.
-            Err(Error::Status { code: 403, .. }) => return Ok(Vec::new()),
-            other => other?,
-        };
-        let releases: Vec<ApiRelease> = serde_json::from_str(&body)?;
-        Ok(releases
+        Ok(self
+            .answered(key)?
             .into_iter()
-            .filter(|r| !r.upcoming_release)
             .map(|r| Release {
                 prerelease: crate::version::is_prerelease(&r.tag_name),
                 version: r.tag_name,
@@ -218,6 +226,10 @@ impl Source for GitLab {
                     .collect(),
             })
             .collect())
+    }
+
+    fn release_titles(&self, key: &str, _: usize) -> Result<Vec<(String, String)>> {
+        Ok(self.answered(key)?.into_iter().map(|r| (r.tag_name, r.name.unwrap_or_default())).collect())
     }
 }
 

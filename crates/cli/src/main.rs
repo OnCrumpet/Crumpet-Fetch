@@ -12,9 +12,12 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod copies;
+mod listen;
 mod mcp;
 mod meta;
 mod plugins;
+mod servers;
 mod stores;
 
 const USAGE: &str = "\
@@ -44,6 +47,9 @@ COMMANDS:
     export [file]          Write the library and favourites to a file (no settings, no token)
     import <file>          Add an exported library and favourites to this device
     classify <file name>   Explain how a release file name is interpreted
+    made-with <folder or steam:id>
+                           What an installed game is made with (engine, upscaling, anti-cheat),
+                           by the names of its files
     repos                  The Android app repositories there are (F-Droid's format),
                            which are on, and what is kept of each
     repos refresh [--now]  Ask F-Droid and each repository that is on whether it changed;
@@ -68,6 +74,24 @@ COMMANDS:
     store sign <crumpet-store.json> <key file>...
                            Fill in the checksums of its lists and sign it, ready to publish
     store check <address>  Look at a store as a stranger would, and list what is wrong with it
+    server                 Apps for a home server: those there are, and those set up here
+    server install <id> [folder=path]...
+                           Set one up, with the folders of yours it may see (video=/films)
+    server account <id> <name>
+                           Make its owner's account, with the password from CRUMPET_PASSWORD
+    server share|unshare <id>
+                           Let the other devices at home reach it, or this computer alone
+    server update <id>     Update it. If the new version does not start, the old one stays
+    server back <id>       Go back to the version before the last update, with its data
+    server start|stop <id>
+    server remove <id> [--data]
+                           Remove it. Its data stays unless --data is given
+    server mend <id>       Finish or undo what was cut off
+    server podman          Install Podman, which runs these apps
+    server check <servers.json>
+                           Say what is wrong with a list of such apps you are writing
+                           (CRUMPET_COMPUTER=name@address does any of these on another
+                           Linux computer or a TrueNAS, with CRUMPET_COMPUTER_PASSWORD)
     makers <crumpet.json, or a project>
                            What an app's makers say of it, and what of that is left out
     system                 Say what updates wait for the system itself (its packages, Flatpaks)
@@ -95,9 +119,22 @@ COMMANDS:
                            Put a folder of tests together as the one published list
     meta <id> [--json]     What other places know of an app (Wikidata, Wikipedia, OSV.dev,
                            OpenSSF Scorecard, F-Droid, endoflife.date, Repology,
-                           ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
+                           ProtonDB, SteamGridDB, IsThereAnyDeal and others),
+                           with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
+    copies <game|film|album> <name>
+                           Physical copies for sale that can be sent to your country, with
+                           their prices (an album: <name> by <artist>)
+    listen radio [here] [kind <kind>] [words]
+                           Radio stations: the most played, those of your country
+                           (here), of a kind (jazz), or by name
+    listen podcasts [in <language>] [kind <kind>] [words]
+                           Podcasts, by title or who makes them
+    listen show <feed>     One podcast and its newest episodes
+    listen open <address> [plain] [file]
+                           Read a few seconds of a station or episode, and say what it
+                           is (plain: also without an encrypted connection)
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -127,6 +164,7 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
+    CRUMPET_SERVER         The server `copies` asks, such as http://127.0.0.1:8787 (see server/)
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -330,7 +368,8 @@ fn main() -> ExitCode {
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
-    catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
+    let catalog_language = if matches!(language, "C" | "POSIX" | "") { "en" } else { language };
+    catalog.set_language(catalog_language);
     let mut repositories = own.repositories.settings();
     if for_an_assistant {
         repositories.added.clear();
@@ -370,6 +409,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("discover") => {
+            // (The order is by the stores' own numbers, asked for once a day.)
+            if !demo {
+                catalog.load_charts(&dirs.cache);
+            }
             discover(&catalog);
             Ok(())
         }
@@ -446,9 +489,16 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &switches, &args[1..]),
+        Some("listen") if !demo => {
+            listen::run(&catalog.http(), &dirs.cache, &country, catalog_language, family, &args[1..])
+        }
+        // (What a shop writes nobody has looked at.)
+        Some("copies") if family.family_mode => Err("Copies for sale are not looked for in Family mode.".into()),
+        Some("copies") if args.len() >= 3 => copies::run(&catalog, &state_path.library, &country, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
+        Some("server") if !demo => servers::run(&catalog, &dirs, &args[1..]),
         Some("plugin") if !demo || args.get(1).is_none_or(|what| what != "add") => {
             plugins::run(&catalog, &own.stores, &dirs, &state_path.settings, &args[1..])
         }
@@ -456,6 +506,7 @@ fn main() -> ExitCode {
             classify(&catalog, &args[1]);
             Ok(())
         }
+        Some("made-with") if args.len() == 2 => made_with(&catalog, &args[1]),
         _ => {
             eprint!("{USAGE}");
             return ExitCode::from(2);
@@ -590,6 +641,10 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
     if let Some(w) = &s.warning {
         println!("! {w}");
     }
+    for mark in &details.marks {
+        println!("  {}: {}", mark.group().label(), mark.label());
+    }
+    print_needs(catalog, &s.id, s.installed_version.is_some());
     let Some(release) = details.release else {
         println!("\n{}", details.unavailable_reason.unwrap_or_default());
         return Ok(());
@@ -650,6 +705,32 @@ fn show(catalog: &Catalog, id: &str) -> Result<(), String> {
         println!("  {mark} {}", fact.text);
     }
     Ok(())
+}
+
+/// Whether this computer can run a game, line by line, where its store says what it needs.
+/// (The games are taken to go where the person's own files are.)
+fn print_needs(catalog: &Catalog, id: &AppId, installed: bool) {
+    let Some(needs) = catalog.needs(id) else { return };
+    let needs = if installed { needs.once_installed() } else { needs };
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default();
+    let Some(here) = crumpet_fetch::computer::Computer::here(&catalog.platform, std::path::Path::new(&home)) else {
+        return;
+    };
+    let answer = needs.on(&here);
+    let parts: Vec<&str> = answer.overall.parts().iter().map(|part| part.label()).collect();
+    let said = parts.is_empty() || answer.overall == crumpet_fetch::needs::Overall::NoRoom;
+    let about = if said { String::new() } else { format!(": {}", parts.join(", ")) };
+    println!("\n{}{about}", answer.overall.label());
+    for (title, lines) in [("Minimum", &answer.minimum), ("Recommended", &answer.recommended)] {
+        if !lines.is_empty() {
+            println!("  {title}:");
+        }
+        for line in lines {
+            let known = |text: &str| if text.is_empty() { "not known".to_string() } else { text.to_string() };
+            let (part, verdict) = (line.part.label(), line.verdict.label());
+            println!("    {part:<24} {verdict:<12} asked: {}; here: {}", known(&line.asked), known(&line.here));
+        }
+    }
 }
 
 /// `repos …`: the F-Droid-format repositories, as a client's Settings would have them.
@@ -794,6 +875,9 @@ fn install_cmd(
     for step in &option.plan.steps {
         println!("- {step}");
     }
+    if option.plan.action == crumpet_fetch::plan::Action::AiModel {
+        terms_accepted(&details.summary)?;
+    }
     let http = catalog.http();
     let mut last = 0;
     // (Under the name its project had before, too: it is the same app.)
@@ -833,6 +917,19 @@ fn install_cmd(
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
     record(dirs, state_path, &known, &details, &release.version, option, &outcome, seen)
+}
+
+/// An AI model with terms of its maker's own is fetched once the person has said yes to them.
+fn terms_accepted(app: &crumpet_fetch::model::AppSummary) -> Result<(), String> {
+    for terms in &app.agreements {
+        eprint!("{}\n  {}\nDo you accept this? [y/N] ", terms.name, terms.url);
+        let mut said = String::new();
+        let _ = std::io::stdin().read_line(&mut said);
+        if !matches!(said.trim().to_lowercase().as_str(), "y" | "yes") {
+            return Err("Not installed: its terms were not accepted.".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// What is no longer as it was when the person installed this app (see `guard`).
@@ -885,7 +982,7 @@ fn record(
     seen: crumpet_fetch::guard::Seen,
 ) -> Result<(), String> {
     use install::finish::{self, Keeper, Step};
-    if finish::keeper(&option.plan.action) != Keeper::Library {
+    if finish::keeper_of(&option.plan.action, details.summary.id.source) != Keeper::Library {
         return Ok(());
     }
     let (mut state, mut was) = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;
@@ -918,7 +1015,7 @@ fn record(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_replaced(dirs, &state, &id, old);
+                install::replace_old(dirs, &state, &mut finished.entry, old);
             }
             Step::BecomeStore(file) => {
                 install::repoint_self(dirs, file);
@@ -1085,8 +1182,20 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
 fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
+    // What Scoop or Homebrew installed for the store is theirs to take off, and they are
+    // asked to: neither needs a password for it. (Until they have, it stays in the library.)
+    let theirs = AppId::parse(&entry.id).filter(|id| {
+        let formula = crumpet_fetch::source::linuxbrew::FORMULA;
+        id.source == SourceKind::Scoop || (id.source == SourceKind::Homebrew && id.key.starts_with(formula))
+    });
+    if let Some(removal) = theirs.as_ref().and_then(|id| install::removal(id, &Platform::detect())) {
+        install::remove_with(&removal, dirs).map_err(|e| why_not(&e, &entry.name))?;
+        println!("{} uninstalled {}.", theirs.as_ref().map(|id| id.source.label()).unwrap_or_default(), entry.name);
+    }
     let path = entry.path.as_deref().map(std::path::Path::new);
     let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
+    let is_model = path.is_some_and(crumpet_fetch_install::ai_models::is_model);
+    let models = crumpet_fetch_install::ai_models::placed_for(dirs, &entry);
     let removed = install::remove_app(dirs, &state, &entry);
     // Android apps are Teacake's to remove. One that is still there stays in the library,
     // unless it stays for another entry that is started by the same file.
@@ -1099,10 +1208,20 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
             entry.name
         ));
     }
+    // Nor is a model of many gigabytes forgotten while it is here.
+    let anothers = state.library.iter().any(|other| other.path == entry.path);
+    if !anothers && crumpet_fetch_install::ai_models::still_here(dirs, &entry) {
+        let said = crumpet_fetch_install::said::model_stays(&entry.name);
+        return Err(format!("{} {}", said.summary, said.detail));
+    }
     if let Some(stays) = stays.filter(|_| removed) {
         println!("{stays}");
     }
-    if removed {
+    // (A model may have been in other places than the entry's own, and that be the person's.)
+    for model in models.iter().filter(|model| !model.exists()) {
+        println!("Removed {}", model.display());
+    }
+    if removed && !is_model {
         println!("Removed {}", entry.path.as_deref().unwrap_or_default());
     }
     install::remove_menu_entry(dirs, &entry.id);
@@ -1125,8 +1244,12 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
         use crumpet_fetch::model::SourceKind::*;
         matches!(id.source, Pacman | Apt | Dnf | Zypper | Apk | Aur | Snap | Winget | Homebrew)
     });
+    let still = path.filter(|_| is_model && !entry.store_managed);
+    if still.is_some_and(|path| crumpet_fetch_install::ai_models::find(dirs, path).is_some()) {
+        println!("It is still in Jan: you got it there yourself, and can delete it there.");
+    }
     // (A winget app set up here through Proton was the store's own, and is gone.)
-    if systems && !entry.store_managed {
+    if systems && !entry.store_managed && theirs.is_none() {
         println!("It is still installed: your system's own package manager put it there, and removes it.");
     }
     Ok(())
@@ -1384,6 +1507,31 @@ fn doctor(catalog: &Catalog, demo: bool) -> Result<(), String> {
     } else {
         Err(format!("{problems} check{} failed", if problems == 1 { "" } else { "s" }))
     }
+}
+
+/// What the files of a game that is installed hold, for its folder or its id at Steam.
+fn made_with(catalog: &Catalog, game: &str) -> Result<(), String> {
+    use crumpet_fetch::source::steam;
+    let folder = match game.strip_prefix("steam:") {
+        Some(id) => {
+            steam::installed_folder(&steam::default_libraries(catalog.platform.os), id)
+                .ok_or_else(|| format!("Steam has no installed game {id} here."))?
+                .0
+        }
+        None => std::path::PathBuf::from(game),
+    };
+    let made = crumpet_fetch::made::of_folder(&folder);
+    println!("{}", folder.display());
+    for (kind, names) in made.groups() {
+        println!("  {:<32} {}", kind.label(), names.join(", "));
+    }
+    match (made.whole, made.is_empty()) {
+        (true, true) => println!("  Nothing known by the names of its files."),
+        (true, false) => {}
+        (false, true) => return Err("The folder could not be read, or not to its end.".into()),
+        (false, false) => println!("  Not every folder in it could be looked at: there may be more."),
+    }
+    Ok(())
 }
 
 fn classify(catalog: &Catalog, name: &str) {

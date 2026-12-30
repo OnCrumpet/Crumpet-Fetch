@@ -115,4 +115,21 @@ mod tests {
         assert_eq!(asked(&ubuntu(0).file("/usr/lib/udev/rules.d/60-steam-input.rules", "")), "", "it is there");
         assert_eq!(asked(&FakeHost::default()), "");
     }
+
+    /// Each system by its own command, where its repositories have it.
+    #[test]
+    fn every_system_that_has_it_is_asked_in_its_own_way() {
+        let on = |program: &str, asked_first: &str| {
+            FakeHost::default().program(program).command(CHECK, 0, "").command(asked_first, 0, "steam-devices")
+        };
+        let suse = "zypper --non-interactive search --match-exact steam-devices";
+        assert_eq!(asked(&on("zypper", suse)), "pkexec zypper --non-interactive install steam-devices");
+        assert_eq!(asked(&on("dnf", "dnf -q repoquery steam-devices")), "pkexec dnf install -y steam-devices");
+        let arch = || on("pacman", "pacman -Si steam-devices");
+        assert_eq!(asked(&arch()), "pkexec pacman -S --noconfirm --needed steam-devices");
+        // Arch's own rule: never one package ahead of the rest.
+        assert_eq!(asked(&arch().command("pacman -Qu", 0, "glibc 2.42-1 -> 2.43-1\n")), "");
+        // Its lists come first where a system has none (a new Ubuntu).
+        assert!(asked(&ubuntu(0)).contains("apt-get update"));
+    }
 }

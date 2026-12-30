@@ -4,7 +4,8 @@
 //! These are different apps: what someone weighing this one might pick instead.
 //! They come from three places, the surest first:
 //!
-//! 1. the hand-kept groups of apps of a kind (see `alike`), which are a person's
+//! 1. the hand-kept groups of apps of a kind (see `alike`), and the apps that two lists
+//!    of free ones would have in its place (see `alternatives`), which are a person's
 //!    judgement;
 //! 2. what the app's own source files under the same tags: Flathub's categories
 //!    and keywords, a GitHub project's topics, the AUR's keywords, the Snap
@@ -31,6 +32,8 @@ pub struct Similar {
     /// Found by what the app says of itself, not by anyone's filing: a guess.
     pub guessed: bool,
     pub apps: Vec<AppSummary>,
+    /// The lists some of them are from, which are to be credited where they are shown.
+    pub credits: Vec<crate::meta::Credit>,
 }
 
 /// Words that say nothing about what an app is for.
@@ -118,8 +121,9 @@ impl Catalog {
     /// against itself.
     pub fn similar(&self, app: &AppSummary, also: &[AppId], limit: usize) -> Similar {
         let mut found = Similar::default();
-        // A torrent is whatever its maker named it: nothing is known of what it is.
-        if app.id.source == SourceKind::Torrent {
+        // A torrent is whatever its maker named it: nothing is known of what it is. And
+        // what is like an add-on for a game is not among the apps.
+        if matches!(app.id.source, SourceKind::Torrent | SourceKind::AddOns | SourceKind::Extensions) {
             return found;
         }
         // The name desktops know it by, where a catalog on the device says: a system
@@ -129,7 +133,8 @@ impl Catalog {
             .map(|name| AppId::new(SourceKind::Flathub, name))
             .filter(|id| crate::model::valid_key(id.source, &id.key) && id.source != app.id.source);
         let ids: Vec<&AppId> = std::iter::once(&app.id).chain(also).chain(by_desktop_name.iter()).collect();
-        let active = self.active_sources();
+        // (Lists put forward what is made for this system: no Android app on a Linux.)
+        let active = self.to_pick_from();
         // The same app under a packager's name for it ("kestrel-git", "kestrel-bin")
         // is a choice of source too, not another app.
         let bare = |name: &str| -> String {
@@ -184,13 +189,10 @@ impl Catalog {
                         && !member.ids.iter().filter_map(|id| AppId::parse(id)).any(|id| id.source == app.id.source))
             })
         });
-        if let Some(group) = group {
-            found.group = group.name.clone();
-            let listed: Vec<AppSummary> =
-                group.members.iter().filter_map(|member| member.here(&active, &self.platform)).collect();
-            // What each one's source says of it (its rating, price, licence), asked
-            // all at once. A code host is not asked; what the list says stands.
-            let told: Vec<AppSummary> = std::thread::scope(|scope| {
+        // What each one's source says of it (its rating, price, licence), asked
+        // all at once. A code host is not asked; what the list says stands.
+        let told = |listed: Vec<AppSummary>| -> Vec<AppSummary> {
+            std::thread::scope(|scope| {
                 let asked: Vec<_> = listed
                     .into_iter()
                     .map(|known| {
@@ -213,8 +215,27 @@ impl Catalog {
                     })
                     .collect();
                 asked.into_iter().filter_map(|answer| answer.join().ok()).collect()
-            });
-            for other in told {
+            })
+        };
+        if let Some(group) = group {
+            found.group = group.name.clone();
+            let listed = group.members.iter().filter_map(|member| member.here(&active, &self.platform)).collect();
+            for other in told(listed) {
+                add(&mut found.apps, other);
+            }
+        }
+        // And the lists of apps that can stand in for it. (Where the group fills the row by
+        // itself, a third of it is theirs: Chrome's was all browsers built on Chromium.)
+        let instead = crate::alternatives::to(app, &ids);
+        let mut lent: Vec<AppId> = Vec::new();
+        if let Some(instead) = &instead {
+            let listed = instead.apps.iter().filter_map(|member| member.here(&active, &self.platform));
+            let new = |other: &AppSummary| !found.apps.iter().any(|kept| kept.name == other.name);
+            let mut listed: Vec<AppSummary> = listed.filter(new).collect();
+            found.apps.truncate(limit.saturating_sub(listed.len().min(limit / 3)));
+            listed.truncate(limit.saturating_sub(found.apps.len()));
+            for other in told(listed) {
+                lent.push(other.id.clone());
                 add(&mut found.apps, other);
             }
         }
@@ -304,7 +325,13 @@ impl Catalog {
                         && !kind.is_forge()
                         && !matches!(
                             kind,
-                            SourceKind::Torrent | SourceKind::Web | SourceKind::Own | SourceKind::FlatpakStore
+                            SourceKind::Torrent
+                                | SourceKind::Web
+                                | SourceKind::Own
+                                | SourceKind::FlatpakStore
+                                | SourceKind::AddOns
+                                | SourceKind::Extensions
+                                | SourceKind::HuggingFace
                         )
                         && games(kind) == games(app.id.source)
                 })
@@ -336,6 +363,11 @@ impl Catalog {
         }
         found.apps.retain(|other| !other.restricted && !self.not_for_this_age(other));
         found.apps.truncate(limit);
+        if let Some(instead) = instead.filter(|_| found.apps.iter().any(|other| lent.contains(&other.id))) {
+            found.credits = instead.credits;
+            // (Firefox is no "browser built on Chromium".)
+            found.group.clear();
+        }
         for other in &mut found.apps {
             other.rating = other.rating.or_else(|| self.rating_for(&other.id));
         }
@@ -368,6 +400,40 @@ mod tests {
     }
 
     #[test]
+    fn free_apps_stand_in_for_a_well_known_one_and_the_lists_are_credited() {
+        let catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
+        let names = |found: &Similar| found.apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>();
+        let instead = |id: &str, name: &str, limit: usize| {
+            catalog.similar(&AppSummary::new(AppId::parse(id).unwrap(), name), &[], limit)
+        };
+        // No group has it: all of them are the lists'.
+        let indesign = instead("winget:Adobe.InDesign", "Adobe InDesign", 6);
+        assert_eq!(names(&indesign), ["Scribus"]);
+        assert!(!indesign.guessed);
+        assert_eq!(indesign.credits.iter().map(|c| c.source.as_str()).collect::<Vec<_>>(), ["switching.software"]);
+        // Beside a group's: the group's first, each app once, and its name for them is
+        // no longer true of all.
+        let chrome = instead("flathub:com.google.Chrome", "Google Chrome", 20);
+        let all = names(&chrome);
+        assert!(all.iter().position(|name| name == "Brave") < all.iter().position(|name| name == "Firefox"), "{all:?}");
+        assert_eq!(all.iter().filter(|name| *name == "Brave").count(), 1);
+        assert_eq!((chrome.group.as_str(), chrome.credits.is_empty()), ("", false));
+        // In the row as the app asks for it, which the group alone would fill.
+        let row = instead("flathub:com.google.Chrome", "Google Chrome", 6);
+        let all = names(&row);
+        assert!(all.len() == 6 && all[0] == "Chromium" && all.contains(&"Firefox".to_string()), "{all:?}");
+        assert!(!row.credits.is_empty());
+        // Known by an id of another of its sources, where its name here says nothing.
+        let package = AppSummary::new(AppId::parse("pacman:some-name").unwrap(), "some-name");
+        let also = [AppId::parse("play:com.whatsapp").unwrap()];
+        let found = catalog.similar(&package, &also, 6);
+        assert!(!found.credits.is_empty() && names(&found).contains(&"Jami".to_string()), "{:?}", names(&found));
+        // No room for any of theirs: nobody is credited for what is not there.
+        let few = instead("flathub:com.google.Chrome", "Google Chrome", 2);
+        assert_eq!((few.group.as_str(), few.credits.is_empty()), ("Browsers built on Chromium", true));
+    }
+
+    #[test]
     fn a_guess_is_made_from_what_an_app_says_and_is_called_one() {
         let catalog = Catalog::demo(Platform::preset("linux-x64-arch").unwrap());
         // A project on a code host that no list and no category knows: a made-up
@@ -388,5 +454,45 @@ mod tests {
         // And nothing is ever said of a torrent.
         let torrent = AppSummary::new(AppId::parse(&format!("torrent:{}", "a".repeat(40))).unwrap(), "Quillpad");
         assert!(catalog.similar(&torrent, &[], 6).apps.is_empty());
+        // Nor of an add-on, though it says what Quillpad does.
+        for add_on in ["addon:github/world-of-warcraft/someone/jotter", "ext:open-vsx/someone/jotter"] {
+            let mut add_on = AppSummary::new(AppId::parse(add_on).unwrap(), "Jotter");
+            add_on.summary = "Notes and lists for your computer.".to_string();
+            assert_eq!(catalog.similar(&add_on, &[], 6), Similar::default());
+        }
+    }
+
+    #[test]
+    fn a_guess_is_not_made_among_add_ons() {
+        use crate::error::{Error, Result};
+        struct Everything(SourceKind);
+        impl crate::source::Source for Everything {
+            fn kind(&self) -> SourceKind {
+                self.0
+            }
+            fn available_on(&self, _: &Platform) -> bool {
+                true
+            }
+            fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+                let mut app = AppSummary::new(AppId::new(self.0, "a/b/c/d"), self.0.label());
+                app.summary = "Notes and lists for your computer.".to_string();
+                Ok(vec![app])
+            }
+            fn summary(&self, key: &str) -> Result<AppSummary> {
+                Err(Error::NotFound(key.to_string()))
+            }
+            fn releases(&self, key: &str) -> Result<Vec<crate::model::Release>> {
+                Err(Error::NotFound(key.to_string()))
+            }
+        }
+        use SourceKind::{AddOns, Extensions, Flathub};
+        let sources = [AddOns, Extensions, Flathub].map(|kind| std::sync::Arc::new(Everything(kind)) as _).to_vec();
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let http = std::sync::Arc::new(crate::demo::DemoHttp);
+        let catalog = Catalog::with_sources(linux, http, sources, Default::default());
+        let mut app = AppSummary::new(AppId::parse("github:someone/jotter").unwrap(), "Jotter");
+        app.summary = "Notes and lists for your computer.".to_string();
+        let found: Vec<SourceKind> = catalog.similar(&app, &[], 6).apps.into_iter().map(|app| app.id.source).collect();
+        assert_eq!(found, [Flathub]);
     }
 }

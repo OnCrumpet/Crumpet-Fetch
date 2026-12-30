@@ -59,11 +59,16 @@ impl Aur {
     /// their makers built.
     fn named(&self, spelled: &[String]) -> Vec<Package> {
         let ends = ["", "-bin", "-desktop", "-desktop-bin"]; // (not shown)
-        let args: Vec<String> = spelled
+        let names: Vec<String> = spelled.iter().flat_map(|name| ends.map(|end| format!("{name}{end}"))).collect();
+        self.exactly(&names)
+    }
+
+    /// The packages that have exactly these names.
+    fn exactly(&self, names: &[String]) -> Vec<Package> {
+        let args: Vec<String> = names
             .iter()
-            .flat_map(|name| ends.map(|end| format!("{name}{end}")))
             .filter(|name| crate::model::valid_key(SourceKind::Aur, name))
-            .map(|name| format!("arg[]={}", url_encode(&name)))
+            .map(|name| format!("arg[]={}", url_encode(name)))
             .collect();
         if args.is_empty() {
             return Vec::new();
@@ -116,7 +121,7 @@ impl Package {
             project: None,
             id: AppId::new(SourceKind::Aur, self.name.clone()),
             name: self.name.clone(),
-            author: self.maintainer.clone().unwrap_or_else(|| "orphaned".to_string()),
+            author: self.maintainer.clone().unwrap_or_else(|| crate::merge::NOBODY.to_string()),
             summary: self.description.clone().unwrap_or_default(),
             popularity: Some(self.num_votes),
             homepage: format!("https://aur.archlinux.org/packages/{}", self.name),
@@ -162,6 +167,9 @@ impl Package {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            released: None,
+            to_come: false,
+            adds_to: None,
             owned: false,
         }
     }
@@ -241,6 +249,11 @@ impl Source for Aur {
         // Its keywords, where one plainly names a kind of app.
         crate::categories::map::file(&mut app, pkg.keywords.iter().map(|word| crate::categories::map::word(word)));
         Ok(app)
+    }
+
+    fn packagings(&self, key: &str) -> Vec<AppSummary> {
+        let names = crate::merge::other_packagings(&AppId::new(SourceKind::Aur, key));
+        self.exactly(&names).iter().map(Package::summary).collect()
     }
 
     /// Many names in one question, as the AUR allows: a computer may have dozens of

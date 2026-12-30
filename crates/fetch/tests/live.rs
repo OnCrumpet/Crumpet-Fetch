@@ -299,3 +299,28 @@ fn live_steam_titles() {
     assert!(one(620).players.alone && one(620).players.same_screen && one(620).players.together);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// The directory of radio stations answers, most of what is played most can be opened, and a
+/// well-known show's feed is read.
+#[test]
+#[ignore]
+fn radio_and_podcasts() {
+    use crumpet_fetch::listen::{feed, radio, stream, Ask};
+    use std::io::Read;
+    let http = net();
+    let cache = std::env::temp_dir().join(format!("crumpet-live-listen-{}", std::process::id()));
+    let ask = Ask { cache: cache.clone(), ..Ask::default() };
+    let page = radio::stations(&*http, &ask, &radio::Wanted::default()).unwrap();
+    assert!(page.more && page.stations.len() > 30, "{} stations", page.stations.len());
+    let heard = |station: &radio::Station| {
+        let mut some = [0; 4000];
+        stream::open(&http, &station.address, 0, true).is_ok_and(|mut sound| sound.body.read_exact(&mut some).is_ok())
+    };
+    let sounding = page.stations.iter().take(12).filter(|station| heard(station)).count();
+    assert!(sounding >= 8, "only {sounding} of the 12 most played stations can be heard");
+    let show = feed::show(&*http, "https://feeds.npr.org/510289/podcast.xml").unwrap();
+    assert!(show.show.title.contains("Planet Money") && show.episodes.len() > 20, "{:?}", show.show);
+    let mut some = [0; 4000];
+    stream::open(&http, &show.episodes[0].address, 1000, false).unwrap().body.read_exact(&mut some).unwrap();
+    let _ = std::fs::remove_dir_all(cache);
+}

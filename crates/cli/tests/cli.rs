@@ -1052,3 +1052,101 @@ fn an_android_game_that_teacake_could_not_remove_stays_in_the_library() {
     assert!(removed.status.success(), "{}", String::from_utf8_lossy(&removed.stderr));
     assert!(String::from_utf8_lossy(&removed.stdout).contains("may still be in its folder") && !run.exists());
 }
+
+/// An AI model goes into Jan, once its maker's own terms were accepted, and out of it again;
+/// one that would not go stays in the library.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_ai_model_goes_into_jan_and_out_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = home();
+    let programs = home.join("programs");
+    std::fs::create_dir_all(&programs).unwrap();
+    let jan = programs.join("Jan-Desktop");
+    std::fs::write(&jan, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&jan, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let run = |args: &[&str], typed: &str| {
+        use std::io::Write;
+        let mut command = command_in(&home, &[&["--demo", "--as", "linux-x64-debian"], args].concat());
+        command.env("PATH", &programs).env("XDG_DATA_HOME", home.join("data"));
+        let pipe = std::process::Stdio::piped;
+        let mut child = command.stdin(pipe()).stdout(pipe()).stderr(pipe()).spawn().unwrap();
+        let _ = child.stdin.take().unwrap().write_all(typed.as_bytes());
+        let out = child.wait_with_output().unwrap();
+        (
+            out.status.success(),
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)),
+        )
+    };
+    const MODEL: &str = "hf:heronmark/Heron-3B-Instruct-GGUF";
+    let (done, said) = run(&["install", MODEL], "\n");
+    assert!(!done && said.contains("Heron Community License") && said.contains("not accepted"), "{said}");
+    assert!(find(&home, "model.gguf").is_none());
+
+    let (done, said) = run(&["install", MODEL], "y\n");
+    assert!(done, "{said}");
+    let model = find(&home, "model.gguf").expect("in Jan");
+    assert!(model.starts_with(home.join("data/Jan/data/llamacpp/models/heronmark")));
+
+    // (One that would not go, as Windows keeps an open file: here a folder in its place.)
+    std::fs::rename(&model, home.join("aside")).unwrap();
+    std::fs::create_dir(&model).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(!done && said.contains("could not be removed"), "{said}");
+    assert!(run(&["library"], "").1.contains("Heron"), "nothing else says what fills the disk");
+    std::fs::remove_dir(&model).unwrap();
+    std::fs::rename(home.join("aside"), &model).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    let folder = model.parent().unwrap().to_path_buf();
+    assert!(done && said.contains(&format!("Removed {}", folder.join("model.yml").display())), "{said}");
+    assert!(!model.exists());
+    assert!(run(&["library"], "").1.contains("Nothing here yet"));
+
+    // One that another takes the place of, and that would not go, is remembered: here the
+    // first install is known under another folder.
+    let state = find(&home, "demo-library.json").expect("the library");
+    let library = || std::fs::read_to_string(&state).unwrap();
+    let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let before = folder.with_file_name("Before");
+    let install = |typed: &str| {
+        let (done, said) = run(&["install", MODEL], typed);
+        assert!(done, "{said}");
+        said
+    };
+    let remembered = || {
+        install("y\n");
+        std::fs::rename(&folder, &before).unwrap();
+        std::fs::write(&state, library().replace(&format!("/{name}/"), "/Before/")).unwrap();
+        std::fs::rename(before.join("model.gguf"), home.join("aside")).unwrap();
+        std::fs::create_dir(before.join("model.gguf")).unwrap();
+    };
+    let let_go = || {
+        std::fs::remove_dir(before.join("model.gguf")).unwrap();
+        std::fs::rename(home.join("aside"), before.join("model.gguf")).unwrap();
+    };
+    remembered();
+    install("y\n");
+    assert!(folder.join("model.gguf").is_file() && library().contains("/Before/"), "{}", library());
+    let_go();
+    assert!(run(&["remove", MODEL], "").0 && !before.exists() && !folder.exists());
+
+    // The person got the same model in Jan: theirs is not said to be removed, only what is.
+    remembered();
+    let sum = std::fs::read_to_string(before.join("model.yml")).unwrap();
+    let theirs = folder.with_file_name(name.split_once("GGUF_").expect("the model's name first").1);
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::write(theirs.join("model.yml"), sum).unwrap();
+    std::fs::write(theirs.join("model.gguf"), "theirs").unwrap();
+    let said = install("y\n");
+    assert!(said.contains("Jan has this model already"), "{said}");
+    let_go();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(done && said.contains(&format!("Removed {}", before.join("model.yml").display())), "{said}");
+    assert!(!said.contains(&format!("Removed {}", theirs.display())) && said.contains("still in Jan"), "{said}");
+    assert!(!before.exists() && theirs.join("model.gguf").is_file());
+    // Nor is one said to be there that they have deleted since.
+    install("y\n");
+    std::fs::remove_dir_all(&theirs).unwrap();
+    let (done, said) = run(&["remove", MODEL], "");
+    assert!(done && !said.contains("still in Jan") && !said.contains("Removed"), "{said}");
+}

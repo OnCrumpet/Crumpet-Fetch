@@ -53,18 +53,24 @@ impl GitHub {
 }
 
 #[derive(Deserialize)]
-struct SearchResponse {
+pub(super) struct SearchResponse {
+    /// How many there are, not only on this page.
+    #[serde(default)]
+    pub(super) total_count: usize,
+    /// GitHub ran out of time: these are only some of what there is.
+    #[serde(default)]
+    pub(super) incomplete_results: bool,
     #[serde(deserialize_with = "super::each")]
-    items: Vec<Repo>,
+    pub(super) items: Vec<Repo>,
 }
 
 #[derive(Deserialize)]
-struct Repo {
+pub(super) struct Repo {
     id: Option<u64>,
     name: String,
-    full_name: String,
+    pub(super) full_name: String,
     owner: Owner,
-    description: Option<String>,
+    pub(super) description: Option<String>,
     html_url: String,
     #[serde(default)]
     stargazers_count: u64,
@@ -74,7 +80,7 @@ struct Repo {
     archived: bool,
     /// What the owner files it under: "terminal", "syntax-highlighting".
     #[serde(default)]
-    topics: Vec<String>,
+    pub(super) topics: Vec<String>,
     /// The project's own website, where its owner names one
     /// (`https://heroicgameslauncher.com`).
     #[serde(default)]
@@ -197,6 +203,9 @@ impl From<Repo> for AppSummary {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            released: None,
+            to_come: false,
+            adds_to: None,
             owned: false,
         };
         crate::categories::map::file(&mut app, filed);
@@ -225,16 +234,16 @@ fn parts(key: &str) -> (&str, Option<&str>) {
 const SHELVES: [(&str, &str); 13] = [
     ("video/video-player", "Popular on GitHub: Video players"),
     ("music/music-player", "Popular on GitHub: Music players"),
-    ("utilities/password-manager", "Popular on GitHub: Password managers"),
+    ("privacy/password-manager", "Popular on GitHub: Password managers"),
     ("develop/terminal-emulator", "Popular on GitHub: Terminals"),
     ("graphics/image-editor", "Popular on GitHub: Image editors"),
     ("games/game", "Popular on GitHub: Games"),
     ("develop/code-editor", "Popular on GitHub: Code editors"),
     ("chat/messenger", "Popular on GitHub: Messengers"),
-    ("office/note-taking", "Popular on GitHub: Note-taking apps"),
-    ("utilities/file-manager", "Popular on GitHub: File managers"),
+    ("planning/note-taking", "Popular on GitHub: Note-taking apps"),
+    ("files/file-manager", "Popular on GitHub: File managers"),
     ("browsers/browser", "Popular on GitHub: Web browsers"),
-    ("reading/rss-reader", "Popular on GitHub: Feed readers"),
+    ("news/rss-reader", "Popular on GitHub: Feed readers"),
     ("develop/game-engine", "Popular on GitHub: Game engines"),
 ];
 
@@ -266,7 +275,7 @@ impl ApiRelease {
 
 impl GitHub {
     /// The newest releases of a project, however many programs they are of.
-    fn newest(&self, project: &str, count: usize) -> Result<Vec<Release>> {
+    fn answered(&self, project: &str, count: usize) -> Result<Vec<ApiRelease>> {
         let url = format!("{}/repos/{project}/releases?per_page={count}", self.api);
         let mut releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
         // The one GitHub calls the latest is asked for by itself where the list may not
@@ -284,9 +293,14 @@ impl GitHub {
                 releases.insert(0, latest);
             }
         }
-        Ok(releases
+        releases.retain(|release| !release.draft);
+        Ok(releases)
+    }
+
+    fn newest(&self, project: &str, count: usize) -> Result<Vec<Release>> {
+        Ok(self
+            .answered(project, count)?
             .into_iter()
-            .filter(|r| !r.draft)
             .map(|r| Release {
                 prerelease: r.is_test(),
                 version: r.version(),
@@ -434,6 +448,15 @@ impl Source for GitHub {
             None => crate::several::of_word(project, program, self.newest(project, RELEASES_AT_MOST)?)
                 .ok_or_else(|| Error::NotFound(format!("{project} has no app called “{program}”."))),
         }
+    }
+
+    fn release_titles(&self, key: &str, among: usize) -> Result<Vec<(String, String)>> {
+        if !valid_key(key) {
+            return Ok(Vec::new());
+        }
+        let count = if among > RELEASES_PER_APP { RELEASES_OF_SEVERAL } else { RELEASES_PER_APP };
+        let releases = self.answered(parts(key).0, count)?;
+        Ok(releases.into_iter().map(|r| (r.version(), r.name.unwrap_or_default())).collect())
     }
 
     fn file_address(&self, key: &str, path: &str) -> Option<String> {

@@ -132,14 +132,16 @@ fn own_packages(platform: &Platform) -> Option<SourceKind> {
 
 /// The package in this system's own repositories that sets up `helper`, where it is
 /// one a client may offer by itself, with nobody having asked for an app that needs it:
-/// Flatpak on any Linux with a package manager, snapd on Ubuntu (whose own it is; Debian
-/// and the rest offer the Snap Store nowhere by default). None on a read-only image,
-/// which comes with Flatpak, and for anything else. For an app that needs it, ask
+/// Flatpak and Podman on any Linux with a package manager, snapd on Ubuntu (whose own it
+/// is; Debian and the rest offer the Snap Store nowhere by default). None on a read-only
+/// image, which comes with Flatpak, and for anything else. For an app that needs it, ask
 /// [`to_install`].
 pub fn set_up_package(platform: &Platform, helper: Helper) -> Option<AppId> {
     let source = own_packages(platform)?;
     let linux = platform.linux.as_ref()?;
     match helper {
+        // (Whether it is there already is for the asker to say: see `servers::Podman::ready`.)
+        Helper::Podman => Some(AppId::new(source, "podman")),
         Helper::Flatpak if !linux.flatpak => Some(AppId::new(source, "flatpak")),
         Helper::Snapd if !linux.snap && source == SourceKind::Apt && is_ubuntu(&linux.distro) => {
             Some(AppId::new(source, "snapd"))
@@ -179,6 +181,7 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
         }),
         Helper::GameMode => own(&|_| "gamemode"),
         Helper::MangoHud => own(&|_| "mangohud"),
+        Helper::Podman => own(&|_| "podman"),
         Helper::Fuse => {
             let mut packages = fuse_packages(platform);
             packages.extend(fuse3_packages(platform));
@@ -208,12 +211,14 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
 /// An install started without it fails with the same in its error
 /// ([`Action::InstallFirst`](crumpet_fetch::told::Action), or `Install`).
 pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option<First> {
-    let python = || match platform.os == Os::Linux && crate::winrun::python(dirs).is_none() {
-        true => {
-            Some(First { name: "Python".to_string(), any: to_install(platform, Helper::Python), ..First::default() })
-        }
-        false => None,
+    let python = |missing: bool| {
+        (missing && platform.os == Os::Linux).then(|| First {
+            name: "Python".to_string(),
+            any: to_install(platform, Helper::Python),
+            ..First::default()
+        })
     };
+    let for_windows = |url: &str| crumpet_fetch::gog_titles::parts_of(url).is_some_and(|(_, os)| os == "windows");
     match option.plan.action {
         Action::OpenLauncher => {
             let (program, _) = crumpet_fetch::launchers::asked_in(&option.asset.url)?;
@@ -226,15 +231,41 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
                 ..First::default()
             })
         }
-        Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
-        Action::EpicGame => python(),
+        Action::WindowsApp => python(crate::winrun::lacks_python(dirs)),
+        // (Its build for Linux needs none.)
+        Action::GogGame if for_windows(&option.asset.url) => python(crate::winrun::lacks_python(dirs)),
         // (A game of itch.io's is for this system or for Windows: its address says.)
-        Action::ItchGame if crate::winrun::find_runner(dirs).is_none() => {
+        Action::ItchGame => {
             let file = crumpet_fetch::account::ItchDownload::read(&option.asset.url)?;
-            (file.os == Os::Windows).then(python)?
+            python(file.os == Os::Windows && crate::winrun::lacks_python(dirs))
         }
+        // (Legendary, which fetches it, is a Python program of its own.)
+        Action::EpicGame => python(crate::winrun::python(dirs).is_none()),
+        Action::AiModel if crate::ai_models::Jan::here(dirs).is_none() => Some(jan(platform.os)),
+        // (Whether PocketPal AI is on an Android is known once it is asked to open.)
         _ => None,
     }
+}
+
+/// Jan, the app that runs AI models on a computer, and what it can be had as here.
+pub fn jan(os: Os) -> First {
+    let any = match os {
+        Os::Linux => vec![AppId::new(SourceKind::Flathub, crumpet_fetch::jan::FLATPAK)],
+        Os::Windows => vec![AppId::new(SourceKind::Winget, "Jan.Jan")], // (not shown)
+        Os::MacOs => vec![AppId::new(SourceKind::Homebrew, "jan")],     // (not shown)
+        _ => Vec::new(),
+    };
+    First { name: "Jan".to_string(), any, ..First::default() }
+}
+
+/// PocketPal AI, which runs them on an Android phone or tablet: its makers' own file, which
+/// is put in from here, else from Google Play.
+pub fn pocketpal() -> First {
+    let any = vec![
+        AppId::new(SourceKind::GitHub, "a-ghorbani/pocketpal-ai"),
+        AppId::new(SourceKind::GooglePlay, "com.pocketpalai"), // (not shown)
+    ];
+    First { name: "PocketPal AI".to_string(), any, ..First::default() }
 }
 
 /// Is this Ubuntu, or one of its official flavours, by the name the system gives?
@@ -390,6 +421,64 @@ mod tests {
         assert!(to_install(&mint, Helper::Snapd).is_empty());
     }
 
+    /// What runs programs for Windows needs Python, and a client hears of it beforehand.
+    #[test]
+    #[cfg(unix)]
+    fn python_is_asked_for_before_what_cannot_be_set_up_without_it() {
+        use crumpet_fetch::model::Asset;
+        let root = std::env::temp_dir().join(format!("bilby-needs-python-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut dirs =
+            Dirs { applications: root.join("apps"), programs: vec![root.join("bin")], ..Dirs::for_current_user() };
+        std::fs::create_dir_all(&dirs.programs[0]).unwrap();
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let asked = |dirs: &Dirs, platform: &Platform, action: Action, url: &str| {
+            let info = crumpet_fetch::asset::classify("setup.exe").unwrap();
+            let asset = Asset { name: "setup.exe".to_string(), url: url.to_string(), ..Asset::default() };
+            let mut plan = crumpet_fetch::plan::plan(&asset, &info, platform);
+            plan.action = action;
+            let verdict = crumpet_fetch::compat::evaluate(&info, platform);
+            first(platform, dirs, &InstallOption { asset, info, verdict, plan }).map(|first| first.any[0].to_string())
+        };
+        let gog = |os: &str| crumpet_fetch::gog_titles::name_of(9, os);
+        let all = |dirs: &Dirs, platform: &Platform| {
+            [
+                asked(dirs, platform, Action::WindowsApp, ""),
+                asked(dirs, platform, Action::EpicGame, ""),
+                asked(dirs, platform, Action::GogGame, &gog("windows")),
+                asked(dirs, platform, Action::GogGame, &gog("linux")),
+            ]
+        };
+        let python = || Some("apt:python3".to_string());
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), None]);
+        assert!(all(&dirs, &Platform::preset("windows-x64").unwrap()).iter().all(Option::is_none));
+        // The store's own copy of what runs them is a Python program too; a system's own is
+        // that system's to keep whole, but what fetches Epic's games is not.
+        let own = dirs.applications.join("Windows/.runner");
+        std::fs::create_dir_all(&own).unwrap();
+        crate::test_program::a_program(&own.join("umu-run"), "#!/usr/bin/env python3\n");
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), None]);
+        std::fs::remove_dir_all(&own).unwrap();
+        crate::test_program::a_program(&dirs.programs[0].join("umu-run"), "#!/usr/bin/env python3\n");
+        assert_eq!(all(&dirs, &linux), [None, python(), None, None]);
+        std::fs::write(dirs.programs[0].join("python3"), "").unwrap();
+        assert!(all(&dirs, &linux).iter().all(Option::is_none));
+        dirs.programs.clear();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_runs_ai_models_can_be_had_on_every_system_that_offers_them() {
+        let had = |os| jan(os).any.iter().map(AppId::to_string).collect::<Vec<String>>().join(" ");
+        assert_eq!(had(Os::Linux), "flathub:ai.jan.Jan");
+        assert_eq!(had(Os::Windows), "winget:Jan.Jan");
+        assert_eq!(had(Os::MacOs), "brew:jan");
+        for id in jan(Os::MacOs).any.iter().chain(&jan(Os::Windows).any).chain(&pocketpal().any) {
+            assert!(crumpet_fetch::model::valid_key(id.source, &id.key), "{id}");
+        }
+        assert!(jan(Os::Android).any.is_empty());
+    }
+
     #[test]
     fn flatpak_is_set_up_from_the_systems_own_package_and_snapd_only_on_ubuntu() {
         let without = |preset: &str| {
@@ -411,6 +500,11 @@ mod tests {
         let mut image = without("linux-x64-fedora");
         image.linux.as_mut().unwrap().image = true;
         assert_eq!(set_up_package(&image, Helper::Flatpak), None);
+        // What runs an app for a home server, by either way of asking.
+        assert_eq!(set_up_package(&debian, Helper::Podman).unwrap().to_string(), "apt:podman");
+        assert_eq!(to_install(&debian, Helper::Podman), [AppId::new(SourceKind::Apt, "podman")]);
+        assert_eq!(set_up_package(&image, Helper::Podman), None);
+        assert!(to_install(&image, Helper::Podman).is_empty());
         assert_eq!(set_up_package(&Platform::preset("windows-x64").unwrap(), Helper::Flatpak), None);
     }
 

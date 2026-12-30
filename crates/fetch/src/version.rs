@@ -229,6 +229,12 @@ pub fn offers_newer(source: crate::model::SourceKind, offered: &str, installed: 
         SourceKind::Dnf | SourceKind::Zypper => compare_rpm(offered, installed) == Ordering::Greater,
         SourceKind::Apk => compare_apk(offered, installed) == Ordering::Greater,
         SourceKind::Itch => newer_upload(offered, installed),
+        // (A model is trained once. The same name with a later day is another model that was
+        // put in its place.)
+        SourceKind::HuggingFace => false,
+        // Which is newer was settled by a count people do not see (see `source::sparkle`):
+        // what is offered is newer, however the two read.
+        SourceKind::Sparkle => offered.trim() != installed.trim(),
         _ => is_newer(offered, installed),
     }
 }

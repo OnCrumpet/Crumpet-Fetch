@@ -186,7 +186,7 @@ pub(crate) fn folded(text: &str) -> String {
     out
 }
 
-fn squash(text: &str) -> String {
+pub(crate) fn squash(text: &str) -> String {
     folded(text).chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
@@ -227,12 +227,16 @@ pub(crate) struct Here<'a> {
 impl Here<'_> {
     /// Has every catalog this device can use had its say? What is said to be nowhere here
     /// may be just in the one that was not heard, the stores the person added among them.
-    /// Not counting websites and torrents, which are no place an app is "offered" at; nor,
+    /// Not counting websites, torrents, add-ons, fonts, AI models, what runs on a server and
+    /// newer versions of what is here, which are no place an app is "offered" at; nor,
     /// for what is known to be no game, the stores that have only `games`.
     fn catalogs_heard(&self, games: bool) -> bool {
-        use SourceKind::{Torrent, Web};
-        let of_no_matter =
-            |kind: &SourceKind| kind.is_forge() || matches!(kind, Torrent | Web) || (!games && kind.has_only_games());
+        use SourceKind::{AddOns, Extensions, Fonts, HuggingFace, Server, Sparkle, Torrent, Web};
+        let of_no_matter = |kind: &SourceKind| {
+            kind.is_forge()
+                || matches!(kind, Torrent | Web | AddOns | Extensions | Fonts | HuggingFace | Server | Sparkle)
+                || (!games && kind.has_only_games())
+        };
         self.unheard.iter().all(of_no_matter)
     }
 
@@ -388,7 +392,15 @@ fn is_the_app(app: &AppSummary, entry: &Entry) -> bool {
     let author = squash(&app.author);
     let theirs = entry.makers.iter().any(|maker| author.contains(&squash(maker)));
     let packaged = crate::essentials::distribution(app.id.source)
-        || matches!(app.id.source, SourceKind::Aur | SourceKind::Homebrew);
+        || matches!(
+            app.id.source,
+            SourceKind::Aur
+                | SourceKind::Homebrew
+                | SourceKind::Scoop
+                | SourceKind::AppImageHub
+                | SourceKind::DebGet
+                | SourceKind::Obtainium
+        );
     let added = matches!(app.id.source, SourceKind::Own | SourceKind::FlatpakStore | SourceKind::Repo);
     let of_their_site = app.id.source == SourceKind::Web || app.id.source == SourceKind::Recipe;
     named && !crate::merge::is_shop_game(app) && (theirs || packaged || added || of_their_site)
@@ -641,6 +653,10 @@ mod tests {
         }
         assert_eq!(why("linux-x64-arch", "video thing", &[game()]), None);
         assert_eq!(why("linux-x64-arch", "ableton live", &[]), None, "the page says that nothing was found");
+        // What is no place an app is offered at is not waited for.
+        for unheard in [SourceKind::Fonts, SourceKind::HuggingFace, SourceKind::Server, SourceKind::Sparkle] {
+            assert!(without(&[unheard], "linux-x64-arch", "ableton live", &found(&[game()])).is_some(), "{unheard:?}");
+        }
         for unheard in [SourceKind::GitHub, SourceKind::Flathub] {
             assert_eq!(without(&[unheard], "linux-x64-arch", "ableton live", &found(&[game()])), None);
         }

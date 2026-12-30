@@ -76,7 +76,7 @@ fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-fn without_tags(html: &str) -> String {
+pub(crate) fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut inside = false;
     for c in html.chars() {

@@ -1,0 +1,43 @@
+[
+ {
+  "name": "Discord",
+  "url": "https://support.discord.com/hc/articles/212500837",
+  "difficulty": "easy",
+  "domains": [
+   "discord.com",
+   "support.discord.com",
+   "support-dev.discord.com",
+   "support.discordapp.com",
+   "discordstatus.com"
+  ]
+ },
+ {
+  "name": "Spotify",
+  "url": "https://support.spotify.com/close-account",
+  "difficulty": "medium",
+  "domains": [
+   "spotify.com",
+   "accounts.spotify.com",
+   "open.spotify.com",
+   "support.spotify.com"
+  ]
+ },
+ {
+  "name": "Steam",
+  "url": "https://help.steampowered.com/en/wizard/HelpDeleteAccount",
+  "difficulty": "hard",
+  "domains": [
+   "steampowered.com",
+   "help.steampowered.com",
+   "steamcommunity.com"
+  ]
+ },
+ {
+  "name": "New kind",
+  "url": "https://example.org/",
+  "difficulty": "not-yet-known",
+  "domains": [
+   "example.org"
+  ]
+ }
+]

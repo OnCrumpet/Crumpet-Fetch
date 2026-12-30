@@ -23,7 +23,7 @@ use crumpet_fetch::catalog::Catalog;
 use crumpet_fetch::error::Error;
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
 use crumpet_fetch::plan::{Action, InstallPlan};
-use crumpet_fetch::platform::Platform;
+use crumpet_fetch::platform::{Os, Platform};
 use crumpet_fetch::retro::starts;
 use crumpet_fetch::source::steam;
 use crumpet_fetch::told::{self, First, Helper, Told};
@@ -41,6 +41,7 @@ pub fn name_of(helper: Helper) -> &'static str {
         Helper::PasswordPrompt => "polkit",
         Helper::GameMode => "GameMode",
         Helper::MangoHud => "MangoHud",
+        Helper::Podman => "Podman",
     }
 }
 
@@ -121,16 +122,22 @@ pub struct Found {
 /// says what the run recipe of a Windows program puts in with it, by the app, and the
 /// installer's name and address: their licences are owed too. Where the one to install comes
 /// through Flatpak and there is none, the error's action is to put that in
-/// ([`told::Action::Install`]), and this is asked again after it.
+/// ([`told::Action::Install`]), and this is asked again after it. The same for a Windows
+/// program on a Linux without Python; the client then says that Windows programs are offered
+/// (`Platform::offer_windows`) before it asks again. Where a source is on the device but
+/// turned off, the action is to turn it on.
 pub fn look_up(
     first: &First,
     catalog: &Catalog,
     accepted: &[Accepted],
     pieces: &dyn Fn(&AppId, &str, &str) -> Vec<String>,
 ) -> Result<Found, Box<Told>> {
-    let mut why = None;
+    let (mut why, mut can_be_mended) = (None, None);
+    let platform = &catalog.platform;
     for id in &first.any {
-        let platform = &catalog.platform;
+        if let Some(told) = goes_before(id, platform, platform.needs_python_for_windows()) {
+            return Err(Box::new(told));
+        }
         if id.source == SourceKind::Flathub && !needs::to_install(platform, Helper::Flatpak).is_empty() {
             let flatpak = told::Action::Install(Helper::Flatpak);
             return Err(Box::new(Told::new(crumpet_fetch::compat::NO_FLATPAK).action(flatpak)));
@@ -142,7 +149,17 @@ pub fn look_up(
                 continue;
             }
         };
-        let Some(release) = details.release.clone().filter(|release| !release.options.is_empty()) else { continue };
+        let Some(release) = details.release.clone().filter(|release| !release.options.is_empty()) else {
+            // (What can be put right is said before what cannot.)
+            if let Some(reason) = &details.unavailable_reason {
+                let told = Told::new(reason.clone());
+                match crumpet_fetch::compat::fix_for(reason) {
+                    Some(fix) => drop(can_be_mended.get_or_insert(told.action(fix))),
+                    None => drop(why.get_or_insert(told)),
+                }
+            }
+            continue;
+        };
         let fits = |option: &&InstallOption| {
             let built_for = crumpet_fetch::gog_titles::parts_of(&option.asset.url).map(|(_, system)| system);
             first.build.is_empty() || built_for == Some(first.build.as_str())
@@ -160,7 +177,13 @@ pub fn look_up(
         "" => "What it needs isn't in this device's sources.".to_string(),
         name => format!("{name} isn't in this device's sources."),
     };
-    Err(Box::new(why.unwrap_or_else(|| Told::new(nowhere))))
+    Err(Box::new(can_be_mended.or(why).unwrap_or_else(|| Told::new(nowhere))))
+}
+
+/// Python, where `id` is a Windows program and only that is missing for it to be offered.
+fn goes_before(id: &AppId, platform: &Platform, needs_python: bool) -> Option<Told> {
+    let missing = id.source == SourceKind::Winget && platform.os == Os::Linux && needs_python;
+    missing.then(|| crate::said::windows_needs_python().told(""))
 }
 
 fn licences(
@@ -180,8 +203,12 @@ fn licences(
     }
 }
 
-/// The licences this plan tells winget to accept that the person has not accepted yet.
+/// The licences this plan tells winget to accept that the person has not accepted yet, or
+/// the terms an AI model's maker has for it.
 pub fn owed_by_plan(app: &AppSummary, plan: &InstallPlan, accepted: &[Accepted]) -> Vec<Agreement> {
+    if app.id.source == SourceKind::HuggingFace {
+        return agreements::not_yet(&app.agreements, accepted).into_iter().cloned().collect();
+    }
     if plan.action != Action::RunCommand || app.id.source != SourceKind::Winget {
         return Vec::new();
     }
@@ -483,5 +510,155 @@ mod tests {
         let python = line.of_page(other).unwrap().id.clone();
         assert_eq!(line.done(&python).len(), 1);
         assert_eq!(line.done("winget:Blizzard.BattleNet")[0].then, "the other game");
+    }
+
+    #[test]
+    fn a_models_own_terms_are_owed_until_they_are_accepted() {
+        let mut app = AppSummary::new(AppId::new(SourceKind::HuggingFace, "heronmark/Heron-3B"), "Heron");
+        let terms = Agreement { key: "heron".into(), name: "Heron's terms".into(), url: "https://example.com".into() };
+        app.agreements = vec![terms.clone()];
+        let plan = InstallPlan { action: Action::AiModel, verb: "Install".into(), steps: Vec::new(), command: None };
+        assert_eq!(owed_by_plan(&app, &plan, &[]), std::slice::from_ref(&terms));
+        let accepted = Accepted { agreement: terms, on: "2026-12-29".into() };
+        assert_eq!(owed_by_plan(&app, &plan, &[accepted]), []);
+    }
+
+    /// A source with one app, `key`, that installs from these files.
+    struct Shelf(SourceKind, &'static str, Vec<crumpet_fetch::model::Asset>);
+
+    impl crumpet_fetch::source::Source for Shelf {
+        fn kind(&self) -> SourceKind {
+            self.0
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> crumpet_fetch::Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> crumpet_fetch::Result<AppSummary> {
+            match key.eq_ignore_ascii_case(self.1) {
+                true => Ok(AppSummary::new(AppId::new(self.0, self.1), "Its page's name")),
+                false => Err(Error::NotFound(key.to_string())),
+            }
+        }
+        fn releases(&self, _: &str) -> crumpet_fetch::Result<Vec<crumpet_fetch::model::Release>> {
+            Ok(vec![crumpet_fetch::model::Release {
+                version: "1".to_string(),
+                published: String::new(),
+                prerelease: false,
+                downloads: None,
+                notes: String::new(),
+                assets: self.2.clone(),
+            }])
+        }
+    }
+
+    fn file(name: &str, url: &str, format: crumpet_fetch::asset::Format, os: Os) -> crumpet_fetch::model::Asset {
+        let info = crumpet_fetch::asset::AssetInfo {
+            format,
+            os: crumpet_fetch::asset::TargetOs::Known(os),
+            arch: crumpet_fetch::asset::TargetArch::Unknown,
+            libc: None,
+            tv: false,
+            debug: false,
+            android: None,
+        };
+        let (name, url) = (name.to_string(), url.to_string());
+        crumpet_fetch::model::Asset { name, url, info: Some(info), ..Default::default() }
+    }
+
+    fn found(
+        first: First,
+        platform: &Platform,
+        shelves: Vec<Shelf>,
+        accepted: &[Accepted],
+    ) -> Result<Found, Box<Told>> {
+        let shelves = shelves.into_iter().map(|shelf| std::sync::Arc::new(shelf) as _).collect();
+        let http = std::sync::Arc::new(crumpet_fetch::demo::DemoHttp);
+        let catalog = Catalog::with_sources(platform.clone(), http, shelves, Default::default());
+        look_up(&first, &catalog, accepted, &|_, _, _| vec!["corefonts".to_string()])
+    }
+
+    fn one_of(name: &str, any: &[&str]) -> First {
+        let any = any.iter().map(|id| AppId::parse(id).unwrap()).collect();
+        First { name: name.to_string(), any, ..First::default() }
+    }
+
+    /// What is found comes with the licences that nobody has accepted yet, whoever installs it.
+    #[test]
+    fn what_is_found_says_whose_licence_is_still_to_be_accepted() {
+        use crumpet_fetch::asset::Format;
+        let windows = Platform::preset("windows-x64").unwrap();
+        let steam = || {
+            Shelf(SourceKind::Winget, "Valve.Steam", vec![file("Valve.Steam", "", Format::WingetPackage, Os::Windows)])
+        };
+        let first = || one_of("Steam", &["winget:Gone.App", "winget:Valve.Steam"]);
+        // (The first is not to be had: the next one is.)
+        let one = found(first(), &windows, vec![steam()], &[]).unwrap();
+        assert_eq!((one.name.as_str(), one.details.summary.id.to_string().as_str()), ("Steam", "winget:Valve.Steam"));
+        assert_eq!(one.owed.len(), 1, "winget accepts it for the person");
+        let yes: Vec<Accepted> =
+            one.owed.iter().map(|owed| Accepted { agreement: owed.clone(), on: String::new() }).collect();
+        assert!(found(first(), &windows, vec![steam()], &yes).unwrap().owed.is_empty());
+        // Through Proton: the installer's own, and those of the pieces its recipe puts in.
+        let mut linux = Platform::preset("linux-x64-debian").unwrap();
+        linux.linux.as_mut().unwrap().windows = true;
+        let setup = file("Setup.exe", "https://example.org/Setup.exe", Format::Exe, Os::Windows);
+        let shelf = Shelf(SourceKind::GitHub, "maker/launcher", vec![setup]);
+        let one = found(one_of("", &["github:maker/launcher"]), &linux, vec![shelf], &[]).unwrap();
+        assert_eq!((one.name.as_str(), one.owed.len()), ("Its page's name", 2), "{:?}", one.owed);
+    }
+
+    /// Flatpak brings Flathub with it; a game's extra content goes into the build it is for.
+    #[test]
+    fn what_is_found_is_the_file_that_was_asked_for() {
+        use crumpet_fetch::asset::Format;
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let package = || Shelf(SourceKind::Apt, "flatpak", vec![file("flatpak", "", Format::RepoPackage, Os::Linux)]);
+        let one = found(one_of("Flatpak", &["apt:flatpak"]), &linux, vec![package()], &[]).unwrap();
+        assert_eq!((one.option.asset.url.as_str(), one.owed.len()), (crate::install::FLATHUB_REPO, 0));
+        let mut linux = linux;
+        linux.linux.as_mut().unwrap().windows = true;
+        for build in ["linux", "windows"] {
+            let game =
+                |os: &str| file("A game", &crumpet_fetch::gog_titles::name_of(9, os), Format::GogGame, Os::Linux);
+            let shelf = Shelf(SourceKind::Gog, "9", vec![game("linux"), game("windows")]);
+            let first = First { build: build.to_string(), ..one_of("", &["gog:9"]) };
+            let one = found(first, &linux, vec![shelf], &[]).unwrap();
+            assert!(one.option.asset.url.ends_with(build), "{}", one.option.asset.url);
+        }
+    }
+
+    /// Nothing is a dead end that can be put right: a source that is off is turned on, and
+    /// Python goes in before a program for Windows.
+    #[test]
+    fn what_can_be_put_right_is_what_is_said() {
+        use crumpet_fetch::asset::Format;
+        let mut fedora = Platform::preset("linux-x64-fedora").unwrap();
+        fedora.linux.as_mut().unwrap().flathub_off = true;
+        let id = "com.valvesoftware.Steam";
+        let shelf = || Shelf(SourceKind::Flathub, id, vec![file(id, "", Format::FlathubApp, Os::Linux)]);
+        let steam = one_of("Steam", &["dnf:steam", "flathub:com.valvesoftware.Steam"]);
+        let told = found(steam.clone(), &fedora, vec![shelf()], &[]).unwrap_err();
+        assert_eq!(told.action, told::Action::TurnOn(told::Switched::Flathub), "{told:?}");
+        // One of the others here will do instead.
+        let own = Shelf(SourceKind::Dnf, "steam", vec![file("steam", "", Format::RepoPackage, Os::Linux)]);
+        let either = one_of("Steam", &["flathub:com.valvesoftware.Steam", "dnf:steam"]);
+        assert_eq!(
+            found(either, &fedora, vec![shelf(), own], &[]).unwrap().details.summary.id.to_string(),
+            "dnf:steam"
+        );
+        // What only says why not is said too, where nothing can be done.
+        let mac = Platform::preset("macos-arm64").unwrap();
+        let told = found(one_of("Steam", &["flathub:com.valvesoftware.Steam"]), &mac, vec![shelf()], &[]).unwrap_err();
+        assert!(told.action == told::Action::None && !told.summary.contains("isn't in this device's"), "{told:?}");
+
+        let battle_net = AppId::parse("winget:Blizzard.BattleNet").unwrap();
+        let python = goes_before(&battle_net, &fedora, true).unwrap();
+        assert_eq!(python.action, told::Action::Install(Helper::Python));
+        assert!(goes_before(&battle_net, &fedora, false).is_none());
+        assert!(goes_before(&battle_net, &Platform::preset("windows-x64").unwrap(), true).is_none());
+        assert!(goes_before(&AppId::parse("apt:steam").unwrap(), &fedora, true).is_none());
     }
 }
