@@ -85,6 +85,14 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 
+- **What is known of games for older consoles and computers** (`game-facts.bin`): from
+  [libretro-database](https://github.com/libretro/libretro-database), by the libretro
+  project and its contributors, under Creative Commons Attribution-ShareAlike 4.0
+  (https://creativecommons.org/licenses/by-sa/4.0/). Changed: cut down to each game's
+  name, kind, maker, year and number of players (and, for arcade and ScummVM games, the
+  short word its file goes by), with the kinds in fewer words, what several entries
+  disagree on left out, and compressed. The file made from it is under the same licence.
+
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
 
