@@ -88,6 +88,8 @@ pub struct Catalog {
     /// file for it, and what the stores of other systems have. Marked [`NOT_HERE`],
     /// last in a search, never on the home page and never installable here.
     pub show_everything: bool,
+    /// All in it is made up (see [`Catalog::demo`]): nothing of the person's own is shown.
+    made_up: bool,
     /// Set with [`Catalog::answer_anybody`], and shared with the sources that say what is
     /// on this device.
     for_anybody: Arc<std::sync::atomic::AtomicBool>,
@@ -427,6 +429,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            made_up: false,
             for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
@@ -501,6 +504,7 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            made_up: false,
             for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
@@ -728,6 +732,7 @@ impl Catalog {
         }
         // The list of what everyone expects names real apps; this catalog is made up.
         catalog.essentials = false;
+        catalog.made_up = true;
         catalog
     }
 
@@ -975,6 +980,19 @@ impl Catalog {
             found
         } else {
             Vec::new()
+        }
+    }
+
+    /// The games other programs on this device installed (see [`crate::elsewhere`]), for
+    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, in the
+    /// demo (whose pictures are shown to others), or on a device made up for a test. It is no store that a search asks, so it is
+    /// not among [`Catalog::available_sources`]: a client on a computer offers the switch
+    /// ([`crate::elsewhere::offered_on`]). Reads the disk each time.
+    pub fn games_elsewhere(&self, places: &crate::elsewhere::Places) -> crate::elsewhere::Found {
+        let off = self.disabled.contains(&SourceKind::Elsewhere);
+        match off || self.made_up || self.platform.os != places.os {
+            true => Default::default(),
+            false => crate::elsewhere::look(places),
         }
     }
 
@@ -2227,6 +2245,7 @@ impl Catalog {
             | SourceKind::Own
             | SourceKind::Repo
             | SourceKind::Retro
+            | SourceKind::Elsewhere
             | SourceKind::FlatpakStore
             | SourceKind::Recipe => return None,
         };

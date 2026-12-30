@@ -9,6 +9,7 @@
 //! Nothing here asks the network or reads a disk: the places are asked by what already
 //! does that for each (`steam_titles`, `gog_titles`, `source::flathub`), and handed in.
 
+use crate::elsewhere::{Launcher, Through};
 use crate::merge::game_key_of;
 use crate::model::{AppId, SourceKind};
 use crate::steam_titles::Players;
@@ -20,7 +21,7 @@ pub struct Copy {
     pub id: AppId,
     pub name: String,
     pub installed: bool,
-    /// Its tall cover, or "" where the place has none.
+    /// Its tall cover, or "" where the place has none: an address or a file on this device.
     pub cover: String,
     /// A picture that is not a tall cover (GOG's logo, a Flatpak's icon): an address or
     /// a file on this device.
@@ -31,6 +32,10 @@ pub struct Copy {
     /// How long it was played, in seconds, and when last (seconds since the Unix epoch).
     pub played: u64,
     pub last: u64,
+    /// The other program that installed it and starts it (see [`crate::elsewhere`]).
+    /// Crumpet can neither update nor remove such a copy, and starts it by
+    /// [`crate::elsewhere::start`]. `None` where Crumpet or the store of its id has it.
+    pub through: Option<Through>,
 }
 
 impl Copy {
@@ -45,6 +50,19 @@ impl Copy {
             system: "",
             played: 0,
             last: 0,
+            through: None,
+        }
+    }
+
+    /// Who keeps an installed copy up to date and removes it, in a line to show in place of
+    /// "Update": another program, which does both, or nobody, for what is from a place Crumpet
+    /// takes no games from any more (Amazon's, which it installed itself: it can still remove
+    /// that). `None` where Crumpet does, or the store itself.
+    pub fn kept_by(&self) -> Option<String> {
+        let nobody = self.installed && self.id.source == SourceKind::Amazon;
+        match &self.through {
+            Some(through) => Some(through.kept_by()),
+            None => nobody.then(|| crate::source::theirs::NO_MORE_UPDATES.to_string()),
         }
     }
 
@@ -59,6 +77,13 @@ impl Copy {
         fill(&mut self.name, other.name);
         fill(&mut self.cover, other.cover);
         fill(&mut self.icon, other.icon);
+        // Of two that have it installed, the one Crumpet or the store itself keeps is the one
+        // to start; and what is only owned says nothing of who installed it.
+        self.through = match (self.installed, other.installed) {
+            (true, true) if self.through.is_none() || other.through.is_none() => None,
+            (false, true) => other.through,
+            _ => self.through.take(),
+        };
         self.installed |= other.installed;
         if self.players == Players::default() {
             self.players = other.players;
@@ -135,11 +160,10 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
             let name = name_of(&these[0].name);
             let places = by_name.entry(name.clone()).or_default();
             // Two things one store sells under nearly the same name are two things.
-            // (And a console's game is another than what a store sells under its name. So may
-            // one from itch.io be, where anybody calls a game anything.)
-            let by_itself = |copy: &Copy| matches!(copy.id.source, SourceKind::Retro | SourceKind::Itch);
+            // Nor is one that no name says anything of ([`stands_alone`]) any other.
             let apart = |one: &Vec<Copy>| {
-                one.iter().all(|a| these.iter().all(|b| a.id.source != b.id.source && !by_itself(a) && !by_itself(b)))
+                let two = |a: &Copy, b: &Copy| shop(a) != shop(b) && !stands_alone(a) && !stands_alone(b);
+                one.iter().all(|a| these.iter().all(|b| two(a, b)))
             };
             match places.iter().copied().find(|&at| name.chars().count() >= 2 && apart(&games[at])) {
                 Some(at) => games[at].extend(these),
@@ -160,6 +184,25 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
         .collect();
     found.sort_by_cached_key(|game| sorting_name(game.name()));
     found
+}
+
+/// Does its name not say which game it is, so that it is no other place's game of that name?
+/// Decided here for all of them. A console's game is another than what a store sells under its
+/// name. At itch.io anybody calls a game anything, and so does a person who adds one to a
+/// launcher by hand.
+pub fn stands_alone(copy: &Copy) -> bool {
+    let through = copy.through.as_ref();
+    matches!(copy.id.source, SourceKind::Retro | SourceKind::Itch)
+        || through.is_some_and(|through| through.own_name || through.launcher == Launcher::Itch)
+}
+
+/// Whose shelf a copy is from: the store, or the program that keeps it where no store does.
+fn shop(copy: &Copy) -> (SourceKind, &str) {
+    let program = match copy.id.source {
+        SourceKind::Elsewhere => copy.id.key.split('/').next().unwrap_or(""),
+        _ => "",
+    };
+    (copy.id.source, program)
 }
 
 /// A name as a shelf is sorted by: "The Long Dark" is under L.
@@ -240,6 +283,24 @@ mod tests {
         Copy::new(source, key, name)
     }
 
+    /// The same game of Amazon's may be here twice: by Heroic, and from when Crumpet installed it.
+    #[test]
+    fn who_updates_a_game_is_said_of_each_copy_by_itself() {
+        let here = |through: Option<Through>| Copy {
+            installed: true,
+            through,
+            ..Copy::new(SourceKind::Amazon, "0c-1", "Reef")
+        };
+        let heroics = || here(Some(Through::new(Launcher::Heroic, crate::elsewhere::Ask::Words(Vec::new()))));
+        assert_eq!(heroics().kept_by().unwrap(), "Updated and removed in Heroic.");
+        assert_eq!(here(None).kept_by().unwrap(), "Crumpet no longer updates this game.");
+        assert_eq!(Copy { installed: false, ..here(None) }.kept_by(), None);
+        // Of both the one Crumpet put here is the one it starts and can remove.
+        for both in [[here(None), heroics()], [heroics(), here(None)]] {
+            assert_eq!(joined(both)[0].first().kept_by().unwrap(), "Crumpet no longer updates this game.");
+        }
+    }
+
     #[test]
     fn a_game_owned_at_two_stores_is_one_game_and_play_starts_the_installed_copy() {
         let steam = Copy { cover: "tall.jpg".into(), played: 60, last: 5, ..at(SourceKind::Steam, "1", "Glasswing®") };
@@ -317,5 +378,39 @@ mod tests {
         assert_eq!(names(Wanted { players: Some(Who::SameScreen), ..Wanted::default() }, Order::Name), ["Lantern Row"]);
         assert_eq!(names(Wanted { source: Some(SourceKind::Gog), ..Wanted::default() }, Order::Name), ["Ember Row"]);
         assert_eq!(names(Wanted { words: "row em".into(), ..Wanted::default() }, Order::Name), ["Ember Row"]);
+    }
+
+    #[test]
+    fn a_copy_another_program_keeps_is_started_by_whoever_has_it() {
+        use crate::elsewhere::{Ask, Launcher, Through};
+        let through = |launcher| Some(Through::new(launcher, Ask::Words(Vec::new())));
+        let owned = at(SourceKind::Gog, "9", "Glasswing");
+        let heroics = Copy { installed: true, through: through(Launcher::Heroic), ..owned.clone() };
+        let here = Copy { installed: true, ..owned.clone() };
+        let whose = |copies: Vec<Copy>| {
+            let games = joined(copies);
+            assert_eq!((games.len(), games[0].copies.len()), (1, 1));
+            games[0].first().through.as_ref().map(|through| through.launcher)
+        };
+        assert_eq!(whose(vec![owned.clone(), heroics.clone()]), Some(Launcher::Heroic));
+        assert_eq!(whose(vec![heroics.clone(), owned]), Some(Launcher::Heroic));
+        // Installed twice: the one Crumpet or the store itself keeps.
+        assert_eq!(whose(vec![heroics.clone(), here.clone()]), None);
+        assert_eq!(whose(vec![here, heroics]), None);
+    }
+
+    #[test]
+    fn a_name_joins_two_programs_games_but_never_one_that_a_person_typed() {
+        use crate::elsewhere::{Ask, Launcher, Through};
+        let other = |key: &str| at(SourceKind::Elsewhere, key, "Tidewater");
+        let store = || at(SourceKind::Epic, "0a", "Tidewater");
+        assert_eq!(joined([other("lutris/1"), other("ea/7"), store()]).len(), 1);
+        assert_eq!(joined([other("lutris/1"), other("lutris/2")]).len(), 2);
+        // A console's game somebody added to Steam under the name of the store's.
+        let mut typed = other("steam/7");
+        let ask = Ask::Address("steam://rungameid/7".to_string());
+        typed.through = Some(Through { own_name: true, ..Through::new(Launcher::Steam, ask) });
+        assert_eq!(joined([typed.clone(), store()]).len(), 2);
+        assert_eq!(joined([store(), other("lutris/1"), typed]).len(), 2);
     }
 }

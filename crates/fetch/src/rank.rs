@@ -264,7 +264,7 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         // [A guess at what enough is: its well-known apps have tens of thousands.]
         SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
-        SourceKind::Own | SourceKind::Retro => false,
+        SourceKind::Own | SourceKind::Retro | SourceKind::Elsewhere => false,
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
@@ -470,6 +470,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::Elsewhere
         | SourceKind::FlatpakStore
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
