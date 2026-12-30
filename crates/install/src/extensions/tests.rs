@@ -154,6 +154,8 @@ fn an_editor_is_handed_the_file_and_asked_what_it_has() {
     device.put(&java("1.3.0"), "1.3.0").unwrap();
     assert_eq!(installed(&device.dirs).unwrap().len(), 1);
 
+    // (As it was put in the first time: the second was later.)
+    let done = Installed { installed_at: done.installed_at - 1, ..done };
     remove(&device.dirs, Os::Linux, &done, &mut || true).unwrap();
     assert_eq!(std::fs::read_to_string(device.root.join("bin/has")).unwrap(), "editorconfig.editorconfig@0.18.2\n");
     assert_eq!(installed(&device.dirs).unwrap(), []);
