@@ -228,8 +228,51 @@ pub fn offers_newer(source: crate::model::SourceKind, offered: &str, installed: 
         SourceKind::Apt => compare_deb(offered, installed) == Ordering::Greater,
         SourceKind::Dnf | SourceKind::Zypper => compare_rpm(offered, installed) == Ordering::Greater,
         SourceKind::Apk => compare_apk(offered, installed) == Ordering::Greater,
+        SourceKind::Itch => newer_upload(offered, installed),
         _ => is_newer(offered, installed),
     }
+}
+
+/// A file on itch.io as its version is written here: what its maker calls it, where they call
+/// it anything, or the number itch.io gave it, and the day it was put up: "1.2 (2026-02-02)",
+/// "build 12 (2026-02-02)", "2026-02-02".
+pub fn of_upload(called: &str, day: &str) -> String {
+    match (called.is_empty(), day.is_empty()) {
+        (true, _) => day.to_string(),
+        (_, true) => called.to_string(),
+        _ => format!("{called} ({day})"),
+    }
+}
+
+/// Is this file of itch.io's newer than that one? By the day each was put up: what makers call
+/// them changes from one kind of name to another ("build 12", then "1.0"), and says no order
+/// then. The same words are the same file.
+fn newer_upload(offered: &str, installed: &str) -> bool {
+    fn parts(version: &str) -> (&str, Option<&str>) {
+        let version = version.trim();
+        let is_day = |text: &str| {
+            text.len() == 10
+                && text
+                    .bytes()
+                    .enumerate()
+                    .all(|(at, b)| if matches!(at, 4 | 7) { b == b'-' } else { b.is_ascii_digit() })
+        };
+        match version.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
+            Some((called, day)) if is_day(day) => (called, Some(day)),
+            _ if is_day(version) => ("", Some(version)),
+            _ => (version, None),
+        }
+    }
+    let ((new, new_day), (old, old_day)) = (parts(offered), parts(installed));
+    match (new_day, old_day) {
+        (Some(new_day), Some(old_day)) if new_day != old_day => return new_day > old_day,
+        _ if new == old => return false,
+        _ => {}
+    }
+    // Put up on one day, or on a day nobody says. (Names of two kinds are two files, and the
+    // one that is offered is the newest there is.)
+    let numbered = |name: &str| name.starts_with("build "); // (not shown)
+    numbered(new) != numbered(old) || new.is_empty() != old.is_empty() || is_newer(new, old)
 }
 
 /// Two Debian package versions (`[epoch:]upstream[-revision]`) as dpkg orders them: the
@@ -597,5 +640,25 @@ mod tests {
         assert_eq!(compare("nightly", "1.0"), None);
         assert!(is_newer("build-b", "build-a") || compare("build-b", "build-a").is_none());
         assert!(is_newer("continuous", "stable"));
+    }
+
+    #[test]
+    fn a_file_of_itchs_is_newer_by_the_day_it_was_put_up() {
+        let newer = |new: &str, old: &str| offers_newer(crate::model::SourceKind::Itch, new, old);
+        let (at_first, later) = ("2026-02-02", "2026-03-03");
+        for (new, old) in
+            [("1.0", "build 12"), ("build 13", "1.4"), ("", "1.4"), ("1.0", ""), ("1.0", "1.4"), ("1.4", "1.4")]
+        {
+            let (new, old) = (of_upload(new, later), of_upload(old, at_first));
+            assert!(newer(&new, &old), "{new} over {old}");
+            assert!(!newer(&old, &new), "{old} over {new}");
+            assert!(!newer(&new, &new), "{new} is not offered again");
+        }
+        // Of one day: by the number, or the maker's own order.
+        assert!(newer("build 13 (2026-02-02)", "build 12 (2026-02-02)"));
+        assert!(!newer("build 12 (2026-02-02)", "build 13 (2026-02-02)"));
+        assert!(newer("1.10 (2026-02-02)", "1.9 (2026-02-02)") && !newer("1.9 (2026-02-02)", "1.10 (2026-02-02)"));
+        // With no day said there is only the name.
+        assert!(newer("1.3", "1.2") && !newer("1.2", "1.2 (2026-02-02)"));
     }
 }

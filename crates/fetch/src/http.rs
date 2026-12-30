@@ -167,6 +167,13 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
     }
 
+    /// Where an address leads when it is shown a key for one person's account. The key goes
+    /// to that address alone: what it leads to is not asked for, and so is never shown it.
+    /// Never cached, and neither the key nor the answer is written anywhere.
+    fn signed_leads_to(&self, url: &str, _authorization: &str) -> Result<String> {
+        Err(Error::Unsupported(format!("cannot send a request to {url}"))) // (not shown)
+    }
+
     /// Speak to a program the person runs themselves and signs in to (their torrent
     /// client): send a form, with the session's cookie once there is one. Answers
     /// with what it said, and the cookie it handed out, if it did. Never cached,
@@ -903,6 +910,32 @@ fn host_of(url: &str) -> String {
     rest.split(['/', '?', '#']).next().unwrap_or(rest).rsplit('@').next().unwrap_or("").to_string()
 }
 
+/// An error of fetching `url`, naming only the place it is at: for an address that opens
+/// something to whoever has it, which is not to be shown on a page or kept in a log.
+pub fn naming_its_host_only(error: Error, url: &str) -> Error {
+    let host = host_of(url);
+    let without = |said: String| said.replace(url, &host);
+    match error {
+        Error::Status { code, url } => Error::Status { code, url: host_of(&url) },
+        Error::Network(said) => Error::Network(without(said)),
+        Error::NotFound(said) => Error::NotFound(without(said)),
+        Error::Parse(said) => Error::Parse(without(said)),
+        Error::Unsupported(said) => Error::Unsupported(without(said)),
+        other => other,
+    }
+}
+
+/// [`Http::download_resuming`] from an address that is a key of sorts (see
+/// [`naming_its_host_only`]).
+pub fn download_signed(
+    http: &dyn Http,
+    url: &str,
+    dest: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<String> {
+    http.download_resuming(url, dest, progress).map_err(|e| naming_its_host_only(e, url))
+}
+
 /// A sentence a person can act on, instead of the HTTP library's internals.
 #[cfg(feature = "net")]
 fn describe_transport_error(url: &str, error: &ureq::Error) -> String {
@@ -1072,6 +1105,19 @@ impl Http for NetHttp {
             Error::NotFound(_) => Error::Status { code: 404, url: url.to_string() },
             other => other,
         })
+    }
+
+    fn signed_leads_to(&self, url: &str, authorization: &str) -> Result<String> {
+        let request = self.stopping_for(url).get(url).header("Authorization", authorization);
+        let answer = match request.config().timeout_global(Some(ANSWER_DEADLINE)).build().call() {
+            Ok(answer) if answer.status().as_u16() < 400 => answer,
+            Ok(answer) => return Err(Error::Status { code: answer.status().as_u16(), url: url.to_string() }),
+            Err(e) => return Err(Error::Network(describe_transport_error(url, &e))),
+        };
+        header(&answer, "location")
+            .filter(|_| answer.status().is_redirection())
+            .and_then(|next| address_from(url, next))
+            .ok_or_else(|| Error::Parse(format!("{url} leads nowhere"))) // (not shown)
     }
 
     fn get_signed_bytes(
@@ -1762,6 +1808,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_signed(url, authorization)
     }
 
+    fn signed_leads_to(&self, url: &str, authorization: &str) -> Result<String> {
+        self.inner.signed_leads_to(url, authorization)
+    }
+
     fn get_signed_bytes(
         &self,
         url: &str,
@@ -1930,6 +1980,10 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn get_signed(&self, url: &str, authorization: &str) -> Result<String> {
         (**self).get_signed(url, authorization)
+    }
+
+    fn signed_leads_to(&self, url: &str, authorization: &str) -> Result<String> {
+        (**self).signed_leads_to(url, authorization)
     }
 
     fn get_signed_bytes(

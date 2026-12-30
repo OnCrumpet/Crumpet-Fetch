@@ -362,7 +362,7 @@ impl Policy {
     }
 
     /// With an age chosen in Family mode: does this come from where anyone can put anything
-    /// and nobody says for whom it is (GitHub, GitLab, Codeberg)? What people chose for the
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, itch.io)? What people chose for the
     /// store's own list is vouched for, and so is what the store's makers publish. Nor is it
     /// said here of anything on Google Play, whose ratings are on its own pages: it is there
     /// on the lists for being well known, not for being for children. The same goes for what
@@ -374,7 +374,8 @@ impl Policy {
         let by_age = self.family_mode && self.up_to_age.is_some();
         let source = app.id.source;
         let told_elsewhere = source == crate::model::SourceKind::GooglePlay || source.lists_nothing();
-        by_age && (told_elsewhere || source.is_forge() && !crate::index::chosen_by_people(&app.id))
+        let anyones = source.is_forge() || source == crate::model::SourceKind::Itch;
+        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(&app.id))
     }
 }
 

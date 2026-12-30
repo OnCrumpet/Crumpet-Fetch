@@ -622,40 +622,43 @@ impl Before {
 
 /// The program a folder's launcher starts, read back from its last line as
 /// [`write_launcher_from`] writes it: `exec '<runner>' '<program>' ...`.
-fn started_by(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn started_by(folder: &Path) -> Option<PathBuf> {
     launcher_words(folder).into_iter().nth(1).map(PathBuf::from)
 }
 
 /// Everything on that line: what runs the program, the program, and what it is told each
 /// time. Nothing where there is no launcher, or it is not one the store wrote.
-fn launcher_words(folder: &Path) -> Vec<String> {
-    let read = || {
-        let script = std::fs::read_to_string(folder.join(RUN)).ok()?;
-        let mut rest = script.lines().last()?.strip_prefix("exec ")?;
-        let mut words = Vec::new();
-        while let Some(quoted) = rest.trim_start().strip_prefix('\'') {
-            rest = quoted;
-            let mut word = String::new();
-            loop {
-                let (part, after) = rest.split_once('\'')?;
-                word.push_str(part);
-                // A quote inside the word: closed, the quote by itself, opened again.
-                match after.strip_prefix("\\''") {
-                    Some(more) => {
-                        word.push('\'');
-                        rest = more;
-                    }
-                    None => {
-                        rest = after;
-                        break;
-                    }
+pub(crate) fn launcher_words(folder: &Path) -> Vec<String> {
+    let words = std::fs::read_to_string(folder.join(RUN)).ok().and_then(|script| words_started(&script));
+    words.filter(|words| words.len() >= 2).unwrap_or_default()
+}
+
+/// The words in single quotes on the last line of a script that starts something, as the store
+/// writes them.
+pub(crate) fn words_started(script: &str) -> Option<Vec<String>> {
+    let mut rest = script.lines().last()?.strip_prefix("exec ")?;
+    let mut words = Vec::new();
+    while let Some(quoted) = rest.trim_start().strip_prefix('\'') {
+        rest = quoted;
+        let mut word = String::new();
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            word.push_str(part);
+            // A quote inside the word: closed, the quote by itself, opened again.
+            match after.strip_prefix("\\''") {
+                Some(more) => {
+                    word.push('\'');
+                    rest = more;
+                }
+                None => {
+                    rest = after;
+                    break;
                 }
             }
-            words.push(word);
         }
-        (words.len() >= 2).then_some(words)
-    };
-    read().unwrap_or_default()
+        words.push(word);
+    }
+    Some(words)
 }
 
 /// What a run of the launcher is told: whose Windows this is, and to apply no
@@ -1163,28 +1166,13 @@ fn written_in(folder: &Path, at_home: bool, passing: bool, depth: usize) -> u64 
     total
 }
 
-/// Set a downloaded Windows installer up as an app: the whole of it, start to finish.
-/// Returns what starts the app. In the folder its address gives (see [`folder_for`]).
-pub fn install(
-    http: &dyn Http,
-    dirs: &Dirs,
-    url: &str,
-    installer: &Path,
-    accepted: &[String],
-    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<PathBuf> {
-    install_in(&folder_for(dirs, url), http, dirs, url, installer, accepted, progress)
-}
-
-/// The same, in `folder` (see [`folder_for_app`]). Where the program is there already,
-/// this version is put over it in the same Windows, and nothing else there is touched.
-pub fn install_in(
+/// What a Windows program is set up with in `folder`, before anything of it is fetched: the
+/// launcher, got where it is not here and said to be out of reach where this device cannot
+/// run it, and the Proton the person chose.
+pub(crate) fn get_ready(
     folder: &Path,
     http: &dyn Http,
     dirs: &Dirs,
-    url: &str,
-    installer: &Path,
-    accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
     if python(dirs).is_none() && find_runner(dirs).is_none() {
@@ -1210,6 +1198,34 @@ pub fn install_in(
         }
         crate::install::stage::on(Stage::GettingReady);
     }
+    Ok(runner)
+}
+
+/// Set a downloaded Windows installer up as an app: the whole of it, start to finish.
+/// Returns what starts the app. In the folder its address gives (see [`folder_for`]).
+pub fn install(
+    http: &dyn Http,
+    dirs: &Dirs,
+    url: &str,
+    installer: &Path,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<PathBuf> {
+    install_in(&folder_for(dirs, url), http, dirs, url, installer, accepted, progress)
+}
+
+/// The same, in `folder` (see [`folder_for_app`]). Where the program is there already,
+/// this version is put over it in the same Windows, and nothing else there is touched.
+pub fn install_in(
+    folder: &Path,
+    http: &dyn Http,
+    dirs: &Dirs,
+    url: &str,
+    installer: &Path,
+    accepted: &[String],
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Result<PathBuf> {
+    let runner = get_ready(folder, http, dirs, progress)?;
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
     let before = Before::of(folder);

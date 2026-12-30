@@ -129,6 +129,8 @@ pub struct Catalog {
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// What the person has of places that are no source any more (see `source::theirs`).
     theirs: crate::source::theirs::Kept,
+    /// What the person's itch.io account owns, and a way to ask for a game's files.
+    itch: Arc<std::sync::RwLock<crate::source::itch::Mine>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -441,6 +443,7 @@ impl Catalog {
             own: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -514,6 +517,7 @@ impl Catalog {
             own: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -647,6 +651,9 @@ impl Catalog {
                 .rated_in(country, catalog.ages_matter.clone())
                 .kept_in(cache_dir.join("launchers-kept.json")),
         ));
+        catalog
+            .sources
+            .push(Arc::new(crate::source::itch::Itch::new(shared, &platform).for_account(catalog.itch.clone())));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
         catalog.keep_theirs();
         // (Names kept from Microsoft's lists of games in the cloud, up to 0.12.)
@@ -1421,6 +1428,32 @@ impl Catalog {
         *theirs = crate::source::theirs::kept(&theirs, installed, marked);
     }
 
+    /// What the person's itch.io account owns, and how to ask for a game's files, which
+    /// itch.io lists for nobody else (`None` and nothing, signed out).
+    pub fn set_itch(&self, owned: Vec<crate::account::ItchGame>, files: Option<Arc<dyn crate::account::ItchFiles>>) {
+        *self.itch.write().unwrap() = crate::source::itch::Mine { owned, files };
+    }
+
+    /// How far a search of this source goes just now, for a client to say where it is not
+    /// everything the source has: at itch.io it is what the person owns.
+    pub fn searches(&self, kind: SourceKind) -> crate::source::Searches {
+        self.source(kind).map(|source| source.searches()).unwrap_or(crate::source::Searches::Everything)
+    }
+
+    /// Games people make today for an old console, given away by their makers, by the
+    /// console's key (see `retro::systems`): from the sources in use that list such.
+    pub fn console_games(&self, system: &str, limit: usize) -> Vec<AppSummary> {
+        let mut apps: Vec<AppSummary> =
+            self.sources_in_use().iter().flat_map(|source| source.console_games(system, limit)).collect();
+        self.look_up_ages(&mut apps);
+        apps.retain(|app| {
+            !app.restricted
+                && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
+                && !self.not_for_this_age(app)
+        });
+        apps
+    }
+
     /// From now on, answer as anybody with such a device would be answered: what is
     /// installed here is not told, and moves nothing up. For a client that hands its
     /// answers to others. What it asks is not the person's own wish either, so the last
@@ -1881,6 +1914,8 @@ impl Catalog {
         // (Mullvad's 2026.6 did). Between two that fit equally well the name decides, and
         // "-beta1" comes before ".deb" there: so the finished one is put first.
         let test_build = |o: &InstallOption| !release.prerelease && crate::version::is_prerelease(&o.asset.name);
+        // (itch.io's are given the newest first, and their names need not say which that is.)
+        let in_order = |o: &InstallOption| crate::account::ItchDownload::read(&o.asset.url).is_some();
         // Of an Android app's files, the one called as the file it came from: another can be
         // another app to Android (a build with another name), which never updates this one.
         let letters = |name: &str| name.chars().filter(|c| c.is_alphabetic()).collect::<String>();
@@ -1898,7 +1933,10 @@ impl Catalog {
                 .then_with(|| (by_hand(a) && helper(a)).cmp(&(by_hand(b) && helper(b))))
                 .then_with(|| b.verdict.score.cmp(&a.verdict.score))
                 .then_with(|| test_build(a).cmp(&test_build(b)))
-                .then_with(|| a.asset.name.cmp(&b.asset.name))
+                .then_with(|| match in_order(a) && in_order(b) {
+                    true => std::cmp::Ordering::Equal,
+                    false => a.asset.name.cmp(&b.asset.name),
+                })
         });
         ResolvedRelease {
             version: release.version.clone(),
@@ -2184,6 +2222,7 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::Itch
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
@@ -2989,6 +3028,10 @@ impl Catalog {
             (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
                 UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
             }
+            // Nor itch.io.
+            (Some(release), None) if id.source == SourceKind::Itch && release.version == "latest" => {
+                UpdateStatus::Unknown("Sign in to itch.io to check this game for updates.".to_string())
+            }
             (Some(release), None) if newer(&release) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
                 UpdateStatus::Available { version: release.version, label }
@@ -3659,6 +3702,16 @@ mod tests {
     use super::*;
     use crate::asset::Format;
     use crate::compat::Level;
+
+    impl Catalog {
+        /// A catalog of itch.io alone (see `source::itch`'s tests).
+        pub(crate) fn of_itch(http: Arc<dyn Http>, platform: Platform) -> Catalog {
+            let source = crate::source::itch::Itch::new(http.clone(), &platform);
+            let mut catalog = Catalog::with_sources(platform, http, Vec::new(), Index::default());
+            catalog.sources.push(Arc::new(source.for_account(catalog.itch.clone())));
+            catalog
+        }
+    }
 
     /// A source that answers a search after a while, with one app whose hits are
     /// final (a web app needs no further look).

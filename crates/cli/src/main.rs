@@ -1081,6 +1081,12 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     if !removed && crumpet_fetch_install::teacake::is_still_here(dirs, &state, &entry) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
     }
+    if !removed && install::itch::is_still_here(dirs, &entry) {
+        return Err(format!(
+            "{} could not be removed: it is being installed or updated, or its files could not be deleted. It is still here.",
+            entry.name
+        ));
+    }
     if let Some(stays) = stays.filter(|_| removed) {
         println!("{stays}");
     }

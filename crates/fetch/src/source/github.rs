@@ -197,6 +197,7 @@ impl From<Repo> for AppSummary {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            owned: false,
         };
         crate::categories::map::file(&mut app, filed);
         app

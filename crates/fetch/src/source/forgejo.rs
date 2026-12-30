@@ -122,6 +122,7 @@ impl From<Repo> for AppSummary {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            owned: false,
         }
     }
 }

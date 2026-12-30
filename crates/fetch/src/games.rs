@@ -135,10 +135,11 @@ pub fn joined(copies: impl IntoIterator<Item = Copy>) -> Vec<Game> {
             let name = name_of(&these[0].name);
             let places = by_name.entry(name.clone()).or_default();
             // Two things one store sells under nearly the same name are two things.
-            // (And a console's game is another than what a store sells under its name.)
-            let retro = |copy: &Copy| copy.id.source == SourceKind::Retro;
+            // (And a console's game is another than what a store sells under its name. So may
+            // one from itch.io be, where anybody calls a game anything.)
+            let by_itself = |copy: &Copy| matches!(copy.id.source, SourceKind::Retro | SourceKind::Itch);
             let apart = |one: &Vec<Copy>| {
-                one.iter().all(|a| these.iter().all(|b| a.id.source != b.id.source && !retro(a) && !retro(b)))
+                one.iter().all(|a| these.iter().all(|b| a.id.source != b.id.source && !by_itself(a) && !by_itself(b)))
             };
             match places.iter().copied().find(|&at| name.chars().count() >= 2 && apart(&games[at])) {
                 Some(at) => games[at].extend(these),
@@ -282,6 +283,15 @@ mod tests {
             at(SourceKind::Retro, "/games/gb/Tidewater.gb", "Tidewater"),
         ]);
         assert_eq!(games.len(), 3);
+    }
+
+    #[test]
+    fn a_game_from_itch_is_not_the_one_another_store_sells_under_its_name() {
+        let itch = || at(SourceKind::Itch, "stranger/tidewater", "Tidewater");
+        let steam = || at(SourceKind::Steam, "1", "Tidewater");
+        assert_eq!((joined([itch(), steam()]).len(), joined([steam(), itch()]).len()), (2, 2));
+        // The same one twice, owned and installed, is one.
+        assert_eq!(joined([itch(), Copy { installed: true, ..itch() }]).len(), 1);
     }
 
     #[test]

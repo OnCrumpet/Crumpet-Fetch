@@ -1654,6 +1654,7 @@ impl SystemRepos {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            owned: false,
         };
         // What kind of app it is, as the distribution's catalog files it, and what its
         // makers declare about the devices it is for: in the installed copy's own file

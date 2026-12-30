@@ -672,6 +672,7 @@ impl Flathub {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            owned: false,
             id: AppId::new(SourceKind::Flathub, id),
         }
     }

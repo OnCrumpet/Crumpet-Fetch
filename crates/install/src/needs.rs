@@ -228,6 +228,11 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
         }
         Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
         Action::EpicGame => python(),
+        // (A game of itch.io's is for this system or for Windows: its address says.)
+        Action::ItchGame if crate::winrun::find_runner(dirs).is_none() => {
+            let file = crumpet_fetch::account::ItchDownload::read(&option.asset.url)?;
+            (file.os == Os::Windows).then(python)?
+        }
         _ => None,
     }
 }

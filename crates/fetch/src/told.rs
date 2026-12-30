@@ -175,6 +175,7 @@ pub enum Account {
     Gog,
     Steam,
     Epic,
+    Itch,
 }
 
 /// A part of a client's settings.

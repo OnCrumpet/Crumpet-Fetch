@@ -291,13 +291,17 @@ fn game_store(kind: SourceKind) -> bool {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::Itch
     )
 }
 
 /// What two entries must share to be one game at two stores: the game's name without
-/// its printing. `None` for anything that is not a game store's.
+/// its printing. `None` for anything that is not a game store's, and for itch.io's, where a
+/// name alone says nothing (see `strangers_upload`).
 pub fn game_key(app: &AppSummary) -> Option<String> {
-    game_store(app.id.source).then(|| game_stem(&app.name)).filter(|stem| stem.chars().count() >= 2)
+    (game_store(app.id.source) && app.id.source != SourceKind::Itch)
+        .then(|| game_stem(&app.name))
+        .filter(|stem| stem.chars().count() >= 2)
 }
 
 /// The same of a name that is known to be a game's.
@@ -1083,6 +1087,7 @@ const ANYONES: &[&str] = &[
     "gog",
     "aur",
     "winget",
+    "itch",
 ];
 
 /// Words that name whoever makes an app, from all its listing says: its author, the
@@ -1096,6 +1101,11 @@ fn makers(app: &AppSummary) -> Vec<String> {
         }
     };
     let key = app.id.key.as_str();
+    // At itch.io whoever puts a game up writes any name beside it. Its address is theirs alone.
+    if app.id.source == SourceKind::Itch {
+        add(key.split('/').next().unwrap_or(""));
+        return words;
+    }
     match app.id.source {
         // Backwards, a maker's address: `org.mozilla.firefox`. One of the code hosts'
         // own (`io.github.owner.app`) names the owner next.
@@ -1125,6 +1135,13 @@ fn makers(app: &AppSummary) -> Vec<String> {
     words
 }
 
+/// Does nothing here say that a game of itch.io's is the `other` listing's too? Anybody puts
+/// one up there under any name and calls themselves anything: it is the same game only where
+/// the person's own account has it, and the maker its address names is one the other names.
+fn strangers_upload(itch: &AppSummary, other: &AppSummary) -> bool {
+    !itch.owned || !makers(itch).iter().any(|maker| makers(other).contains(maker))
+}
+
 /// Do these two listings name the same makers? `None` where one of them names none.
 fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
     if let (Some(one), Some(other)) = (home(a), home(b)) {
@@ -1150,7 +1167,12 @@ fn makers_agree(a: &AppSummary, b: &AppSummary) -> Option<bool> {
 /// has (Blender, OBS Studio), which Steam says of each it lists.
 pub fn is_shop_game(app: &AppSummary) -> bool {
     match app.id.source {
-        SourceKind::Gog | SourceKind::Epic | SourceKind::Amazon | SourceKind::Launchers | SourceKind::XboxCloud => true,
+        SourceKind::Gog
+        | SourceKind::Epic
+        | SourceKind::Amazon
+        | SourceKind::Launchers
+        | SourceKind::XboxCloud
+        | SourceKind::Itch => true,
         SourceKind::Steam => {
             app.beside != Some(crate::model::Beside::Program) && !STEAMS_PROGRAMS.contains(&&*app.id.key)
         }
@@ -1314,6 +1336,9 @@ fn likeness(a: &AppSummary, b: &AppSummary) -> Likeness {
                 return (number == other.id.key).into();
             }
         }
+    }
+    if [(a, b), (b, a)].iter().any(|(one, other)| one.id.source == SourceKind::Itch && strangers_upload(one, other)) {
+        return Likeness::No;
     }
     // Two game stores: one game, whichever printing of it each sells.
     if game_store(a.id.source) && game_store(b.id.source) {

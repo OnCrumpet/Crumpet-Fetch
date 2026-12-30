@@ -107,6 +107,14 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
 /// Android app that one was before.
 pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
+    // A game of itch.io's is not taken away while it is installed or updated: what is left of
+    // it would be put back, without what was saved in it. (The turn is held to the end.)
+    let itchs = super::itch::folders_of(dirs, &entry.id);
+    let removing = itchs.as_ref().map(|[own, _]| super::itch::Removing::of(own.clone()));
+    if matches!(removing, Some(None)) {
+        return false;
+    }
+    let remove_placed = if removing.is_some() { take_away } else { remove_placed };
     // (An Android app first, which only Teacake can remove: where it did not, all of it
     // stays, for the person to try again. See `teacake::is_still_here`.)
     // (One outside this Applications folder is none that it could remove.)
@@ -130,7 +138,11 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         }
     }
     crate::nile::game_removed(dirs, library, &entry.id);
-    gone
+    // A game of itch.io's, all of it: one that was only unpacked, since nothing in it could be
+    // started, is started by nothing, and is not the store's to start, but it did put it there.
+    let only_unpacked = |folder: &Path| entry.path.as_deref() == folder.join("game").to_str(); // (not shown)
+    let itchs = itchs.into_iter().flatten();
+    itchs.fold(gone, |gone, folder| (std::fs::remove_dir_all(&folder).is_ok() && only_unpacked(&folder)) || gone)
 }
 
 /// Is this what another app in the library than `id` is started by? Earlier versions
@@ -142,14 +154,28 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 
 /// A newer version of the app `id` is in place under another name: remove the file of
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
-/// started by it. Whether it went.
+/// started by it. Whether it went. Never a game of itch.io's: what started the older version is
+/// in the folder where the newer one is now, or, where that one runs through Proton instead, in
+/// one with what the person saved, which goes when they remove the app.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && remove_placed(dirs, old)
+    !started_by_another(library, id, old) && super::itch::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
-/// that was unpacked. Only ever inside the store's own Applications folder.
+/// that was unpacked. Only ever inside the store's own Applications folder. A game of itch.io's
+/// that is being installed or updated stays, and the answer is no.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
+    let itchs = super::itch::folder_of(dirs, program).map(|own| super::itch::Removing::of(own).map(Some));
+    let windows = || crate::winrun::folder_of(dirs, program).map(|at| super::itch::Removing::of_windows(dirs, &at));
+    match itchs.or_else(windows) {
+        Some(None) => false,
+        // (Held until it is gone.)
+        _turn => take_away(dirs, program),
+    }
+}
+
+/// The same, for whoever has the turn at a game of itch.io's already.
+fn take_away(dirs: &Dirs, program: &Path) -> bool {
     if !program.starts_with(&dirs.applications) {
         return false;
     }
@@ -177,6 +203,10 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     }
     // Or Nile.
     if let Some(folder) = super::amazon::folder_of(dirs, program) {
+        return std::fs::remove_dir_all(folder).is_ok();
+    }
+    // One from itch.io.
+    if let Some(folder) = super::itch::folder_of(dirs, program) {
         return std::fs::remove_dir_all(folder).is_ok();
     }
     match unpacked_folder(program) {

@@ -13,6 +13,7 @@ pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod itch;
 pub mod launchers;
 pub mod live;
 pub mod msstore;
@@ -171,6 +172,16 @@ pub fn in_a_browser(id: &str, name: &str) -> Option<String> {
     }
 }
 
+/// What a search of a source looks through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Searches {
+    Everything,
+    /// Only what the person's account there owns.
+    Owned,
+    /// Nothing until the person signs in, and then what they own.
+    NothingSignedOut,
+}
+
 pub trait Source: Send + Sync {
     fn kind(&self) -> SourceKind;
 
@@ -210,6 +221,19 @@ pub trait Source: Send + Sync {
     /// did not find may still be there, and is not to be called missing (see `absent`).
     fn search_in_full(&self, query: &str, limit: usize) -> Result<(Vec<AppSummary>, bool)> {
         self.search(query, limit).map(|hits| (hits, true))
+    }
+
+    /// How far a search of this source goes just now. Most have everything they list
+    /// searched; a client says so where one has not (see [`Searches`]).
+    fn searches(&self) -> Searches {
+        Searches::Everything
+    }
+
+    /// Games people make today for an old console, by the console's key (see
+    /// `retro::systems`), each one its maker gives away. Empty where the source has no
+    /// such list.
+    fn console_games(&self, _system: &str, _limit: usize) -> Vec<AppSummary> {
+        Vec::new()
     }
 
     /// What its build script downloads from and runs, for a package that is built
