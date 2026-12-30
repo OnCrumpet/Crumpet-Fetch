@@ -3783,6 +3783,49 @@ mod tests {
         assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
     }
 
+    /// An Android repository that somebody shared is looked at by the careful road too.
+    #[test]
+    fn a_shared_repository_is_followed_step_by_step() {
+        struct Leads;
+        impl Http for Leads {
+            fn get(&self, url: &str) -> Result<String> {
+                Err(Error::NotFound(url.into()))
+            }
+            fn get_if_changed(
+                &self,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: u64,
+            ) -> Result<Option<crate::http::Changed>> {
+                Err(Error::Network("asked without looking".into()))
+            }
+            fn get_only_now(&self, _: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+                assert!(!fits("https://192.168.1.1/"));
+                Err(Error::Network("asked with care".into()))
+            }
+            fn download(
+                &self,
+                _: &str,
+                _: &std::path::Path,
+                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+            ) -> Result<String> {
+                unreachable!()
+            }
+        }
+        let phone = Platform::preset("android-arm64").unwrap();
+        let mut catalog = Catalog::with_sources(phone, Arc::new(Leads), Vec::new(), crate::demo::index());
+        catalog.repos_cache = Some(std::env::temp_dir().join(format!("crumpet-shared-repo-{}", std::process::id())));
+        let look = |plugin| {
+            let link = "https://repo.example/fdroid/repo";
+            catalog.look_at_store_as(link, &Default::default(), plugin).unwrap_err().to_string()
+        };
+        assert!(look(Some(crate::plugins::Kind::Source)).contains("with care"));
+        assert!(look(None).contains("without looking"));
+    }
+
+    /// What a quick source found is shown before a slow one has answered; the last
+    /// word has both.
     #[test]
     fn a_search_shows_what_quick_sources_found_while_a_slow_one_is_asked() {
         let platform = Platform::preset("linux-x64-arch").unwrap();
