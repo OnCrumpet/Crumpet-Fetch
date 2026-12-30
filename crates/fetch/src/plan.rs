@@ -152,6 +152,10 @@ pub fn only_downloaded(label: &str) -> bool {
     [Format::Ipa, Format::Archive, Format::Binary, Format::ApkBundle, Format::Torrent].iter().any(|f| f.label() == kind)
 }
 
+/// The step that says that an Android app will run in Droidloom, by which an app's page
+/// knows it too.
+pub(crate) const IN_DROIDLOOM: &str = "Teacake installs the app in Droidloom, the Android on this computer";
+
 pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
     let file = safe_file_name(&asset.name);
     let mut steps = vec![format!("Download {file}")];
@@ -160,11 +164,15 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
     }
     let (action, verb, command) = match info.format {
         Format::Apk if p.runs_android() => {
-            steps.push(
-                "The first time, Crumpet Market also gets what Android apps need to run here, up to about 650 MB"
-                    .to_string(),
-            );
-            steps.push("Teacake installs the app and adds it to your apps".to_string());
+            if crate::compat::in_droidloom(info, p) {
+                steps.push(IN_DROIDLOOM.to_string());
+            } else {
+                steps.push(
+                    "The first time, Crumpet Market also gets what Android apps need to run here, up to about 650 MB"
+                        .to_string(),
+                );
+                steps.push("Teacake installs the app and adds it to your apps".to_string());
+            }
             steps.push("Removing it removes what you saved in it too".to_string());
             (Action::AndroidApp, "Install", None)
         }
