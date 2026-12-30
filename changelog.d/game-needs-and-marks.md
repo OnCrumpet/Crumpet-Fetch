@@ -4,3 +4,5 @@
 - `AppDetails::marks` lists what Steam ticks off on a game's page: accessibility, sound, HDR,
   PlayStation controllers, Family Sharing and Remote Play Together, in plain words.
 - `crumpet-fetch show` prints both.
+- `computer::Answer::said` puts the answer over all in words, the same in every app, and
+  `Catalog::marks` reads a game's marks alone, for an app that has the rest already.
