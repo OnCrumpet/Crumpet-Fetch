@@ -78,10 +78,11 @@ fn unpacked(tag: &str, name: &str, archive: &[u8]) -> (PathBuf, Result<()>) {
     let fresh = root.join("game");
     std::fs::create_dir_all(&fresh).unwrap();
     std::fs::write(root.join("archive"), archive).unwrap();
-    let done = unpack(&root.join("archive"), name, &fresh, MOST, &mut |_, _| true);
+    let done = unpack(&root.join("archive"), name, &fresh, MOST, &mut |_, _| true).map(|_| ());
     (fresh, done)
 }
 
+/// (But for the list of what a game brought, which is in the folder of each: see `carried`.)
 fn everything_in(folder: &Path) -> Vec<String> {
     let mut found = Vec::new();
     let mut folders = vec![folder.to_path_buf()];
@@ -89,6 +90,7 @@ fn everything_in(folder: &Path) -> Vec<String> {
         for entry in std::fs::read_dir(here).unwrap().flatten() {
             match entry.file_type().unwrap().is_dir() {
                 true => folders.push(entry.path()),
+                false if entry.file_name() == super::super::carried::LIST => {}
                 false => found.push(entry.path().strip_prefix(folder).unwrap().to_string_lossy().replace('\\', "/")),
             }
         }
@@ -757,7 +759,7 @@ fn a_game_that_is_running_is_not_replaced() {
         not_while_busy(|| std::process::Command::new(game.join("sleep")).arg("60").current_dir("/").spawn()).unwrap();
     let fresh = shop.dirs.cache.join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
-    let begun_since = super::super::gog::put_in_place(&fresh, &game, &|_| None);
+    let begun_since = super::super::gog::put_in_place(&fresh, &game, Brought::default(), &|_| None);
     inside.kill().unwrap();
     inside.wait().unwrap();
     assert!(refused.contains("Close the game first"), "{refused}");
@@ -884,6 +886,13 @@ fn a_game_its_installer_put_in_is_not_updated_while_it_runs() {
     let before = ran();
     let program = started_in(home).unwrap();
     let refused = |mut running: std::process::Child| {
+        // A program that was just started does not say yet what it was told.
+        let words = format!("/proc/{}/cmdline", running.id());
+        let begun = std::time::Instant::now();
+        while std::fs::read(&words).unwrap().is_empty() {
+            assert!(begun.elapsed().as_secs() < 30, "it says nothing of itself");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let said = next().unwrap_err().told("Tide");
         running.kill().unwrap();
         running.wait().unwrap();
@@ -892,8 +901,10 @@ fn a_game_its_installer_put_in_is_not_updated_while_it_runs() {
     };
     // By the folder it is started from, or by what Proton was told to run.
     refused(std::process::Command::new("sleep").arg("60").current_dir(program.parent().unwrap()).spawn().unwrap());
-    let told = std::process::Command::new("sh").args(["-c", "sleep 60; true"]).arg(&program).spawn().unwrap();
-    refused(told);
+    // (It waits by itself: one it started would be told the same until it is another program.)
+    let mut waits = std::process::Command::new("sh");
+    waits.args(["-c", "read line"]).arg(&program).stdin(std::process::Stdio::piped());
+    refused(waits.spawn().unwrap());
     assert_eq!(ran(), before, "its installer was not started");
     // Begun while the new one was fetched.
     let mut begun = None;
@@ -995,4 +1006,69 @@ fn a_windows_game_is_set_up_with_what_the_others_are() {
     let without = Dirs { programs: Vec::new(), ..shop.dirs.clone() };
     assert_eq!(needs(Os::Windows, &without).unwrap().name, "Python");
     assert_eq!((needs(Os::Linux, &without), needs(Os::Windows, &shop.dirs)), (None, None));
+}
+
+/// What the person played into is what the game reads after an update, through every kind of
+/// file a game comes as.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_the_game_came_with_is_kept_by_an_update() {
+    let shop = Shop::new("itch-came-with");
+    let held: Held = &[("g/play.sh", 0o755, SCRIPT), ("g/save.dat", 0o644, b"new game"), ("g/a.pak", 0o644, b"one")];
+    let next: Held = &[("g/play.sh", 0o755, SCRIPT), ("g/save.dat", 0o644, b"new game"), ("g/a.pak", 0o644, b"two")];
+    let game = shop.linux(held).unwrap().parent().unwrap().join("game/g");
+    std::fs::write(game.join("save.dat"), b"forty hours").unwrap();
+    for (name, bytes) in [("a.zip", zipped(next)), ("a.tar.gz", tarred(next))] {
+        let said = shop.set_up(name, Os::Linux, bytes).unwrap().message;
+        assert_eq!(said, "Fetched from itch.io into your Applications folder.");
+        assert_eq!(std::fs::read(game.join("save.dat")).unwrap(), b"forty hours", "{name}");
+        assert_eq!(std::fs::read(game.join("save.dat (came with the game)")).unwrap(), b"new game");
+        assert_eq!(std::fs::read(game.join("a.pak")).unwrap(), b"two", "and the rest is the new version");
+        assert_eq!(everything_in(&game).len(), 4, "{:?}", everything_in(&game));
+    }
+}
+
+/// Cut short between putting the new version in place and moving what was saved. Then the person
+/// plays, and then it is done again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_save_left_by_an_update_that_was_cut_short_is_kept_beside_the_newer_one() {
+    let shop = Shop::new("itch-halfway");
+    let held: Held = &[("play.sh", 0o755, SCRIPT)];
+    let home = shop.linux(held).unwrap().parent().unwrap().to_path_buf();
+    std::fs::write(home.join("game/save.dat"), b"forty hours").unwrap();
+    std::fs::rename(home.join("game"), home.join("game.replaced")).unwrap();
+    std::fs::create_dir_all(home.join("game")).unwrap();
+    std::fs::write(home.join("game/play.sh"), SCRIPT).unwrap();
+    let list = super::super::carried::LIST;
+    std::fs::copy(home.join("game.replaced").join(list), home.join("game").join(list)).unwrap();
+    let old = std::fs::File::options().write(true).open(home.join("game.replaced/save.dat")).unwrap();
+    old.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+    std::fs::write(home.join("game/save.dat"), b"one minute").unwrap();
+    let said = shop.set_up("a.zip", Os::Linux, zipped(held)).unwrap().message;
+    let other = home.join("game/save.dat (older)");
+    assert_eq!(std::fs::read(home.join("game/save.dat")).unwrap(), b"one minute");
+    assert_eq!(std::fs::read(&other).unwrap(), b"forty hours");
+    assert!(said.ends_with(&format!("the other one is {}.", other.display())), "{said}");
+    assert!(!home.join("game.replaced").exists());
+}
+
+/// What cannot be moved is said, and does not keep the game from being updated ever again.
+#[cfg(target_os = "linux")]
+#[test]
+fn saves_that_cannot_be_moved_are_said_to_be_where_they_are() {
+    let shop = Shop::new("itch-stuck");
+    let held: Held = &[("play.sh", 0o755, SCRIPT)];
+    let home = shop.linux(held).unwrap().parent().unwrap().to_path_buf();
+    // The game was moved to a disk that is not there now.
+    std::fs::remove_dir_all(home.join("game")).unwrap();
+    std::os::unix::fs::symlink(home.join("no such disk"), home.join("game")).unwrap();
+    for stays in ["game.replaced", "game.kept-1"] {
+        let said = shop.set_up("a.zip", Os::Linux, zipped(held)).unwrap().message;
+        let folder = home.join(stays);
+        assert!(said.ends_with(&format!("the rest is still in {}.", folder.display())), "{said}");
+        assert!(std::fs::read_link(folder).is_ok());
+    }
+    let said = shop.set_up("a.zip", Os::Linux, zipped(held)).unwrap().message;
+    assert_eq!(said, "Fetched from itch.io into your Applications folder.");
 }

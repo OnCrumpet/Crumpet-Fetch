@@ -9,7 +9,8 @@
   itch.io has given the app a number: `itch_account::client` is `None` until then.
 - `Format::ItchGame` (`Action::ItchGame`, `install::itch`): a game's files are unpacked into a
   folder of their own and started as its maker's `.itch.toml` says, one for Windows through
-  Proton. An update keeps what was saved beside the game, where the new version looks for it,
+  Proton. An update keeps what was saved beside the game, also in a file the game came with,
+  where the new version looks for it (see the entry on GOG's games for Linux),
   and is refused while the game runs (on Linux, where that can be seen). Where the new version is
   another kind of thing and does not look there, the message says where it still is.
 - While a game from itch.io is installed or updated, `install::remove_app` and `remove_placed`
@@ -25,4 +26,3 @@
   showing the key to that place. `handoff::start_with_link` puts a link on the phone's page,
   which says so when something else than the code was pasted, and `ran_out` says when the time
   for a sign-in was over. `http::download_signed` names only the host in an error.
-- A game that is running is not replaced by its own update, one from GOG for Linux neither.
