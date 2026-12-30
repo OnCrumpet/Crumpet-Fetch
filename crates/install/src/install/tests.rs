@@ -2718,7 +2718,8 @@ mod gog_games {
         let again = gog::carry_out(&gog, &dirs, &asset, &opened, &[], false, &mut |_, _| true);
         crumpet_fetch_accounts::gog_account::take_back();
         let said = again.unwrap().message;
-        assert!(said.ends_with(&format!("the other one is {} (older).", start.display())), "{said}");
+        let wanted = format!("The game uses its own start.sh. The one that was there is {} (older).", start.display());
+        assert!(said.ends_with(&wanted), "{said}");
         // Removing the game takes its folder, and leaves the installer that was kept.
         assert!(crate::install::remove_placed(&dirs, &start));
         assert!(!dirs.applications.join("GOG").join("7").exists());
