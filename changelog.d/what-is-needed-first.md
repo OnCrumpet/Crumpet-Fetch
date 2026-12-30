@@ -30,3 +30,6 @@
   that is in there already is not asked for again, which stopped updates.
 - `runrecipe::write_files` takes `keep`: a settings file that is there stays, where the
   person did not choose the recipe.
+- `carry::still_needed` says, as an install has its turn, what of its line still has to go in.
+  Three apps lined up on a system without Flatpak each put it in, and asked for the password
+  each time.

@@ -118,6 +118,11 @@ pub struct Found {
 /// that adds what it alone knows, asks the stores themselves what is for adults, or shows
 /// those games once the PIN is given.
 pub fn found(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) -> Found {
+    found_with(places, catalog, None, going)
+}
+
+/// `own` is what their folders held, where they were read just now.
+fn found_with(places: &Places, catalog: &Catalog, own: Option<retro::Shelf>, going: &dyn Fn() -> bool) -> Found {
     let off = |source: SourceKind| catalog.disabled.contains(&source);
     let made_up = catalog.is_made_up();
     // (Nothing of this device is shown in the demo.)
@@ -128,7 +133,7 @@ pub fn found(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) -> Fo
     let own = match () {
         _ if off(SourceKind::Retro) => retro::Shelf::default(),
         _ if made_up => crumpet_fetch::demo::games::own_games(),
-        _ => retro::look_at_all(places.own),
+        _ => own.unwrap_or_else(|| retro::look_at_all(places.own)),
     };
     found.extend(retro::copies(&own, places.retroarch.filter(|_| !made_up)));
     let theirs = places.elsewhere.map(|places| catalog.games_elsewhere(places)).unwrap_or_default();
@@ -170,16 +175,17 @@ pub fn everything_here(
     with_places_here(catalog, dirs, library, kept, here, |places| everything(places, catalog, going))
 }
 
-/// [`found`] on this device, likewise.
+/// [`found`] on this device, likewise. `own` is what the folders of `kept` held, for a client
+/// that asks twice, first without the stores: a slow drive is then read once.
 pub fn found_here(
     catalog: &Catalog,
     dirs: &Dirs,
     library: &Library,
-    kept: &Kept,
+    (kept, own): (&Kept, Option<retro::Shelf>),
     here: &Here,
     going: &dyn Fn() -> bool,
 ) -> Found {
-    with_places_here(catalog, dirs, library, kept, here, |places| found(places, catalog, going))
+    with_places_here(catalog, dirs, library, kept, here, |places| found_with(places, catalog, own, going))
 }
 
 fn with_places_here<T>(

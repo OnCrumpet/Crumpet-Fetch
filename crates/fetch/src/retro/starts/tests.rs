@@ -323,6 +323,8 @@ fn the_persons_choice_comes_first_then_what_the_game_was_played_in() {
     assert_eq!(all, [(RETROARCH, true), ("mgba", false), ("ares", false)], "ares asks for a file");
     kept.choose("gba", Some("mgba"));
     assert_eq!(on(&kept).id, "mgba");
+    let all: Vec<_> = device.here(On::Linux).choices(&kept, &tide).into_iter().map(|one| (one.id, one.now)).collect();
+    assert_eq!(all, [(RETROARCH, false), ("mgba", true), ("ares", false)], "each stays in its place");
     kept.choose(tide.path.to_str().unwrap(), Some("ares"));
     let ares = on(&kept);
     assert_eq!(ares.id, "ares");

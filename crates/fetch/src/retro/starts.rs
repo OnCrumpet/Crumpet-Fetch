@@ -311,10 +311,14 @@ impl Here {
         first.map(|(_, get)| get.clone()).or(retroarch).or_else(|| all.first().map(|(_, get)| get.clone()))
     }
 
-    /// The programs here that could start this game, for the person to choose from.
+    /// The programs here that could start this game, for the person to choose from: in the
+    /// order Crumpet would take them, whichever is chosen, so that none moves as it is pressed.
     pub fn choices(&self, kept: &Kept, game: &Found) -> Vec<Choice> {
-        let ways = self.ways(kept, game, false).0;
-        ways.iter().enumerate().map(|(at, way)| Choice { id: way.id, name: way.name, now: at == 0 }).collect()
+        let now = self.ways(kept, game, false).0.first().map(|way| way.id);
+        let mut unchosen = kept.clone();
+        unchosen.programs.clear();
+        let ways = self.ways(&unchosen, game, false).0;
+        ways.iter().map(|way| Choice { id: way.id, name: way.name, now: now == Some(way.id) }).collect()
     }
 }
 

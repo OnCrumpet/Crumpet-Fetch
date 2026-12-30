@@ -514,8 +514,20 @@ pub fn folders_in(folder: &Path) -> Vec<PathBuf> {
 pub fn places(home: &Path) -> Vec<PathBuf> {
     let user = home.file_name().map(PathBuf::from).unwrap_or_default();
     // (Where desktops put drives, by the system: a folder for each person, or none.)
-    let drives = [Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()];
-    std::iter::once(home.to_path_buf()).chain(drives.iter().flat_map(|place| folders_in(place))).collect()
+    let drives = match std::env::consts::OS {
+        "windows" => {
+            // (Asking for a drive that is not there answers at once. A: and B: are for floppy
+            // disks, which would be heard looking.)
+            let letters = ('C'..='Z').map(|letter| PathBuf::from(format!("{letter}:\\"))); // (not shown)
+            letters.filter(|drive| drive.is_dir()).collect()
+        }
+        "macos" => folders_in(Path::new("/Volumes")),
+        _ => [Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()]
+            .iter()
+            .flat_map(|place| folders_in(place))
+            .collect::<Vec<_>>(),
+    };
+    std::iter::once(home.to_path_buf()).filter(|home| home.is_absolute()).chain(drives).collect()
 }
 
 /// The system of this key, of all that are known.

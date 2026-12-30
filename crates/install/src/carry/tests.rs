@@ -607,6 +607,14 @@ fn what_an_app_needs_is_lined_up_before_it() {
     // Not to be found: nothing is begun.
     let nowhere = |_: &First| Err(Box::new(Told::new("Python isn't here.")));
     assert!(line_up(game, Vec::new(), &missing, &nowhere).is_err());
+    // Its turn comes after another's that needed the same: what is there by now stays out.
+    let left = |here: &[&str]| -> Vec<String> {
+        let still = |wanted: &Wanted| missing(wanted).filter(|first| !here.contains(&first.name.as_str()));
+        still_needed(lined.all.clone(), &still).iter().map(Wanted::id).collect()
+    };
+    assert_eq!(left(&[]), order);
+    assert_eq!(left(&["Python"]), order[1..]);
+    assert_eq!(left(&["Python", "Launcher"]), order[2..]);
 }
 
 /// Steam where there is no Flatpak: found all the same, and Flatpak goes in before it.

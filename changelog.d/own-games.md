@@ -7,6 +7,9 @@
   is missing and which program to install for it. Besides RetroArch it knows Dolphin,
   PCSX2, RPCS3, PPSSPP, melonDS, Azahar, Cemu, xemu, Flycast, ScummVM, DOSBox Staging,
   MAME, mGBA, ares, Mesen, and DuckStation where it is already installed.
+- `starts::Here::choices` lists the programs that could start a game in one order, whichever is
+  chosen.
+- `retro::places` begins at the drives' letters on Windows, and in /Volumes on a Mac.
 - `retro::kept::Kept` keeps the folders of the person's own games, and which program
   they chose, in one file for every Crumpet app.
 - RetroArch is found on Windows and macOS too. A core that is missing is named from those

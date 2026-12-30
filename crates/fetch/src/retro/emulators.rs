@@ -18,8 +18,11 @@
 //! 0.264, Flycast 2.5 and Azahar 2122.1 read the file they were handed and refused it, as it
 //! was no whole game; Flycast's was not seen to fill the screen, nor Azahar's. PCSX2 2.4,
 //! xemu 0.8.96 and Cemu 2.6 took their words and showed the questions of a first start, which
-//! come before the game. Mesen 2.1.1 crashed there whatever it was told. Dolphin, RPCS3 and
-//! DuckStation were not run; nor was anything from Flathub, on Windows or on a Mac.]
+//! come before the game. Mesen 2.1.1 crashed there whatever it was told. RPCS3 and DuckStation
+//! were not run, nor anything on Windows or on a Mac.]
+//! [From Flathub, on an Arch desktop: Dolphin 2612 ran a GameCube disc, with its question of a
+//! first start before it, and DOSBox Staging 0.83.1 the program chosen of two. mGBA 0.11.0
+//! opened its game, and nothing was drawn there, started by hand either.]
 
 use super::retroarch::On;
 use super::{ending, folders, parts, retroarch, Found, LISTS};

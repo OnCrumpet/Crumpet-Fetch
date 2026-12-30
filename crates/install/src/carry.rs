@@ -112,6 +112,14 @@ pub fn line_up(
     Ok(lined)
 }
 
+/// What of these still has to go in, asked as their turn comes: another that was ahead in the
+/// line may have needed the same first, such as Flatpak, and it asks for a password each time.
+/// `missing` is as for [`line_up`], with this device as it is by now.
+pub fn still_needed(mut all: Vec<Wanted>, missing: &dyn Fn(&Wanted) -> Option<First>) -> Vec<Wanted> {
+    let ready = all.iter().rposition(|one| missing(one).is_none()).unwrap_or(0);
+    all.split_off(ready)
+}
+
 /// [`first::look_up`] for a client that lines up all of it before the first goes in: what
 /// comes through Flatpak is found where there is no Flatpak yet, too, and [`line_up`] puts
 /// that in before it, by [`first::missing`].

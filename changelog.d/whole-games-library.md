@@ -5,7 +5,8 @@
   handed in, for which `my_games::Places` has the new fields `own`, `retroarch` and `elsewhere`.
 - `my_games::found_here` (and `found`) gives every copy of them before the same games are made one,
   by the switches and not by Family mode, for a client that adds games of its own or shows
-  what is for adults once a PIN is given.
+  what is for adults once a PIN is given. `found_here` takes what the folders held, where they
+  were read just now: a slow drive is not read twice.
 - `Copy::kept_by` says who updates and removes a copy that Crumpet does not: the launcher that
   installed it, or nobody any more, for a game of Amazon's that Crumpet installed.
 - `Catalog::sources_to_switch` lists every source to show a switch for on this device, the
