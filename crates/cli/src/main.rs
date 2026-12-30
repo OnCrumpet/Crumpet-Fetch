@@ -366,6 +366,10 @@ fn main() -> ExitCode {
             Ok(())
         }
         Some("discover") => {
+            // (The order is by the stores' own numbers, asked for once a day.)
+            if !demo {
+                catalog.load_charts(&dirs.cache);
+            }
             discover(&catalog);
             Ok(())
         }

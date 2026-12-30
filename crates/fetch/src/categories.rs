@@ -1,11 +1,11 @@
 //! The kinds of app there are, as a store's list of categories has them.
 //!
-//! The home page's rows are recommendations: what was made for this device, the names
-//! everyone knows, what is popular at a source this week. A list of categories is a
+//! The home page's rows are recommendations: what was made for this device, what is used
+//! most, what is popular at a source this week. A list of categories is a
 //! different thing. It answers "what is there to watch" or "show me the games", so
 //! each entry is a plain kind of app under the name other stores give it (Flathub's
 //! Games and Audio & Video, the Video, Music, Games and Shopping of a TV's own store),
-//! and choosing one shows everything of that kind: the hand-kept names first, then
+//! and choosing one shows everything of that kind: the most used first, then
 //! all that the sources file under it.
 
 use crate::essentials;
@@ -437,14 +437,20 @@ impl Category {
         self.tv || platform.form_factor != FormFactor::Tv
     }
 
-    /// The names everyone knows of this kind, in the version this device can use, and
-    /// then the listed websites of the kind. Costs no network requests.
-    pub fn known(&self, sources: &[SourceKind], platform: &Platform) -> Vec<AppSummary> {
+    /// The apps and websites of this kind that the lists know by name, in the version
+    /// this device can use: the most used first, by what the stores count, and then those
+    /// nobody has a number for, by name. Costs no network requests.
+    pub fn known(
+        &self,
+        sources: &[SourceKind],
+        platform: &Platform,
+        charts: &crate::charts::Charts,
+    ) -> Vec<AppSummary> {
         let list = essentials::all();
-        let mut apps: Vec<AppSummary> = list
+        let mut apps: Vec<(f32, AppSummary)> = list
             .iter()
             .filter(|app| app.suits_device(platform) && app.shelf() == self.key)
-            .filter_map(|app| app.here(sources, platform))
+            .filter_map(|app| Some((charts.of_known(app).score, app.here(sources, platform)?)))
             .collect();
         if sources.contains(&SourceKind::Web) {
             // A site the list names is already there, as whatever suits this device best.
@@ -454,18 +460,19 @@ impl Category {
                 web::sites()
                     .iter()
                     .filter(|site| !site.adult && !named.contains(site.host.as_str()) && key_of_site(site) == self.key)
-                    .map(|site| web::summary_of(&site.host)),
+                    .map(|site| (charts.of_site(&site.host).score, web::summary_of(&site.host))),
             );
         }
+        apps.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())));
         let mut seen = std::collections::HashSet::new();
-        apps.retain(|app| seen.insert(app.id.to_string()));
-        apps
+        apps.into_iter().map(|(_, app)| app).filter(|app| seen.insert(app.id.to_string())).collect()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::charts::Charts;
 
     #[test]
     fn health_and_the_kinds_of_game_are_kept_apart_from_the_rest() {
@@ -490,7 +497,7 @@ mod tests {
         once.dedup();
         assert_eq!(once.len(), titles.len());
         // Not the home page's recommendations, and not where an app comes from.
-        for not_a_kind in ["Essentials", "Made for TV", "Web apps", "Popular on Flathub", "Arch User Repository"] {
+        for not_a_kind in ["Most popular", "Made for TV", "Web apps", "Popular on Flathub", "Arch User Repository"] {
             assert!(find(not_a_kind).is_none(), "{not_a_kind}");
         }
         for wanted in ["Video", "Music", "Games", "Office"] {
@@ -520,11 +527,11 @@ mod tests {
     }
 
     #[test]
-    fn the_names_everyone_knows_are_each_in_the_category_people_would_look_in() {
+    fn the_known_names_are_each_in_the_category_people_would_look_in() {
         let desktop = Platform::preset("linux-x64-debian").unwrap();
         let sources = [SourceKind::Flathub, SourceKind::Web];
         let names = |title: &str| -> Vec<String> {
-            find(title).unwrap().known(&sources, &desktop).into_iter().map(|app| app.name).collect()
+            find(title).unwrap().known(&sources, &desktop, &Charts::bundled()).into_iter().map(|app| app.name).collect()
         };
         let has = |title: &str, name: &str| names(title).iter().any(|n| n == name);
         assert!(has("Video", "Netflix") && has("Video", "VLC") && has("Video", "IMDb"));
@@ -557,6 +564,6 @@ mod tests {
         tv.form_factor = FormFactor::Tv;
         assert!(!find("Developer tools").unwrap().suits(&tv) && find("Developer tools").unwrap().suits(&desktop));
         assert!(!find("Office").unwrap().suits(&tv) && find("Sports and scores").unwrap().suits(&tv));
-        assert!(find("Video").unwrap().known(&sources, &tv).len() > 10);
+        assert!(find("Video").unwrap().known(&sources, &tv, &Charts::bundled()).len() > 10);
     }
 }

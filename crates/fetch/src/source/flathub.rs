@@ -339,28 +339,14 @@ impl Flathub {
 
     /// Search only for what is built for this processor.
     pub fn for_arch(mut self, arch: crate::platform::Arch) -> Flathub {
-        use crate::platform::Arch;
-        self.arch = Some(match arch {
-            Arch::X86_64 => "x86_64",
-            Arch::Aarch64 => "aarch64",
-            // Flathub builds for those two alone.
-            Arch::X86 => "i386",
-            Arch::Arm32 => "arm",
-            Arch::Riscv64 => "riscv64",
-        });
+        self.arch = Some(arch_here(arch));
         self
     }
 
     /// Ask for names and descriptions in this language (a code such as `fr`), where
     /// an app's makers have published them in it; English otherwise.
     pub fn in_language(mut self, code: &str) -> Flathub {
-        self.locale = match code {
-            "" => "en",
-            "pt" => "pt-BR",
-            "zh" => "zh-Hans-CN",
-            other => other,
-        }
-        .to_string();
+        self.locale = locale_of(code).to_string();
         self
     }
 
@@ -801,6 +787,7 @@ impl Flathub {
             // Not built for this processor: Flatpak would not install it here.
             .filter(|h| h.arches.is_empty() || self.arch.is_none_or(|arch| h.arches.iter().any(|a| a == arch)))
             .map(|h| {
+                let filed = h.filed();
                 let mut controls = self.declared(&h.app_id);
                 controls.touch |= h.mobile_friendly;
                 let mut app = self.summary_from(h.app_id, h.name, h.summary, h.developer_name);
@@ -810,26 +797,19 @@ impl Flathub {
                 app.icon_url = own_media(h.icon);
                 app.verified = h.verification_verified;
                 app.momentum = h.trending.map(|t| if t > 0.0 { 0.75 } else { 0.25 });
-                let main: Vec<String> = match &h.main_categories {
-                    serde_json::Value::String(one) => vec![one.clone()],
-                    serde_json::Value::Array(all) => {
-                        all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
-                    }
-                    _ => Vec::new(),
-                };
-                let names: Vec<&String> = main.iter().chain(&h.sub_categories).collect();
-                crate::categories::map::file_freedesktop(&mut app, &names);
+                crate::categories::map::file_freedesktop(&mut app, &filed);
                 app
             })
             .collect()
     }
 }
 
-const LISTS: [(&str, &str); 3] = [
-    ("Popular on Flathub", "popular"),
-    ("Trending on Flathub", "trending"),
-    ("New and updated on Flathub", "recently-updated"),
-];
+/// The titles of its lists that the day's picks go by (see `picks`).
+pub(crate) const TRENDING: &str = "Trending on Flathub";
+pub(crate) const UPDATED: &str = "New and updated on Flathub";
+
+const LISTS: [(&str, &str); 3] =
+    [("Popular on Flathub", "popular"), (TRENDING, "trending"), (UPDATED, "recently-updated")];
 // Flathub files every app under what it is for. Those lists, most used first,
 // fill the home page's rows of the same kind: the row is then everything of
 // that kind worth having, not only the handful the store names itself.
@@ -865,10 +845,10 @@ const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
         kind("games", "Popular on Flathub: Games", "category/Game"),
         kind("new", "New on Flathub", "recently-added"),
         kind("graphics", "Popular on Flathub: Graphics", "category/Graphics"),
-        (Shelf { key: "trending", title: "Trending on Flathub", per: 50, first: 2 }, "trending"),
+        (Shelf { key: "trending", title: TRENDING, per: 50, first: 2 }, "trending"),
         kind("office", "Popular on Flathub: Office", "category/Office"),
         kind("develop", "Popular on Flathub: Development", "category/Development"),
-        (Shelf { key: "updated", title: "New and updated on Flathub", per: 50, first: 2 }, "recently-updated"),
+        (Shelf { key: "updated", title: UPDATED, per: 50, first: 2 }, "recently-updated"),
         kind("learning", "Popular on Flathub: Education", "category/Education"),
         kind("science", "Popular on Flathub: Science", "category/Science"),
         kind("chat", "Popular on Flathub: Networking", "category/Network"),
@@ -876,6 +856,67 @@ const SHELVES: [(crate::shelves::Shelf, &str); 14] = {
         kind("utilities", "Popular on Flathub: Utilities", "category/Utility"),
     ]
 };
+
+/// A processor as Flathub names it.
+pub(crate) fn arch_here(arch: crate::platform::Arch) -> &'static str {
+    use crate::platform::Arch;
+    match arch {
+        Arch::X86_64 => "x86_64",
+        Arch::Aarch64 => "aarch64",
+        // Flathub builds for those two alone.
+        Arch::X86 => "i386",
+        Arch::Arm32 => "arm",
+        Arch::Riscv64 => "riscv64",
+    }
+}
+
+/// Flathub's own name for a language, which it wants the region with for two of them.
+fn locale_of(code: &str) -> &str {
+    match code {
+        "" => "en",
+        "pt" => "pt-BR",
+        "zh" => "zh-Hans-CN",
+        other => other,
+    }
+}
+
+impl Hit {
+    /// What Flathub files it under, in its own words. (The main ones come as one word or
+    /// as a list.)
+    fn filed(&self) -> Vec<String> {
+        let main: Vec<String> = match &self.main_categories {
+            serde_json::Value::String(one) => vec![one.clone()],
+            serde_json::Value::Array(all) => all.iter().filter_map(|v| v.as_str().map(str::to_string)).collect(),
+            _ => Vec::new(),
+        };
+        main.into_iter().chain(self.sub_categories.iter().cloned()).collect()
+    }
+}
+
+/// Flathub's most used apps, for `charts`: the first `most` of its list of what is popular,
+/// each with its installs in the last month. One request.
+pub(crate) fn most_used(http: &dyn Http, language: &str, most: usize) -> Result<Vec<crate::charts::Charted>> {
+    let locale = locale_of(language);
+    let url = format!("{FLATHUB_API}/collection/popular?page=1&per_page={most}&locale={locale}");
+    let said: SearchResponse = serde_json::from_str(&http.get(&url)?)?;
+    let charted = said.hits.into_iter().filter_map(|hit| {
+        let filed = hit.filed();
+        Some(crate::charts::Charted {
+            installs: hit.installs_last_month.filter(|installs| *installs > 0)?,
+            name: if hit.name.is_empty() { return None } else { hit.name },
+            id: hit.app_id,
+            author: hit.developer_name.unwrap_or_default(),
+            summary: hit.summary,
+            icon: own_media(hit.icon),
+            license: hit.project_license,
+            verified: hit.verification_verified,
+            filed,
+            arches: hit.arches,
+            touch: hit.mobile_friendly,
+        })
+    });
+    Ok(charted.filter(|app| valid_key(SourceKind::Flathub, &app.id)).collect())
+}
 
 /// The end of 11 November 2011. Flathub's builder sets the clock to that day, so that a
 /// build comes out the same each time, and an app whose own build writes the day into

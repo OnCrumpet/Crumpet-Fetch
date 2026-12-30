@@ -2285,7 +2285,7 @@ pub fn index() -> Index {
         tv_only: false,
         files: vec![],
     }));
-    Index { apps }
+    Index { apps, tv_row_only: false }
 }
 
 /// Arch's news feed in the demo (see `news`).

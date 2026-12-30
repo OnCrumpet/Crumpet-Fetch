@@ -1008,7 +1008,9 @@ pub fn site_manifest(html: &str, base: &str) -> Option<String> {
 }
 
 /// The PNG icons a web app manifest lists, largest first; ones drawn to be cropped
-/// to a shape ("maskable") after the plain ones.
+/// to a shape ("maskable") after the plain ones. One that is only the shape in a single
+/// colour ("monochrome", for a system to fill in), or for something else again, is no
+/// picture: YouTube's is white.
 pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
     let mut found: Vec<(bool, u32, String)> = Vec::new();
@@ -1023,9 +1025,13 @@ pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
             .as_str()
             .and_then(|sizes| sizes.split_whitespace().filter_map(|s| s.split(['x', 'X']).next()?.parse().ok()).max())
             .unwrap_or(0);
-        let maskable = icon["purpose"]
-            .as_str()
-            .is_some_and(|p| !p.split_whitespace().any(|w| w == "any") && p.contains("maskable"));
+        let purpose = icon["purpose"].as_str().unwrap_or("").to_ascii_lowercase();
+        let is_for = |what: &str| purpose.split_whitespace().any(|word| word == what);
+        let plain = purpose.trim().is_empty() || is_for("any");
+        let maskable = !plain && is_for("maskable");
+        if !plain && !maskable {
+            continue;
+        }
         if let Some(url) = whole(src, base) {
             if !found.iter().any(|(_, _, seen)| *seen == url) {
                 found.push((maskable, size, url));
@@ -1386,6 +1392,8 @@ mod site_tests {
             {"src":"/pwa/192.png","sizes":"192x192","type":"image/png"},
             {"src":"https://cdn.example.org/512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"},
             {"src":"https://cdn.example.org/512.png","sizes":"512x512","type":"image/png","purpose":"any"},
+            {"src":"https://cdn.example.org/shape.png","sizes":"512x512","type":"image/png","purpose":"monochrome"},
+            {"src":"https://cdn.example.org/badge.png","sizes":"512x512","type":"image/png","purpose":"badge Monochrome"},
             {"src":"/logo.svg","sizes":"any","type":"image/svg+xml"}]}"#;
         assert_eq!(
             manifest_icons(manifest, "https://example.org/"),
