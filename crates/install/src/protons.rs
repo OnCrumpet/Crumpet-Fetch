@@ -17,9 +17,9 @@
 use crate::install::Dirs;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
+use crumpet_fetch::turn::Turn;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::Duration;
 
 /// What people call it.
@@ -111,17 +111,18 @@ pub fn newest(http: &dyn Http, arch: &str) -> Result<Build> {
     found.ok_or_else(|| Error::NotFound(format!("{CACHYOS} has no build for this device.")))
 }
 
-/// A second would unpack into the same folder, or take away what the first puts there.
-static ONE: Mutex<()> = Mutex::new(());
-
-/// Wait for whoever is at it. `progress` is asked meanwhile whether to go on waiting.
-fn one_at_a_time(progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<MutexGuard<'static, ()>> {
+/// One at a time, whichever Crumpet app it is (Market, Games, the command line): a second
+/// would unpack into the same folder, or take away what the first puts there. `progress` is
+/// asked meanwhile whether to go on waiting. (The lock is beside the folder, which
+/// [`remove`] takes away whole.)
+fn one_at_a_time(dirs: &Dirs, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Turn> {
+    // (With no folder to keep the lock in there would be none.)
+    std::fs::create_dir_all(crate::winrun::root(dirs))?;
     loop {
-        match ONE.try_lock() {
-            Ok(one) => return Ok(one),
-            Err(TryLockError::Poisoned(broken)) => return Ok(broken.into_inner()),
-            Err(TryLockError::WouldBlock) if !progress(0, None) => return Err(Error::Cancelled),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+        match Turn::now(&home(dirs)) {
+            Some(turn) => return Ok(turn),
+            None if !progress(0, None) => return Err(Error::Cancelled),
+            None => std::thread::sleep(Duration::from_millis(100)),
         }
     }
 }
@@ -129,7 +130,7 @@ fn one_at_a_time(progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<M
 /// Have it here: the newest, fetched where it is not. Where the newest cannot be had and
 /// there is one, that one does. `progress` is told how much of the download has come.
 pub fn put_in(http: &dyn Http, dirs: &Dirs, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<PathBuf> {
-    let _one = one_at_a_time(progress)?;
+    let _one = one_at_a_time(dirs, progress)?;
     let had = in_use(&crate::winrun::root(dirs));
     let put = newest(http, std::env::consts::ARCH).and_then(|build| fetch(http, dirs, &build, progress));
     match (put, had) {
@@ -174,6 +175,8 @@ fn fetch(
         if !is_whole(&inside) {
             return Err(Error::Parse(format!("{CACHYOS} was not in the file that was fetched.")));
         }
+        // On the disk before it is called whole: after a power cut there would be empty files.
+        on_the_disk(&inside);
         // (Left by one that was cut short.)
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::rename(&inside, &folder)?;
@@ -185,6 +188,18 @@ fn fetch(
     point_at(&home, &build.name)?;
     tidy(&home, &[Some(folder.clone()), before]);
     Ok(folder)
+}
+
+/// Wait until everything written to the disk that `folder` is on is there.
+fn on_the_disk(folder: &Path) {
+    #[cfg(target_os = "linux")]
+    if let Ok(folder) = std::fs::File::open(folder) {
+        use std::os::fd::AsRawFd;
+        // Safety: the descriptor is open for as long as the call takes.
+        unsafe { libc::syncfs(folder.as_raw_fd()) };
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = folder;
 }
 
 /// Unpack a `.tar.xz`. (The `tar` crate writes nothing outside `into`, whatever a name in the
@@ -242,8 +257,11 @@ pub fn is_chosen(dirs: &Dirs) -> bool {
 /// goes. Not while a program still runs on it, nor where it was chosen again meanwhile: the
 /// next time does it then.
 pub fn remove(dirs: &Dirs) {
-    let Ok(_one) = ONE.try_lock() else { return };
     let home = home(dirs);
+    if !home.exists() {
+        return;
+    }
+    let Some(_one) = Turn::now(&home) else { return };
     if !is_chosen(dirs) && !is_running(&home) {
         let _ = std::fs::remove_dir_all(home);
     }
@@ -262,7 +280,7 @@ fn is_running(folder: &Path) -> bool {
     std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|entry| names_it(entry.path()))
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use crate::winrun::{general_choices, Choices, Proton};
@@ -312,6 +330,19 @@ mod tests {
         }
     }
 
+    /// A program that runs from this file until it is stopped. (The shell, waiting for a line:
+    /// some systems' `sleep` ends at once under another name. Told its usual name, only the
+    /// file it runs from says which it is.)
+    fn a_game(program: &Path) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        std::fs::copy("/bin/sh", program).unwrap();
+        crate::install::not_while_busy(|| {
+            let mut game = std::process::Command::new(program);
+            game.arg0("sh").args(["-c", "read _"]).stdin(std::process::Stdio::piped()).spawn()
+        })
+        .unwrap()
+    }
+
     fn dirs(name: &str) -> Dirs {
         let root = std::env::temp_dir().join(format!("crumpet-protons-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -356,16 +387,44 @@ mod tests {
         // The network gone, the one that is here does.
         assert_eq!(put_in(&Offline, &dirs, &mut on).unwrap().canonicalize().unwrap(), folder);
 
+        // The newest is here already: nothing is fetched, nor put in its place.
+        let fetched = std::cell::Cell::new(false);
+        std::fs::write(folder.join("mark"), "").unwrap();
+        let mut hears = |_: u64, _: Option<u64>| {
+            fetched.set(true);
+            true
+        };
+        assert_eq!(put_in(&GitHub("11.0-1", FIRST, true), &dirs, &mut hears).unwrap(), folder);
+        assert!(!fetched.get() && folder.join("mark").is_file());
+        // Older ones go as a newer one comes, but for one that a program still runs on.
+        let old = |version: &str| {
+            let folder = home.join(format!("proton-cachyos-{version}-slr-x86_64"));
+            std::fs::create_dir_all(&folder).unwrap();
+            folder
+        };
+        old("10.0-1");
+        let played = old("10.0-2").join("game");
+        let mut game = a_game(&played);
+        // Stopped while it is unpacked: the one that is here stays in use.
+        let asked = std::cell::Cell::new(0);
+        let stopped = put_in(&GitHub("11.0-2", SECOND, true), &dirs, &mut |_, _| {
+            asked.set(asked.get() + 1);
+            asked.get() < 3
+        });
+        assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+        assert_eq!(here(&dirs).as_deref(), Some("11.0-1"));
         put_in(&GitHub("11.0-2", SECOND, true), &dirs, &mut on).unwrap();
         assert_eq!(here(&dirs).as_deref(), Some("11.0-2"));
+        game.kill().unwrap();
+        game.wait().unwrap();
+        let mut left = kept();
+        assert_eq!(left.remove(1), "proton-cachyos-10.0-2-slr-x86_64", "a game runs on it");
+        std::fs::remove_dir_all(played.parent().unwrap()).unwrap();
         let both = ["cachyos", "proton-cachyos-11.0-1-slr-x86_64", "proton-cachyos-11.0-2-slr-x86_64"];
-        assert_eq!(kept(), both, "a program may still run on the one before");
+        assert_eq!(left, both, "a program may still run on the one before");
         // Not while a program runs on it, nor while it is chosen.
         let program = folder.join("files/bin/game");
-        // (The shell, waiting for a line: a copied `sleep` ends at once where it goes by its name.)
-        std::fs::copy("/bin/sh", &program).unwrap();
-        let waits = std::process::Stdio::piped();
-        let mut game = std::process::Command::new(&program).args(["-c", "read _"]).stdin(waits).spawn().unwrap();
+        let mut game = a_game(&program);
         remove(&dirs);
         assert!(here(&dirs).is_some(), "a game still runs on it");
         game.kill().unwrap();
@@ -378,7 +437,7 @@ mod tests {
 
         // While another is at it, waiting can be given up.
         {
-            let _other = one_at_a_time(&mut on).unwrap();
+            let _other = one_at_a_time(&dirs, &mut on).unwrap();
             let given_up = put_in(&Offline, &dirs, &mut |_, _| false);
             assert!(matches!(given_up, Err(Error::Cancelled)), "{given_up:?}");
         }
@@ -418,6 +477,94 @@ mod tests {
         Choices { proton: Proton::Ge, ..Choices::default() }.write(&app_choices(&folder)).unwrap();
         assert!(is_chosen(&dirs));
         assert_eq!(ran(), "GE-Proton");
+        let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
+    }
+
+    /// A program is set up on the Proton it is then started on: this one where it is chosen and
+    /// can be had, else the one chosen in general.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_program_is_set_up_on_the_one_it_starts_on() {
+        use crate::winrun::{app_choices, install_in, proton_for, root};
+        /// GitHub, or nothing at all; and no list of run recipes.
+        struct Net(bool);
+        impl Http for Net {
+            fn get(&self, url: &str) -> Result<String> {
+                match self.0 && url == NEWEST {
+                    true => GitHub("11.0-1", FIRST, true).get(url),
+                    false => Err(Error::NotFound(url.to_string())),
+                }
+            }
+            fn download(&self, url: &str, to: &Path, go: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+                GitHub("11.0-1", FIRST, true).download(url, to, go)
+            }
+        }
+        let mut dirs = dirs("set-up");
+        let above = dirs.applications.parent().unwrap().to_path_buf();
+        (dirs.config, dirs.cache, dirs.programs) = (above.join("config"), above.join("cache"), vec![above.join("bin")]);
+        std::fs::create_dir_all(&dirs.programs[0]).unwrap();
+        let says = "#!/bin/sh\necho \"${PROTONPATH:-standard}\" >> \"$WINEPREFIX/../ran\"\n\
+            mkdir -p \"$WINEPREFIX/drive_c/Program Files/Thing\"\n\
+            echo app > \"$WINEPREFIX/drive_c/Program Files/Thing/Thing.exe\"\n";
+        crate::test_program::a_program(&dirs.programs[0].join("umu-run"), says);
+        let installer = above.join("ThingSetup.exe");
+        std::fs::write(&installer, b"MZ..some installer of no known kind..").unwrap();
+        let folder = root(&dirs).join("thing");
+        let set_up = |net: bool, goes_on: bool| {
+            let _ = std::fs::remove_file(folder.join("ran"));
+            let url = "https://example.org/ThingSetup.exe";
+            let launcher = install_in(&folder, &Net(net), &dirs, url, &installer, &[], &mut |_, _| goes_on)?;
+            let started = std::process::Command::new(launcher).env_remove("PROTONPATH").status().unwrap();
+            assert!(started.success());
+            let ran = std::fs::read_to_string(folder.join("ran")).unwrap();
+            Ok(ran.lines().map(|line| Path::new(line).canonicalize().unwrap_or(line.into())).collect::<Vec<_>>())
+        };
+        std::fs::create_dir_all(&folder).unwrap();
+        Choices { proton: Proton::Cachyos, ..Choices::default() }.write(&app_choices(&folder)).unwrap();
+        // It cannot be had, and nothing else is chosen; then another is, in general.
+        let ran: Result<Vec<PathBuf>> = set_up(false, true);
+        assert_eq!(ran.unwrap(), [Path::new("standard"), Path::new("standard")]);
+        assert_eq!(proton_for(&folder), None);
+        Choices { proton: Proton::Ge, ..Choices::default() }.write(&general_choices(&dirs)).unwrap();
+        assert_eq!(set_up(false, true).unwrap(), [Path::new("GE-Proton"), Path::new("GE-Proton")]);
+        assert_eq!(proton_for(&folder), Some("GE-Proton"));
+        // Stopped while it is fetched, nothing is set up.
+        assert!(matches!(set_up(true, false), Err(Error::Cancelled)) && !folder.join("ran").exists());
+        // It is fetched, and both run on it.
+        let ran = set_up(true, true).unwrap();
+        let here = in_use(&root(&dirs)).unwrap();
+        assert_eq!(ran, [here.clone(), here]);
+        assert_eq!(proton_for(&folder), Some(CACHYOS));
+        let _ = std::fs::remove_dir_all(&above);
+    }
+
+    /// Two Crumpet apps at once: the second waits, and does not take away what the first is
+    /// putting there. (Each with a lock of its own on the same file, as two programs have.)
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_second_app_waits_for_the_first() {
+        let dirs = dirs("two");
+        std::fs::create_dir_all(crate::winrun::root(&dirs)).unwrap();
+        let other = Turn::now(&home(&dirs)).unwrap();
+        let waiting = home(&dirs).join("coming");
+        std::fs::create_dir_all(&waiting).unwrap();
+        remove(&dirs);
+        assert!(waiting.is_dir(), "not taken away under the other's hands");
+        let mut other = Some(other);
+        let mut waited = 0;
+        let put = put_in(&GitHub("11.0-1", FIRST, true), &dirs, &mut |_, _| {
+            if other.is_some() {
+                assert!(waiting.is_dir());
+                waited += 1;
+            }
+            if waited == 2 {
+                other = None;
+            }
+            true
+        });
+        assert!(put.is_ok() && waited == 2, "{put:?} {waited}");
+        remove(&dirs);
+        assert!(!home(&dirs).exists());
         let _ = std::fs::remove_dir_all(dirs.applications.parent().unwrap());
     }
 }
