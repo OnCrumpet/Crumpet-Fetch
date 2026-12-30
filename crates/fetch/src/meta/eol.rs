@@ -95,13 +95,19 @@ struct Latest {
 }
 
 /// The support of the version on offer, where endoflife.date lists the product.
-pub fn support(http: &dyn Http, known: &Known, ids: &Ids) -> Result<Option<Support>> {
+/// `ask_repology`: whether Repology may be asked which of its projects the app is.
+/// (Wikidata's word on that is taken either way.)
+pub fn support(http: &dyn Http, known: &Known, ids: &Ids, ask_repology: bool) -> Result<Option<Support>> {
     let version = known.version.trim().trim_start_matches(['v', 'V']);
     if version.is_empty() {
         return Ok(None);
     }
     let mut product = None;
-    if let Some((name, matched)) = super::repology::project(http, known, ids)? {
+    let project = match &ids.repology {
+        None if ask_repology => super::repology::project(http, known, ids)?,
+        named => named.clone(),
+    };
+    if let Some((name, matched)) = project {
         let listed: Listed = serde_json::from_str(&super::get(http, &format!("{API}/identifiers/repology"))?)?;
         product = listed.result.into_iter().find(|id| id.identifier == name).map(|id| (id.product.name, matched));
     }

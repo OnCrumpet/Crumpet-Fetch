@@ -456,10 +456,11 @@ pub fn summary_of_row(repo: &Repo, id: AppId, row: &Row, origin: Option<&str>) -
 }
 
 /// Filed under Crumpet's kinds of app by the repository's categories. Most
-/// repositories use F-Droid's names for them; one with names of its own is not
-/// filed.
+/// repositories use F-Droid's names for them, or IzzyOnDroid's; one with names of its
+/// own is not filed.
 pub(crate) fn file_under(app: &mut AppSummary, categories: &[String]) {
-    let names = crate::categories::map::fdroid_names();
+    let mut names = crate::categories::map::fdroid_names();
+    names.extend(crate::categories::map::IZZY);
     let filed: Vec<_> = categories
         .iter()
         .filter_map(|said| names.iter().find(|name| name.eq_ignore_ascii_case(said)))

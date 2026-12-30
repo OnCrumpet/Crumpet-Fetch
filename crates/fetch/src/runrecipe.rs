@@ -640,6 +640,22 @@ pub struct Offer {
     pub record: Option<Record>,
 }
 
+impl Offer {
+    /// Is it the recipe of a game launcher known here (`launchers::PROGRAMS`), which this
+    /// version came with too, and that has not failed on this kind of system? A game asks
+    /// for its launcher by itself, so nobody has seen the launcher's page and its recipes:
+    /// without the one made for it, its installer asks in English where to go, and its
+    /// sign-in window can stay empty.
+    pub fn is_the_launchers(&self, system: &str) -> bool {
+        let id = &self.recipe.id;
+        let (works, fails) = self.record.as_ref().map(|record| record.on(system)).unwrap_or_default();
+        !self.own
+            && crate::launchers::program(id).is_some()
+            && bundled().iter().any(|recipe| recipe.id == *id)
+            && (fails < ENOUGH || works > fails)
+    }
+}
+
 /// Every recipe that fits an installer: the person's own first (in `own`, a
 /// folder), then those of the shared list as published, or of what came with Crumpet Market
 /// where that cannot be fetched. One of the person's own stands in for a shared one
@@ -717,8 +733,9 @@ pub fn system_of(family: crate::platform::LinuxFamily) -> &'static str {
 /// Which of the recipes offered is used. What the person chose, where they chose
 /// (`Some("")` is their choosing none); else their own; else the one most people
 /// on this kind of system say works, where enough have said so (see
-/// [`Record::enough`]). One that has not that weight is never used unasked: it is
-/// there for the person to choose.
+/// [`Record::enough`]); else, for a game launcher known here, the recipe made for it
+/// (see [`Offer::is_the_launchers`]). Any other without that weight is never used
+/// unasked: it is there for the person to choose.
 pub fn pick<'a>(offers: &'a [Offer], chosen: Option<&str>, system: &str) -> Option<&'a Offer> {
     match chosen {
         Some("") => return None,
@@ -743,6 +760,7 @@ pub fn pick<'a>(offers: &'a [Offer], chosen: Option<&str>, system: &str) -> Opti
             Some(best) if lead(best) >= lead(offer) => Some(best),
             _ => Some(offer),
         })
+        .or_else(|| offers.iter().find(|offer| offer.is_the_launchers(system)))
 }
 
 /// Where the person's choices of recipe are kept: for each program (by the name of
@@ -908,7 +926,9 @@ pub fn from_lutris(answer: &str, which: usize) -> std::result::Result<(RunRecipe
 
 /// Write a recipe's files into a program's Windows. Nothing outside it is touched:
 /// each path was checked to lie inside, and is checked again against the folder.
-pub fn write_files(recipe: &RunRecipe, prefix: &Path) -> Result<()> {
+/// With `keep`, a file that is there already is left as it is: for a recipe the person
+/// did not choose, whose program may have been set up and used before.
+pub fn write_files(recipe: &RunRecipe, prefix: &Path, keep: bool) -> Result<()> {
     for file in &recipe.files {
         // Proton's Windows user is always called this.
         let path = file.path.replace("{user}", "steamuser");
@@ -918,6 +938,9 @@ pub fn write_files(recipe: &RunRecipe, prefix: &Path) -> Result<()> {
             )));
         }
         let target = prefix.join(&path);
+        if keep && target.exists() {
+            continue;
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1118,6 +1141,15 @@ mod tests {
         assert!(
             !weighed[0].record.as_ref().unwrap().enough("arch") && weighed[1].record.as_ref().unwrap().enough("arch")
         );
+        // A launcher's own recipe needs no such weight, on any system, until enough say that
+        // it fails there. One that people weighed comes first, and so does "No recipe".
+        let launcher = [offer("new", false, &[]), offer("battle-net", false, &[("arch", 1, 3), ("fedora", 0, 2)])];
+        assert_eq!(id(pick(&launcher, None, "debian")).as_deref(), Some("battle-net"));
+        assert_eq!(id(pick(&launcher, None, "fedora")).as_deref(), Some("battle-net"));
+        assert_eq!(id(pick(&launcher, None, "arch")), None);
+        assert_eq!(id(pick(&launcher, Some(""), "debian")), None);
+        let weighed_too = [launcher[1].clone(), offer("loved", false, &[("debian", 9, 0)])];
+        assert_eq!(id(pick(&weighed_too, None, "debian")).as_deref(), Some("loved"));
         // The person's own comes before any of that, and what they chose before all:
         // another recipe, or none at all.
         let mut with_own = weighed.to_vec();
@@ -1212,13 +1244,13 @@ mod tests {
     fn its_files_are_written_inside_the_programs_windows_and_nowhere_else() {
         let prefix = std::env::temp_dir().join(format!("bilby-runrecipe-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&prefix);
-        write_files(&ubisoft(), &prefix).unwrap();
+        write_files(&ubisoft(), &prefix, false).unwrap();
         let written = prefix.join("drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml");
         assert_eq!(std::fs::read_to_string(written).unwrap(), "overlay:\n  enabled: false\n");
         // One that got past the check some other way is still refused here.
         let mut escaping = ubisoft();
         escaping.files[0].path = "drive_c/../../escaped".into();
-        assert!(write_files(&escaping, &prefix).is_err());
+        assert!(write_files(&escaping, &prefix, false).is_err());
         assert!(!prefix.parent().unwrap().join("escaped").exists());
         let _ = std::fs::remove_dir_all(&prefix);
     }

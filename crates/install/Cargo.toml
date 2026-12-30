@@ -16,6 +16,9 @@ workspace = true
 # A feature of its own so that what only installs stays small. [Not built for Android yet.]
 torrents = ["dep:librqbit", "dep:tokio"]
 
+# Apps for a home server on another computer, over SSH (see `servers::remote`).
+remote = ["dep:russh", "dep:tokio", "dep:rustls", "dep:webpki-roots", "dep:aws-lc-rs", "dep:tungstenite"]
+
 [dependencies]
 crumpet-fetch = { path = "../fetch", default-features = false }
 crumpet-fetch-accounts = { path = "../accounts" }
@@ -27,7 +30,17 @@ flate2 = "1"
 # (`disable-upload`: a session that sends nothing to anyone, for a torrent the
 # person chose not to share.)
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls", "disable-upload"], optional = true }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"], optional = true }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"], optional = true }
+# SSH as a library, since a TV and a phone have no `ssh`. Apache-2.0. Only today's ways of
+# sealing a connection: what is left out is for computers of twenty years ago.
+russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "cipher-aes-gcm", "cipher-aes-ctr", "kex-ecdh", "kex-mlkem", "key-ecdsa"], optional = true }
+# HTTPS to what has a certificate of its own at home (see `servers/pinned.rs`). Both are
+# here already, for `ureq`.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
+aws-lc-rs = { version = "1", default-features = false, optional = true }
+# What a TrueNAS is asked things over. MIT or Apache-2.0.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"], optional = true }
 # GOG's installers for Linux are a zip with a script in front: the game is taken out
 # of it without the script being run. Reading only, and only the one way of packing
 # those installers use, through the `flate2` already here.
@@ -35,8 +48,12 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 md-5 = "0.11"
 getrandom = "0.3"
-# Unpacking Cisco's OpenH264, which Cisco publishes as .bz2. Pure Rust, decoding only.
-bzip2-rs = "0.1"
+# Unpacking Cisco's OpenH264, which Cisco publishes as .bz2, and programs that come as
+# .tar.bz2. All in Rust.
+bzip2 = "0.6.1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+# Unpacking programs their makers publish as .tar.zst. The same as finding uses.
+ruzstd = "0.9.1"
 
 # A pipe for handing GOG's keys to Comet (see `galaxy`).
 [target.'cfg(unix)'.dependencies]
@@ -50,3 +67,4 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 # The live tests ask the real places, over the real network.
 [dev-dependencies]
 crumpet-fetch = { path = "../fetch" }
+tokio = { version = "1", features = ["io-util", "process"] }

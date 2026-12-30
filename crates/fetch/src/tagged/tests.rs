@@ -77,6 +77,8 @@ fn catalog(steam: usize, gog: usize) -> Catalog {
         Arc::new(Filing(SourceKind::Flathub, 0)),
         Arc::new(Filing(SourceKind::Steam, steam)),
         Arc::new(Filing(SourceKind::Gog, gog)),
+        Arc::new(Filing(SourceKind::AddOns, 0)),
+        Arc::new(Filing(SourceKind::Extensions, 0)),
     ];
     Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default())
 }
@@ -105,6 +107,9 @@ fn a_tag_is_searched_for_where_it_is_no_kind_of_game() {
     assert!(ask("flathub:org.example.Player", "Story Rich").is_none(), "not a game's tag");
     assert!(ask("flathub:org.example.Launcher", "Story Rich").is_none(), "nor is a launcher's");
     assert!(ask("flathub:org.example.Game", "Story Rich").is_some());
+    for add_on in ["addon:github/world-of-warcraft/ann/Bars", "ext:open-vsx/ann/bars"] {
+        assert!(ask(add_on, "Story Rich").is_none(), "{add_on} is filed under games, and is none");
+    }
     assert!(ask("flathub:org.example.Player steam:620", "Story Rich").is_some(), "one of its sources knows");
     // Too few to be worth a page: Steam's 1, 4 and 5 are left of five.
     assert!(super::tests::catalog(5, 0).tagged("Story Rich", &[AppId::parse("steam:620").unwrap()], 10).is_none());

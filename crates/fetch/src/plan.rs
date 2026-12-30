@@ -5,7 +5,7 @@
 
 use crate::asset::{AssetInfo, Format};
 use crate::model::Asset;
-use crate::platform::{LinuxFamily, Platform};
+use crate::platform::{LinuxFamily, Os, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -13,6 +13,17 @@ pub enum Action {
     OpenFile,
     /// Make executable and move to the per-user applications folder.
     PlaceAppImage,
+    /// Unpack an archive (or take a bare program) into a folder of its own in the
+    /// per-user applications folder, and put the program in it among the person's apps.
+    PlaceArchive,
+    /// Put a font's files among the person's own fonts, where every app finds them.
+    PlaceFont,
+    /// Fetch a newer version of an app that is on this Mac, check its maker's signature,
+    /// and put it in place of the one that is there.
+    UpdateMacApp,
+    /// The same with a version that its maker wants the person to choose: never done with
+    /// nobody there.
+    UpgradeMacApp,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -50,6 +61,15 @@ pub enum Action {
     EpicGame,
     /// Open the launcher of the game's maker on it, which installs and runs it.
     OpenLauncher,
+    /// Put a community add-on into the game it is for. Which files go where is said by
+    /// `Catalog::add_on_package`, not by this plan: nothing else carries it out.
+    AddOn,
+    /// Hand an add-on to the app it is for, which puts it in. What to hand over is said by
+    /// `Catalog::extension`, not by this plan: nothing else carries it out.
+    Extension,
+    /// Set an app for a home server up to run by itself, on this computer or another (see
+    /// `servers`).
+    ServerApp,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -59,6 +79,9 @@ pub enum Action {
     /// program aside, puts the new one there and starts it (see the store's
     /// `packaging/windows/installer.nsi`). Chosen by the store for its own update only.
     RunSilently,
+    /// Put a downloaded AI model where the app that runs it keeps its own (see
+    /// `install::model`).
+    AiModel,
 }
 
 /// Which package manager installs a package file here, as the plan's command names it.
@@ -146,10 +169,21 @@ pub struct InstallPlan {
 
 /// Whether a file of this kind ("Portable archive · x86_64", as an option's label
 /// says) is only fetched, not installed: its button says "Download" (see `plan`), and a
-/// list's button for it says the same.
-pub fn only_downloaded(label: &str) -> bool {
+/// list's button for it says the same. On Linux a program in an archive is installed.
+pub fn only_downloaded(label: &str, os: Os) -> bool {
     let kind = label.split(" · ").next().unwrap_or(label);
+    if os == Os::Linux && [Format::Archive, Format::Binary].iter().any(|f| f.label() == kind) {
+        return false;
+    }
     [Format::Ipa, Format::Archive, Format::Binary, Format::ApkBundle, Format::Torrent].iter().any(|f| f.label() == kind)
+}
+
+/// Is a program that comes as this file unpacked and installed on this system? Linux's
+/// are (a 7z archive aside, which hardly any maker packs one for Linux in).
+/// [On Windows and macOS they are still only downloaded: Scoop's lists say what is in
+/// such an archive on Windows, and are read for that.]
+fn is_unpacked(name: &str, os: Os) -> bool {
+    os == Os::Linux && !name.to_ascii_lowercase().ends_with(".7z")
 }
 
 /// The step that says that an Android app will run in Droidloom, by which an app's page
@@ -283,9 +317,40 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
             steps.push("Hand it to your sideloading app (AltStore, SideStore, ...)".to_string());
             (Action::OpenFile, "Download", None)
         }
+        Format::Archive | Format::Binary if is_unpacked(&asset.name, p.os) => {
+            steps.push("Unpack it into a folder of its own in ~/Applications, and add it to your apps".to_string());
+            steps.push("Removing it removes that folder, with anything the app saved in it".to_string());
+            (Action::PlaceArchive, "Install", None)
+        }
         Format::Archive | Format::Binary | Format::ApkBundle => {
             steps.push("Show it in your downloads folder; unpack and run it from there".to_string());
             (Action::Reveal, "Download", None)
+        }
+        Format::AiModel if asset.url.starts_with(crate::source::huggingface::POCKETPAL) => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "Get it in PocketPal AI".to_string(),
+                steps: vec![
+                    "Crumpet Market opens PocketPal AI, a free and open app that runs AI models, on this one"
+                        .to_string(),
+                    "There you choose the file and press download".to_string(),
+                    "From then on it runs on this device".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::AiModel | Format::NewerAiModel => {
+            steps.push("Put it into Jan, a free and open app that runs AI models".to_string());
+            steps.push("From then on it runs on this device".to_string());
+            // [Both on by default. The web through a service called Exa:
+            // docs.jan.ai/desktop/web-search. Commands only where the system can shut them
+            // in: a folder of the chat's own, no network and nothing of the person's files
+            // (Jan 0.8.8's `tauri-plugin-agent-tools/src/tools/jail.rs`).]
+            steps.push(
+                "Jan may search the web, and run commands in a closed-off folder. Buttons below what you write switch both off"
+                    .to_string(),
+            );
+            (Action::AiModel, "Install", None)
         }
         Format::WebApp => {
             return InstallPlan {
@@ -384,10 +449,42 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
+        Format::AddOn => {
+            return InstallPlan {
+                action: Action::AddOn,
+                verb: "Add to the game".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads the add-on and what it needs".to_string(),
+                    "They are put into the game's own folder, so the game has to be installed first".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::Extension => {
+            return InstallPlan {
+                action: Action::Extension,
+                verb: "Add to the app".to_string(),
+                steps: vec!["The app has to be installed first. It puts the add-on in itself.".to_string()],
+                command: None,
+            };
+        }
+        Format::ServerApp => {
+            return InstallPlan {
+                action: Action::ServerApp,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "It is kept apart from the rest of the computer it runs on, and needs no administrator rights"
+                        .to_string(),
+                    "It starts together with that computer".to_string(),
+                    "You make your account in it first. Then your other devices can open it too".to_string(),
+                ],
+                command: None,
+            };
+        }
         Format::LauncherGame => {
             let launcher = &asset.name;
             let mut steps = vec![
-                format!("Crumpet Market opens {launcher}, which has to be installed first"),
+                format!("{launcher} is opened, and is installed first where it isn't here"),
                 "There you sign in, and the game is installed and started".to_string(),
                 "Crumpet Market downloads nothing itself".to_string(),
             ];
@@ -452,6 +549,58 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 verb: "Install".to_string(),
                 steps,
                 command: Some(format!("sudo snap install {name}{channel}{classic}")), // (not shown)
+            };
+        }
+        Format::ScoopPackage => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Scoop, which installs it, and git, which Scoop needs"
+                        .to_string(),
+                    "Scoop downloads it from its publisher, checks it, and puts it in a folder of your own".to_string(),
+                    "No administrator password is needed".to_string(),
+                ],
+                command: Some(format!("scoop install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::BrewFormula => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Homebrew, which installs it, with git and curl if they are missing, and your system asks for your password"
+                        .to_string(),
+                    "Homebrew downloads it ready built, checks it, and puts it in a folder of its own".to_string(),
+                    "Nothing else of your system is changed".to_string(),
+                ],
+                command: Some(format!("brew install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::Font => {
+            return InstallPlan {
+                action: Action::PlaceFont,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads its files and checks each against its SHA-256".to_string(),
+                    "They go among your own fonts, with their licence, and every app can use them".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::MacUpdate | Format::MacUpgrade => {
+            let asks = info.format == Format::MacUpgrade;
+            let first = asks
+                .then(|| "Its maker wants you to choose this version yourself: it may need a new licence".to_string());
+            let steps = [
+                "Crumpet Market downloads it from the app's maker and checks the maker's signature".to_string(),
+                "It takes the place of the version you have, with your settings kept".to_string(),
+            ];
+            return InstallPlan {
+                action: if asks { Action::UpgradeMacApp } else { Action::UpdateMacApp },
+                verb: "Update".to_string(),
+                steps: first.into_iter().chain(steps).collect(),
+                command: None,
             };
         }
         Format::WingetPackage => {
@@ -566,4 +715,5 @@ pub fn store_link_ok(url: &str) -> bool {
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
         || crate::source::live::buying_page(url).is_some()
+        || crate::source::huggingface::pocketpal_link_ok(url)
 }

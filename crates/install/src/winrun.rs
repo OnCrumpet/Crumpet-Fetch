@@ -12,6 +12,7 @@
 //! Applications/Windows/.runner/umu-run      the launcher, checked against a pinned SHA-256
 //! Applications/Windows/<app>/prefix/        its own Windows: nothing is shared between apps
 //! Applications/Windows/<app>/run            what starts it; the app menu's entry runs this
+//! Applications/Windows/.protons/            Proton-CachyOS, where it was chosen (see `protons`)
 //! Applications/Windows/.settings            how Windows programs are run, in general
 //! Applications/Windows/<app>/settings       and what this one program does differently
 //! Applications/Windows/<app>/recipe         what its run recipe sets, where it has one
@@ -61,7 +62,14 @@ pub enum Proton {
     Standard,
     /// GE-Proton, a community build with newer fixes: some games need it.
     Ge,
+    /// Proton-CachyOS, tuned by the makers of CachyOS (see `protons`). Where it is not here,
+    /// a program runs on what it would without this.
+    Cachyos,
 }
+
+/// The line that chooses Proton-CachyOS: from beside the Windows folders, wherever they are.
+/// Only where it is there, or `umu-run` would start nothing.
+const CACHYOS_LINE: &str = "[ -r \"$WINEPREFIX/../../.protons/cachyos/toolmanifest.vdf\" ] && export PROTONPATH=\"$WINEPREFIX/../../.protons/cachyos\"";
 
 /// How Windows programs are run: in general, or what one program does differently.
 /// What a program does not say, it takes from the general choices.
@@ -93,6 +101,7 @@ impl Choices {
             Proton::Unset => {}
             Proton::Standard => text.push_str("unset PROTONPATH\n"), // (not shown)
             Proton::Ge => text.push_str("export PROTONPATH=GE-Proton\n"),
+            Proton::Cachyos => text.push_str(&format!("{CACHYOS_LINE}\n")),
         }
         match self.overlay {
             None => {}
@@ -114,6 +123,7 @@ impl Choices {
             match line.trim() {
                 "unset PROTONPATH" => choices.proton = Proton::Standard, // (not shown)
                 "export PROTONPATH=GE-Proton" => choices.proton = Proton::Ge,
+                CACHYOS_LINE => choices.proton = Proton::Cachyos,
                 "export MANGOHUD=1" => choices.overlay = Some(true),
                 "unset MANGOHUD" => choices.overlay = Some(false), // (not shown)
                 "CRUMPET_GAMEMODE=1" => choices.gamemode = Some(true),
@@ -169,7 +179,7 @@ pub fn folder_for_app(dirs: &Dirs, id: &str, here: Option<&InstalledApp>) -> Pat
 }
 
 /// A name as a folder's: small letters, digits, `-` and `.`, and no longer than `most`.
-fn as_folder(name: &str, most: usize) -> String {
+pub(crate) fn as_folder(name: &str, most: usize) -> String {
     let safe: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '-' })
@@ -178,7 +188,7 @@ fn as_folder(name: &str, most: usize) -> String {
     safe.trim_matches(|c| c == '-' || c == '.').to_string()
 }
 
-fn short_sum(text: &str) -> String {
+pub(crate) fn short_sum(text: &str) -> String {
     use sha2::{Digest, Sha256};
     crumpet_fetch::http::hex(&Sha256::digest(text.as_bytes()))[..10].to_string()
 }
@@ -299,6 +309,21 @@ fn runner_to_install_with(
 /// Can Windows programs be set up here at all? The launcher is a Python program.
 pub fn python(dirs: &Dirs) -> Option<PathBuf> {
     dirs.programs.iter().map(|dir| dir.join("python3")).find(|path| path.is_file())
+}
+
+/// Is Python missing for what runs Windows programs here? The store's own copy of the
+/// launcher is a Python program, there or still to be fetched; a system's own brings its
+/// Python along.
+pub fn lacks_python(dirs: &Dirs) -> bool {
+    let needs_it = |runner: PathBuf| {
+        use std::io::Read;
+        let mut start = Vec::new();
+        let read = std::fs::File::open(&runner).and_then(|file| file.take(128).read_to_end(&mut start));
+        let first = String::from_utf8_lossy(start.split(|byte| *byte == b'\n').next().unwrap_or_default()).to_string();
+        let own = runner.starts_with(root(dirs));
+        own && read.is_ok() && first.contains("python") // (not shown)
+    };
+    python(dirs).is_none() && find_runner(dirs).is_none_or(needs_it)
 }
 
 /// Fetch the launcher, check it is the file that was pinned, and put it in place.
@@ -780,8 +805,9 @@ pub fn write_recipe(folder: &Path, recipe: &crumpet_fetch::runrecipe::RunRecipe)
 /// The Proton a program is run on where the person chose one that is not the standard
 /// one: from the program's own choices, else the general ones.
 pub fn proton_for(folder: &Path) -> Option<&'static str> {
-    match proton_chosen(folder) {
+    match proton_used(folder).0 {
         Proton::Ge => Some("GE-Proton"),
+        Proton::Cachyos => Some(crate::protons::CACHYOS),
         _ => None,
     }
 }
@@ -791,13 +817,29 @@ fn proton_chosen(folder: &Path) -> Proton {
     Choices::read(&app_choices(folder)).over(general).proton
 }
 
+/// The one it runs on, and where that is for one that `umu-run` does not fetch itself. Where
+/// such a one is not here, it is what was chosen in general, as in the program's launcher.
+fn proton_used(folder: &Path) -> (Proton, Option<PathBuf>) {
+    match (proton_chosen(folder), folder.parent()) {
+        (Proton::Cachyos, Some(root)) => match crate::protons::in_use(root) {
+            Some(here) => (Proton::Cachyos, Some(here)),
+            None => match Choices::read(&root.join(".settings")).proton {
+                Proton::Cachyos => (Proton::Unset, None),
+                general => (general, None),
+            },
+        },
+        (chosen, _) => (chosen, None),
+    }
+}
+
 /// Give a run the Proton the person chose for the program in `folder`, over whatever its
 /// run recipe says, as its launcher does: the standard one is having said none.
 fn on_the_chosen_proton(command: &mut std::process::Command, folder: &Path) {
-    match proton_chosen(folder) {
-        Proton::Unset => {}
-        Proton::Standard => drop(command.env_remove("PROTONPATH")),
-        Proton::Ge => drop(command.env("PROTONPATH", "GE-Proton")),
+    match proton_used(folder) {
+        (Proton::Standard, _) => drop(command.env_remove("PROTONPATH")),
+        (Proton::Ge, _) => drop(command.env("PROTONPATH", "GE-Proton")),
+        (Proton::Cachyos, Some(here)) => drop(command.env("PROTONPATH", here)),
+        (Proton::Unset | Proton::Cachyos, _) => {}
     }
 }
 
@@ -923,6 +965,62 @@ pub fn run_with(
             None => std::thread::sleep(std::time::Duration::from_millis(200)),
         }
     }
+}
+
+/// Put in the pieces a recipe names: all at once, which takes the least time. winetricks
+/// stops at the first that it cannot have (some come from one old server only), and the
+/// others would be missing for it: then each is put in by itself, and what cannot be had is
+/// left out and written in the log. The program is not installed only when none can be had,
+/// or when WebView2 cannot: what asks for it signs in in it, and shows an empty window.
+/// [Seen 2026-12-29: web.archive.org, the only place for `msls31`, answered "too many
+/// requests", and Battle.net could not be installed at all.]
+fn put_in_pieces(pieces: &[String], prefix: &Path, run: &mut dyn FnMut(&[&str]) -> Result<()>) -> Result<()> {
+    // What is in there from an earlier install is not put in again: umu stops at a piece
+    // that winetricks has written down as done.
+    let done = |piece: &str| {
+        let written = std::fs::read_to_string(prefix.join("winetricks.log")).unwrap_or_default();
+        written.lines().any(|line| line.trim() == piece)
+    };
+    let to_put_in: Vec<&str> = pieces.iter().map(String::as_str).filter(|piece| !done(piece)).collect();
+    if to_put_in.is_empty() {
+        return Ok(());
+    }
+    let stopped = match run(&to_put_in) {
+        Err(e) if !matches!(e, Error::Cancelled) && to_put_in.len() > 1 => e,
+        Err(e) if !matches!(e, Error::Cancelled) && to_put_in.len() < pieces.len() && to_put_in != ["webview2"] => {
+            crate::install::journal::note(format!("Left out {}: {e}", to_put_in[0])); // (not shown)
+            return Ok(());
+        }
+        over => return over,
+    };
+    let mut any = to_put_in.len() < pieces.len();
+    for piece in to_put_in {
+        if done(piece) {
+            any = true;
+            continue;
+        }
+        match run(&[piece]) {
+            Ok(()) => any = true,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) if piece == "webview2" => return Err(e),
+            Err(e) => crate::install::journal::note(format!("Left out {piece}: {e}")), // (not shown)
+        }
+    }
+    match any {
+        true => Ok(()),
+        false => Err(stopped),
+    }
+}
+
+/// The licences of what a recipe puts in that are not among those the person accepted.
+fn owed_by(recipe: &crumpet_fetch::runrecipe::RunRecipe, accepted: &[String]) -> Vec<String> {
+    recipe
+        .winetricks
+        .iter()
+        .map(|piece| crumpet_fetch::agreements::of_winetricks(piece))
+        .filter(|agreement| !accepted.contains(&agreement.key))
+        .map(|agreement| agreement.name)
+        .collect()
 }
 
 /// Write what starts an installed program: a small script, so that the app menu, the
@@ -1115,15 +1213,25 @@ pub fn install_in(
     accepted: &[String],
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<PathBuf> {
-    if python(dirs).is_none() && find_runner(dirs).is_none() {
-        return Err(crate::said::needs(
-            "Install Python 3 to set up Windows programs.",
-            "Windows programs need Python 3 to be set up here, and it isn't on this device.",
-            crumpet_fetch::told::Helper::Python,
-        ));
+    if lacks_python(dirs) {
+        return Err(crate::said::windows_needs_python());
     }
     crate::install::stage::on(Stage::GettingReady);
     let runner = runner_to_install_with(http, dirs, progress)?;
+    // The Proton the person chose, where `umu-run` does not fetch that one itself. Without
+    // it, the program is set up on the one it would have otherwise.
+    if proton_chosen(folder) == Proton::Cachyos {
+        let mut coming = |done: u64, total: Option<u64>| {
+            crate::install::stage::on(Stage::DownloadingProton(done));
+            progress(done, total)
+        };
+        match crate::protons::put_in(http, dirs, &mut coming) {
+            Ok(_) => {}
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(e) => crate::install::journal::note(format!("{} could not be had: {e}", crate::protons::CACHYOS)),
+        }
+        crate::install::stage::on(Stage::GettingReady);
+    }
     let prefix = folder.join("prefix");
     std::fs::create_dir_all(&prefix)?;
     let before = Before::of(folder);
@@ -1150,19 +1258,39 @@ pub fn install_in(
             .into());
     }
     let system = crumpet_fetch::runrecipe::system_here();
-    let recipe = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system).map(|offer| offer.recipe.clone());
+    let picked = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system);
+    // A launcher's own, which nobody chose nor enough people spoke for: where its licences
+    // were not asked about (the command line asks nothing), it is done without, as before.
+    // Where the program here was set up by it, its settings and words stay, and only the
+    // pieces are left out: without them Battle.net's sign-in window is empty after an update.
+    let only_ours = chosen.is_none()
+        && picked.is_some_and(|offer| {
+            offer.is_the_launchers(&system) && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
+        });
+    let mut recipe = picked.map(|offer| offer.recipe.clone());
+    if let Some(theirs) = recipe.as_mut().filter(|recipe| only_ours && !owed_by(recipe, accepted).is_empty()) {
+        // (Once set up: a first try that failed leaves the recipe's name behind too.)
+        let followed = is_set_up(folder) && recipe_of(folder).as_deref() == Some(theirs.id.as_str());
+        let what = if followed { "pieces" } else { "run recipe" }; // (not shown)
+        let note = format!("Left out {}'s {what}: licences not accepted", theirs.name); // (not shown)
+        crate::install::journal::note(note);
+        theirs.winetricks.retain(|piece| {
+            let agreement = crumpet_fetch::agreements::of_winetricks(piece);
+            accepted.contains(&agreement.key)
+        });
+        if !followed {
+            recipe = None;
+        }
+    }
     let recipe_says = recipe.as_ref().map(told_by).unwrap_or_default();
+    // The files it writes: the person's own recipe, or one they chose, says what is in them
+    // each time; by any other, what is there already is the person's by now.
+    let keeps_files = chosen.is_none() && !picked.is_some_and(|offer| offer.own);
     // Its pieces are put in without their licences being shown (winetricks is told
     // to be quiet): only those the person accepted, on the app's page, where each is
     // named with where to read it. None is ever accepted for them unseen.
     if let Some(recipe) = &recipe {
-        let owed: Vec<String> = recipe
-            .winetricks
-            .iter()
-            .map(|piece| crumpet_fetch::agreements::of_winetricks(piece))
-            .filter(|agreement| !accepted.contains(&agreement.key))
-            .map(|agreement| agreement.name)
-            .collect();
+        let owed = owed_by(recipe, accepted);
         if !owed.is_empty() {
             // [The button to open its page is owed: what is set up here knows the
             // installer's address, not the app's id.]
@@ -1180,14 +1308,15 @@ pub fn install_in(
         Some(recipe) => {
             crate::install::journal::note(format!("Following the run recipe for {}.", recipe.name));
             write_recipe(folder, recipe)?;
-            crumpet_fetch::runrecipe::write_files(recipe, &prefix)?;
+            crumpet_fetch::runrecipe::write_files(recipe, &prefix, keeps_files)?;
             if !recipe.winetricks.is_empty() {
                 crate::install::journal::note(format!(
                     "Putting in what it needs first: {}.",
                     recipe.winetricks.join(", ")
                 ));
-                let pieces: Vec<&str> = recipe.winetricks.iter().map(String::as_str).collect();
-                run_with(&runner, &prefix, Path::new("winetricks"), &pieces, &recipe_says, progress, &mut || false)?;
+                put_in_pieces(&recipe.winetricks, &prefix, &mut |pieces: &[&str]| {
+                    run_with(&runner, &prefix, Path::new("winetricks"), pieces, &recipe_says, progress, &mut || false)
+                })?;
             }
         }
         // None any more (it had one at an earlier install): nothing of it is left to be read.
@@ -1319,7 +1448,7 @@ pub fn add_to(
     seen: &dyn Fn(&Path) -> bool,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<()> {
-    let not_here = crate::said::game_first;
+    let not_here = || crate::said::needs_game(None);
     if !is_set_up(folder) {
         return Err(not_here());
     }
@@ -1387,6 +1516,71 @@ mod tests {
     }
 
     /// The EA app's own folders (seen on Arch, 2026-12-24).
+    #[test]
+    fn a_piece_that_cannot_be_had_does_not_keep_the_others_out() {
+        let prefix = dirs("pieces").cache.join("prefix");
+        std::fs::create_dir_all(&prefix).unwrap();
+        let written = prefix.join("winetricks.log");
+        let pieces: Vec<String> = ["old", "font", "webview2"].map(String::from).to_vec();
+        // As umu does it: it stops at one that is in there already, and winetricks writes
+        // down each that went in, before it stops at one that it cannot have.
+        let mut ran = Vec::new();
+        let mut put_in = |lost: &[&str]| {
+            ran.clear();
+            let done = put_in_pieces(&pieces, &prefix, &mut |some| {
+                ran.push(some.join(" "));
+                let before = std::fs::read_to_string(&written).unwrap_or_default();
+                if some.iter().any(|piece| before.lines().any(|line| line == *piece)) {
+                    return Err(Error::Unsupported("already in there".to_string()));
+                }
+                for piece in some {
+                    if lost.contains(piece) {
+                        return Err(Error::Unsupported(format!("{piece} is gone")));
+                    }
+                    let before = std::fs::read_to_string(&written).unwrap_or_default();
+                    std::fs::write(&written, format!("{before}{piece}\n")).unwrap();
+                }
+                Ok(())
+            });
+            (done.map_err(|e| e.to_string()), ran.clone())
+        };
+        // None can be had: it is not installed without any, whatever they are.
+        let (said, _) = put_in(&["old", "font", "webview2"]);
+        assert!(said.unwrap_err().contains("is gone"));
+        let without: Vec<String> = pieces[..2].to_vec();
+        let lost = put_in_pieces(&without, &prefix, &mut |_| Err(Error::Unsupported("gone".to_string())));
+        assert!(lost.is_err());
+        // One cannot: the others go in one by one. Without WebView2 it is not gone on with.
+        let (said, ran) = put_in(&["old", "webview2"]);
+        assert!(said.unwrap_err().contains("webview2 is gone"));
+        assert_eq!(ran, ["old font webview2", "old", "font", "webview2"]);
+        // Tried again, what is in there is not asked for again.
+        assert_eq!(put_in(&["old"]), (Ok(()), ["old webview2", "old", "webview2"].map(String::from).to_vec()));
+        // Nor does the one that cannot be had stop an update, on its own. WebView2 does.
+        assert_eq!(put_in(&["old"]), (Ok(()), vec!["old".to_string()]));
+        std::fs::write(&written, "old\nfont\n").unwrap();
+        let (said, ran) = put_in(&["webview2"]);
+        assert!(said.is_err() && ran == ["webview2"], "{said:?}");
+        // All of them at once where all can be had, and nothing where all are in.
+        std::fs::remove_file(&written).unwrap();
+        assert_eq!(put_in(&[]), (Ok(()), vec!["old font webview2".to_string()]));
+        assert_eq!(put_in(&[]), (Ok(()), vec![]));
+        // One that was lost after others went in is all that is left out.
+        std::fs::remove_file(&written).unwrap();
+        assert_eq!(put_in(&["font"]).1, ["old font webview2", "font", "webview2"]);
+        // Stopped by the person, nothing more is put in.
+        std::fs::remove_file(&written).unwrap();
+        let mut asked = 0;
+        let stopped = put_in_pieces(&pieces, &prefix, &mut |some| {
+            asked += 1;
+            Err(match some.len() {
+                1 => Error::Cancelled,
+                _ => Error::Unsupported("old is gone".to_string()),
+            })
+        });
+        assert!(matches!(stopped, Err(Error::Cancelled)) && asked == 2);
+    }
+
     #[test]
     fn a_program_kept_below_its_version_is_found() {
         let dirs = dirs("by-version");
@@ -1466,7 +1660,7 @@ mod tests {
         // With no game set up there, nothing is run and nothing is fetched.
         assert!(!is_set_up(&folder));
         let refused = add_to(&dirs, &folder, Path::new("setup.exe"), &|_| true, &mut |_, _| true).unwrap_err();
-        assert!(refused.to_string().contains("Install the game first"), "{refused}");
+        assert!(refused.to_string().contains("needs its game"), "{refused}");
     }
 
     #[test]
@@ -1901,7 +2095,7 @@ mod tests {
         let prefix = folder.join("prefix");
         // Its settings file was there before anything ran.
         let settings = prefix.join("drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml");
-        assert_eq!(std::fs::read_to_string(settings).unwrap(), "overlay:\n  enabled: false\n");
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "overlay:\n  enabled: false\n");
         // First the pieces it needs, then its installer, each told what the recipe sets.
         let told = std::fs::read_to_string(folder.join("told")).unwrap();
         let lines: Vec<&str> = told.lines().collect();
@@ -1956,6 +2150,47 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         };
         assert!(opened.starts_with("id=umu-ubisoftconnect store=ubisoft proton=standard dlls=nvapi"), "{opened}");
+        // A file that their own recipe writes says what the recipe says now, though nothing was
+        // pressed on its page.
+        std::fs::write(own.join("ubisoft-connect.json"), recipe.replace("enabled: false", "enabled: maybe")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &every_piece_accepted(), &mut |_, _| true).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "overlay:\n  enabled: maybe\n");
+        // Neither chosen nor their own, it is the launcher's own recipe that is followed. A
+        // settings file that is there is the person's by now, and stays.
+        std::fs::remove_file(own.join("ubisoft-connect.json")).unwrap();
+        let settings = prefix.join("drive_c/users/steamuser/AppData/Local/Ubisoft Game Launcher/settings.yaml");
+        std::fs::write(&settings, "mine").unwrap();
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &every_piece_accepted(), &mut |_, _| true).unwrap();
+        assert!(std::fs::read_to_string(folder.join("told"))
+            .unwrap()
+            .contains(":: winetricks d3dcompiler_43 corefonts"));
+        assert_eq!(recipe_of(&folder).as_deref(), Some("ubisoft-connect"));
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), "mine");
+        // An update that asks nobody about its licences (the command line's) puts nothing
+        // more in, and what the program was set up with stays.
+        let set = std::fs::read_to_string(recipe_file(&folder)).unwrap();
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap();
+        assert!(!std::fs::read_to_string(folder.join("told")).unwrap().contains("winetricks"));
+        assert_eq!(std::fs::read_to_string(recipe_file(&folder)).unwrap(), set);
+        // Only what was accepted of it goes in.
+        let one = crumpet_fetch::agreements::of_winetricks("corefonts").key;
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[one], &mut |_, _| true).unwrap();
+        let told = std::fs::read_to_string(folder.join("told")).unwrap();
+        assert!(told.contains("winetricks corefonts") && !told.contains("d3dcompiler"), "{told}");
+        // Nor is it one where the first try got no further than the recipe.
+        std::fs::remove_file(folder.join(RUN)).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap();
+        assert_eq!(recipe_of(&folder), None);
+        std::fs::write(recipe_file(&folder), &set).unwrap();
+        // Not set up by it before, it is done without.
+        std::fs::remove_file(recipe_file(&folder)).unwrap();
+        std::fs::remove_file(folder.join("told")).unwrap();
+        install(&NoNet, &dirs, url, &installer, &[], &mut |_, _| true).unwrap();
+        assert!(!std::fs::read_to_string(folder.join("told")).unwrap().contains("winetricks"));
+        assert_eq!(recipe_of(&folder), None);
         // The one they chose is gone: said, and no other is followed in its place.
         crumpet_fetch::runrecipe::choose(&dirs.config, &key_of(&folder), Some("gone")).unwrap();
         std::fs::write(folder.join("told"), "").unwrap();

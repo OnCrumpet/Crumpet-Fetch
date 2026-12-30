@@ -32,7 +32,7 @@
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
-use crumpet_fetch::model::Asset;
+use crumpet_fetch::model::{AppId, Asset, SourceKind};
 use crumpet_fetch_accounts::gog_account;
 // How a game's installer is named, which finding needs too, lives with GOG's titles.
 pub use crumpet_fetch::gog_titles::{game_of, name_of, name_of_add_on, parts_of};
@@ -102,19 +102,28 @@ pub fn carry_out(
     let (id, os) =
         parts_of(&asset.url).ok_or_else(|| Error::Unsupported("That is not a game from a GOG library.".to_string()))?;
     let access = gog_account::lent().ok_or_else(crate::said::sign_in_to_gog)?;
+    if os == "windows" && !only_saved && cfg!(target_os = "linux") && crate::winrun::lacks_python(dirs) {
+        return Err(crate::said::windows_needs_python()); // Before many gigabytes, not after.
+    }
     // Extra content goes into the game it is for, which has to be here already:
     // said before anything is fetched, not after.
     let game = game_of(&asset.url);
     let linux_game = |game: u64| dirs.applications.join("GOG").join(game.to_string());
     let windows_game = |game: u64| crate::winrun::folder_for(dirs, &name_of(game, "windows"));
     if let (Some(game), false, true) = (game, only_saved, cfg!(target_os = "linux")) {
-        let here = match os {
-            "linux" => linux_game(game).join("start.sh").is_file(),
-            "windows" => crate::winrun::is_set_up(&windows_game(game)),
-            _ => true,
+        let for_linux = linux_game(game).join("start.sh").is_file();
+        let for_windows = crate::winrun::is_set_up(&windows_game(game));
+        let (here, other) = match os {
+            "linux" => (for_linux, for_windows),
+            "windows" => (for_windows, for_linux),
+            _ => (true, false),
         };
+        if !here && other {
+            return Err(crate::said::for_the_other_build(os == "windows"));
+        }
         if !here {
-            return Err(crate::said::game_first());
+            let game = AppId::new(SourceKind::Gog, game.to_string());
+            return Err(crate::said::needs_game(Some((game, os))));
         }
     }
     let all = gog_account::installers(id, &http.get(&gog_account::product_url(id))?)?;
@@ -125,15 +134,23 @@ pub fn carry_out(
         .ok_or_else(|| Error::Unsupported("GOG has no installer of this game for that system.".to_string()))?;
     let kept = dirs.downloads.join("GOG").join(id.to_string());
     super::journal::note(format!("Fetching the installer from GOG ({} files).", installer.files.len()));
-    let files = gog_account::fetch(http, id, installer, &access, &kept, progress)?;
+    let gog_account::Fetched { files, checked } = gog_account::fetch(http, id, installer, &access, &kept, progress)?;
     let first = files.first().ok_or_else(|| Error::Unsupported("GOG's installer has no files.".to_string()))?;
-    super::journal::note("Each file is as GOG says it should be."); // (not shown)
-                                                                    // A game for another system than this one: its installer is what was asked for,
-                                                                    // to be carried somewhere else. Shown where it was put; nothing is run.
+    super::journal::note(match checked {
+        true => "Each file is as GOG says it should be.", // (not shown)
+        false => "GOG gave no sum to check it by.",       // (not shown)
+    });
+    // (Not checked, it is told as any other install's is: "Checksum verified. Installed.")
+    let verified = "";
+    // A game for another system than this one: its installer is what was asked for,
+    // to be carried somewhere else. Shown where it was put; nothing is run.
     if only_saved {
         let _ = open(&kept);
         return Ok(Outcome {
-            message: format!("Checked against what GOG says it should be. Saved to {}", kept.display()),
+            message: match checked {
+                true => format!("Checked against what GOG says it should be. Saved to {}", kept.display()),
+                false => format!("{verified}Saved to {}", kept.display()),
+            },
             file: Some(first.clone()),
             store_managed: false,
             flatpak_app: None,
@@ -153,7 +170,10 @@ pub fn carry_out(
             }
         }
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and added to the game it is for.".to_string(),
+            message: match checked {
+                true => "Fetched from GOG, checked, and added to the game it is for.".to_string(),
+                false => format!("{verified}Installed."),
+            },
             file: None,
             store_managed: false,
             flatpak_app: None,
@@ -165,7 +185,10 @@ pub fn carry_out(
         let into = dirs.applications.join("GOG").join(id.to_string());
         let start = unpack(first, &into, progress)?;
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and unpacked into your Applications folder.".to_string(),
+            message: match checked {
+                true => "Fetched from GOG, checked, and unpacked into your Applications folder.".to_string(),
+                false => format!("{verified}Installed to {}", into.display()),
+            },
             file: Some(start),
             store_managed: true,
             flatpak_app: None,
@@ -203,7 +226,10 @@ pub fn carry_out(
                 crate::winrun::write_launcher_from(&folder, &runner, &task.program, &task.arguments, Some(&task.from))?;
         }
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
+            message: match checked {
+                true => "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
+                false => format!("{verified}Set up to run through Proton."),
+            },
             file: Some(launcher),
             store_managed: true,
             flatpak_app: None,
@@ -211,9 +237,16 @@ pub fn carry_out(
             source: None,
         });
     }
+    if let Some(why) = super::signature::refused(super::signature::of(first).as_ref(), checked) {
+        let _ = std::fs::remove_file(first);
+        return Err(Error::Unsupported(why.to_string()));
+    }
     open(first)?;
     Ok(Outcome {
-        message: "Fetched from GOG and checked. Its installer is open: follow it to finish.".to_string(),
+        message: match checked {
+            true => "Fetched from GOG and checked. Its installer is open: follow it to finish.".to_string(),
+            false => format!("{verified}Opened {} with your system installer", first.display()),
+        },
         file: Some(first.clone()),
         store_managed: false,
         flatpak_app: None,
@@ -475,7 +508,7 @@ fn take_out(installer: &Path, fresh: &Path, progress: &mut dyn FnMut(u64, Option
 /// (see `carry_over`), unless the game itself has a file by the same name.
 pub fn unpack_over(installer: &Path, game: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<()> {
     if !game.join("start.sh").is_file() {
-        return Err(crate::said::game_first());
+        return Err(crate::said::needs_game(None));
     }
     let fresh = game.with_extension("adding");
     take_out(installer, &fresh, progress)?;
@@ -626,7 +659,7 @@ fn carry_over(old: &Path, new: &Path) -> bool {
 }
 
 /// The most links a game is given: far more than any has.
-const MOST_LINKS: usize = 100_000;
+pub(super) const MOST_LINKS: usize = 100_000;
 
 /// Make the links an installer holds, each only where it leads to something that is
 /// really inside the game's folder.
@@ -638,7 +671,7 @@ const MOST_LINKS: usize = 100_000;
 /// through the links already made, is there and is inside. A link to a link not made
 /// yet waits for another round; one that leads nowhere, or out, is never made.
 #[cfg(unix)]
-fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
     let top = std::fs::canonicalize(fresh)?;
     loop {
         let before = links.len();
@@ -681,6 +714,6 @@ fn make_links(fresh: &Path, mut links: Vec<(PathBuf, String)>) -> Result<()> {
 /// Where links are not a thing every program can make (Windows), none is made: a
 /// Linux game is not unpacked there in any case.
 #[cfg(not(unix))]
-fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
+pub(super) fn make_links(_fresh: &Path, _links: Vec<(PathBuf, String)>) -> Result<()> {
     Ok(())
 }

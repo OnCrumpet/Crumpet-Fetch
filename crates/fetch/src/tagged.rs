@@ -108,11 +108,15 @@ impl Catalog {
     }
 
     fn is_a_game(&self, id: &AppId) -> bool {
+        // (What is made for a game is filed under games too.)
+        if matches!(id.source, SourceKind::AddOns | SourceKind::Extensions) {
+            return false;
+        }
         use SourceKind::{Amazon, Epic, Gog, Launchers, Steam, XboxCloud};
         matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud)
             || self
                 .source_summary(id)
-                .is_ok_and(|app| app.categories.contains(&"games") && app.game_kind != Some("launchers"))
+                .is_ok_and(|app| app.categories.contains(&"games") && !crate::categories::is_no_game(app.game_kind))
     }
 }
 

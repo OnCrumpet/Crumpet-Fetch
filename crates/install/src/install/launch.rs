@@ -3,6 +3,7 @@
 
 use super::journal;
 use crumpet_fetch::error::{Error, Result};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// What an AppImage tells the program inside it about itself: where its file is and
@@ -272,6 +273,15 @@ const WINDOWS_CANCELLED: u32 = 0x8007_04C7;
 /// Windows' code for a server's name that could not be resolved: no internet.
 const WINDOWS_NO_NAME: u32 = 0x8007_2EE7;
 
+/// Is this the PowerShell that is part of Windows? Started from within a newer one (a
+/// store that was opened from its window), it is handed the newer one's folders of
+/// modules, takes those for its own, and then knows none of its everyday commands: seen
+/// with Scoop's installer. Without being told, it knows its folders.
+fn is_windows_powershell(program: &Path) -> bool {
+    program.file_name().is_some_and(|name| name.eq_ignore_ascii_case("powershell.exe"))
+    // (not shown)
+}
+
 pub(super) fn run_watched(
     program: &Path,
     args: &[&str],
@@ -293,6 +303,9 @@ pub(super) fn run_watched(
     cache_back(&mut command).args(args).stdin(Stdio::null()).stdout(out_file).stderr(err_file);
     if name == "Flatpak" {
         super::flatpak::say_it_in_english(&mut command);
+    }
+    if is_windows_powershell(program) {
+        command.env_remove("PSModulePath"); // (not shown)
     }
     // And one that changes the system leads a group of its own: what is sent to
     // this program's group (Ctrl-C in a terminal) is not sent to it.
@@ -422,7 +435,14 @@ pub(super) fn run_watched(
                     said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string();
                 // Not on the internet: said as that, not as the tool's own words
                 // ("Unable to load summary… Could not resolve hostname").
-                if crate::said::sounds_offline(&said) {
+                // Nor could the lists be fetched that were to say where the package is (see
+                // `os::fresh_lists_first`): it is "not found" for the same reason.
+                const NOT_LISTED: [&str; 3] =
+                    ["Unable to locate package", "has no installation candidate", "unable to select packages"]; // (not shown)
+                let not_listed = NOT_LISTED.iter().any(|words| said.contains(words));
+                if crate::said::sounds_offline(&said)
+                    || (not_listed && crate::said::sounds_offline(&printed.lock().unwrap().text()))
+                {
                     return Err(crate::said::offline(name, &why));
                 }
                 // An earlier update left dpkg part way: Repair, not "could not be
@@ -486,7 +506,7 @@ impl std::io::Read for Following {
 /// prompt or as it is)? Stopping one half way can leave the system broken, so such
 /// a program is never stopped once started (see `run_watched`).
 pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
-    const MANAGERS: [&str; 13] = [
+    const MANAGERS: [&str; 14] = [
         "pacman",
         "apt-get",
         "apt",
@@ -495,6 +515,7 @@ pub fn changes_the_system(program: &Path, args: &[&str]) -> bool {
         "dnf5",
         "yum",
         "zypper",
+        "apk",
         "rpm-ostree",
         "rpm",
         "snap",
@@ -620,6 +641,15 @@ pub fn launch_timed_with(path: &Path, args: &[String], mut played: Box<dyn FnMut
     Ok(true)
 }
 
+/// The program that opens this, and what it is told: an AI model starts nothing itself, the
+/// app that runs it does.
+fn started_with(dirs: &crate::install::Dirs, path: &Path, args: &[String]) -> Result<(PathBuf, Vec<OsString>)> {
+    match crate::ai_models::is_model(path) {
+        true => crate::ai_models::opener(dirs),
+        false => Ok((path.to_path_buf(), args.iter().map(OsString::from).collect())),
+    }
+}
+
 /// Start a program and watch its first moments (see [`launch_watched`]). Hands back
 /// the program where it is still running when the watching is over.
 fn start_watched(
@@ -627,12 +657,17 @@ fn start_watched(
     args: &[String],
     watch: std::time::Duration,
 ) -> Result<Option<(std::process::Child, std::time::Instant)>> {
+    // A font is not run: its files are shown, where the desktop opens one to look at.
+    if super::fonts::is_font(path) {
+        return open_with_system(path).map(|_| None);
+    }
     use std::io::Read;
     use std::process::{Command, Stdio};
+    let (path, args) = started_with(&crate::install::Dirs::for_current_user(), path, args)?;
     let mut child = not_while_busy(|| {
-        let mut command = Command::new(path);
+        let mut command = Command::new(&path);
         not_ours(&mut command);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
+        command.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn()
     })?;
     // What it prints as errors is read through a pipe, not a file in a shared place:
     // the start of it kept for the reason, the rest let go, for as long as it runs,
@@ -762,7 +797,7 @@ fn something_said(_: &std::process::ChildStderr) -> bool {
 pub fn closed(said: &str) -> Error {
     if said.to_lowercase().contains("fuse") {
         return crate::said::needs(
-            &format!("Install FUSE to run {}.", crumpet_fetch::told::NAME),
+            &format!("{} needs FUSE to run.", crumpet_fetch::told::NAME),
             "It is an AppImage, which needs FUSE, and this system does not have it. The package is libfuse2 (libfuse2t64 on newer systems, fuse2 on Arch).",
             crumpet_fetch::told::Helper::Fuse,
         );
@@ -839,7 +874,9 @@ pub(crate) fn custom_scheme(text: &str) -> Option<&str> {
 
 /// Open with the desktop's default handler, whatever it is.
 fn system_open(path: &Path) -> Result<()> {
-    let link = path.to_str().is_some_and(|text| text.starts_with("https://") || custom_scheme(text).is_some());
+    let link = path.to_str().is_some_and(|text| {
+        text.starts_with("https://") || text.starts_with("http://") || custom_scheme(text).is_some()
+    });
     let lomiri = match cfg!(target_os = "linux") && link {
         true => {
             let programs = std::env::var_os("PATH").unwrap_or_default();

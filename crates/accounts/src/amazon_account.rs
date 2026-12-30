@@ -1,4 +1,4 @@
-//! A sign-in to Amazon Games that an earlier version of Crumpet kept (up to 0.13), as it is
+//! A sign-in to Amazon Games that an earlier version of Crumpet kept (up to 0.14), as it is
 //! in the keyring: read only to end it.
 //!
 //! To Amazon this device is one of the account's own then ("Amazon Games" on a list of

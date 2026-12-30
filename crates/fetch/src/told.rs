@@ -90,9 +90,14 @@ pub enum Action {
     Repair,
     /// Restart the device.
     Restart,
-    /// Install something this needs first.
+    /// Something this needs is not on the device: put it in, then go on with this.
     Install(Helper),
+    /// The same, where it is known which app it is: the launcher a game is played
+    /// through, the game some extra content goes into.
+    InstallFirst(First),
     SignIn(Account),
+    /// The person's password on the other computer this is done on (`servers::remote`).
+    Password,
     /// Android's "install unknown apps", for this app.
     AllowInstalls,
     /// Make room on the disk.
@@ -113,6 +118,14 @@ pub enum Action {
         id: String,
         there: String,
     },
+    /// Something by this name, which Crumpet did not put there, is where an add-on for a
+    /// game goes: the person is asked, and the install goes ahead with their yes
+    /// (`addons::install` with `take_over`). What was there is kept in a folder of
+    /// Crumpet's.
+    TakeOver(String),
+    /// World of Warcraft is not where it usually is: the person may choose its folder
+    /// (`addons::remember_folder`), and the install is tried again.
+    FindGame,
     /// Turn on a source that is set up here but off.
     TurnOn(Switched),
     /// Switch off the system's software sources that could not be read and stop
@@ -145,8 +158,27 @@ pub enum Helper {
     Snapd,
     /// A program that downloads torrents.
     TorrentApp,
+    /// Podman, which runs apps for a home server.
+    Podman,
     /// A way to ask for the system's password (pkexec, from polkit).
     PasswordPrompt,
+    /// Feral's GameMode, which has the system give a game its all.
+    GameMode,
+    /// MangoHud, which draws frames a second and temperatures over a game.
+    MangoHud,
+}
+
+/// An app another one cannot do without, and what it is to be had as on this device.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct First {
+    /// What people call it: "Battle.net". Empty where whoever found it missing does not
+    /// know; the client then has it from the app's own page.
+    pub name: String,
+    /// Best first: the first of them that the sources here have is the one to install.
+    pub any: Vec<AppId>,
+    /// Where only its build for one system will do ("linux", "windows"): a game's extra
+    /// content goes into the build it was made for. Empty where its best file here does.
+    pub build: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

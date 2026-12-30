@@ -763,7 +763,7 @@ fn without_teacakes_own_engine_nothing_is_installed() {
 fn flatpak_is_known_by_its_name_or_its_path() {
     let mut trial = Trial::new("flatpak");
     trial.dirs.flatpak = PathBuf::from("no-such-flatpak");
-    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("Install Flatpak"));
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("needs Flatpak"));
     // (As `Dirs` has it on a real computer: a name, found by the system. Any program does.)
     trial.dirs.flatpak = PathBuf::from("true"); // (not shown)
     trial.install(SIGNER).unwrap();
@@ -887,7 +887,7 @@ fn an_android_app_is_not_updated_with_nobody_there() {
 fn teacake_is_fetched_once_and_only_as_it_was_pinned() {
     let trial = Trial::new("fetched");
     std::fs::remove_file(trial.root.join("bin/teacake")).unwrap();
-    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("Install Teacake"), "no version to fetch yet");
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("needs Teacake"), "no version to fetch yet");
     let program = TEACAKE.replace("@HERE@", &trial.root.display().to_string());
     let site = Site { program, fails: Cell::new(false) };
     let changed = Release { sha256: "CD34", ..PINNED };

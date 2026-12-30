@@ -2,13 +2,14 @@
   them. What a person already has from them stays, starts and can be removed.
   - **Xbox Game Pass and cloud games** are no longer listed, and nothing says any more that a
     game is included with Game Pass. The one link left is the website Xbox Cloud Gaming, which
-    now opens at Xbox's page of games. Gone: `gamepass`, `source::xcloud::XboxCloud`.
-  - **Google Play's pages** are no longer read: no descriptions, pictures, ratings, prices,
-    ages, charts or kinds. The well-known apps are still found by name, and Google Play has
-    their details and installs them. `source::play::GooglePlay` has nothing to be made with
-    any more (`GooglePlay::new`, `in_country` are gone), and so are `parental::age_on_google_play`,
-    `categories::map::play` and `standing::Inside::ads`. With an age chosen, Family mode shows
-    these apps no longer, as it does others nobody says the age of.
+    now opens at Xbox's page of games. Gone: `gamepass`, `source::xcloud::XboxCloud`,
+    `merge::Why::ToHave`.
+  - **Google Play's pages** are no longer read: no descriptions, pictures, ratings, prices or
+    ages (its lists and kinds went in 0.14.0). The well-known apps are still found by name,
+    and Google Play has their details and installs them. `source::play::GooglePlay` has
+    nothing to be made with any more: `GooglePlay::new` and `in_country` are gone, and so are
+    `parental::age_on_google_play` and `standing::Inside::ads`. With an age chosen, Family
+    mode shows these apps no longer, as it does others nobody says the age of.
   - **Signing in to Amazon Games** is gone, with the list of what an account owns, installing
     and updating: `source::amazon`, `account::AmazonGame`, `AmazonAccount::owned`,
     `Catalog::set_amazon_owned`, `Format::AmazonGame`, `Action::AmazonGame`,

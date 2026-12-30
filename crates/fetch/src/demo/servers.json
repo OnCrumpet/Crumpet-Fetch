@@ -1,0 +1,39 @@
+{
+  "format": 2,
+  "servers": [
+    {
+      "format": 1,
+      "id": "reel",
+      "name": "Reel Server",
+      "maker": "Reel Studio",
+      "summary": "Keeps your home videos, and plays them on every screen in the house",
+      "about": "Reel Server keeps the videos you have cut with Reel in one library, and plays them on your TVs, phones and computers.\n\n(Fictional app: this is demo data.)",
+      "homepage": "https://reelstudio.example",
+      "code": "https://github.com/reel-studio/reel-server",
+      "licence": "GPL-3.0",
+      "icon": "https://reelstudio.example/server/icon.png",
+      "kind": "video",
+      "words": ["media server", "home videos"],
+      "version": "5.2",
+      "published": "2026-12-10",
+      "port": 8096,
+      "account": "jellyfin",
+      "folders": [
+        { "key": "video", "at": "/media/video" },
+        { "key": "music", "at": "/media/music" }
+      ],
+      "parts": [
+        {
+          "name": "main",
+          "image": "ghcr.io/reel-studio/reel-server",
+          "digest": "sha256:5e52000000000000000000000000000000000000000000000000000000000052",
+          "sizes": { "x86_64": 310000000, "aarch64": 290000000 },
+          "room": 700,
+          "keeps": [{ "name": "config", "at": "/config" }],
+          "ready": [["curl", "-fsS", "http://127.0.0.1:8096/health"]]
+        }
+      ],
+      "apps": ["flathub:org.reelstudio.Reel"]
+    }
+  ]
+}
