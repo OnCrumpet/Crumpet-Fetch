@@ -138,7 +138,10 @@ def ask_wikidata(values, what):
     for at in range(0, len(values), AT_ONCE):
         some = " ".join(values[at : at + AT_ONCE])
         articles = '?article schema:about ?it; schema:isPartOf/wikibase:wikiGroup "wikipedia".'
-        query = f"SELECT ?v ?it (COUNT(?article) AS ?n) WHERE {{ VALUES ?v {{ {some} }} {what} {articles} }} GROUP BY ?v ?it"
+        # (Taken in the order they are written. In the order Wikidata picks by itself, it can
+        # start with every article there is, and gives up after a minute with "500".)
+        where = f'hint:Query hint:optimizer "None". VALUES ?v {{ {some} }} {what} {articles}'
+        query = f"SELECT ?v ?it (COUNT(?article) AS ?n) WHERE {{ {where} }} GROUP BY ?v ?it"
         data = urllib.parse.urlencode({"query": query}).encode()
         for row in json.loads(ask(WIKIDATA, data, "application/sparql-results+json"))["results"]["bindings"]:
             yield row["v"]["value"], int(row["n"]["value"])

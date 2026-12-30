@@ -82,11 +82,13 @@ pub(crate) fn distribution(kind: SourceKind) -> bool {
     matches!(kind, SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk)
 }
 
-/// The sources that the lists of well-known apps may pick from here. Not F-Droid on a
-/// Linux that runs its games through Teacake: the lists name its apps for phones, and what
+/// The sources that the lists of well-known apps may pick from here. Not F-Droid, nor the
+/// repositories like it, on a Linux that runs their apps through Teacake: the lists name its apps for phones, and what
 /// is put forward here is made for this system.
 pub fn to_pick_from(sources: &[SourceKind], platform: &Platform) -> Vec<SourceKind> {
-    let android_here = |kind: &SourceKind| platform.os == crate::platform::Os::Linux && *kind == SourceKind::FDroid;
+    let android_here = |kind: &SourceKind| {
+        platform.os == crate::platform::Os::Linux && matches!(kind, SourceKind::FDroid | SourceKind::Repo)
+    };
     sources.iter().filter(|kind| !android_here(kind)).copied().collect()
 }
 

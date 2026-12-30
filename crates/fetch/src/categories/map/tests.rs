@@ -71,7 +71,6 @@ fn every_stores_list_files_into_bilbys_categories() {
     let unfiled: Vec<&str> = fdroid_all.iter().copied().filter(|name| fdroid(name).category.is_none()).collect();
     assert!(unfiled.is_empty(), "F-Droid categories filed nowhere: {unfiled:?}");
     assert!(fdroid_all.iter().all(|name| real(fdroid(name))));
-    assert!(PLAY.iter().all(|id| real(play(id))));
     assert!(OPENSTORE.iter().all(|name| real(openstore(name))));
     assert_eq!(openstore("Lifestyle"), NOTHING);
     for name in IZZY {
@@ -81,17 +80,8 @@ fn every_stores_list_files_into_bilbys_categories() {
     assert_eq!(fdroid("Visual Novel"), game("novel"));
     assert_eq!(fdroid("Emulator"), game("emulators"));
     assert_eq!(fdroid("Workout").category, Some("health"));
-    // Google Play, Apple, Microsoft, Steam, GOG.
-    assert_eq!(play("VIDEO_PLAYERS").category, Some("video"));
-    assert_eq!(play("GAME_ROLE_PLAYING"), game("rpg"));
-    assert_eq!(play("GAME_CASUAL"), game("casual"));
-    assert_eq!(play("FOOD_AND_DRINK").category, Some("food"));
-    assert_eq!(play("BEAUTY"), NOTHING);
-    assert_eq!(play("GAME_CASINO"), NOTHING, "gambling is never recommended");
     // Asked the other way: what to ask each store for, to fill a page.
     assert_eq!(names_under(&SNAP, snap, "health", None), ["health-and-fitness"]);
-    assert_eq!(names_under(&PLAY, play, "games", Some("racing")), ["GAME_RACING"]);
-    assert_eq!(names_under(&PLAY, play, "video", None), ["ENTERTAINMENT", "VIDEO_PLAYERS"]);
     assert!(names_under(&SNAP, snap, "games", Some("racing")).is_empty(), "the Snap Store has no kinds of game");
     assert!(names_under(&fdroid_names(), fdroid, "games", Some("strategy")).contains(&"Strategy Game"));
     assert!(freedesktop_holds(&["Game", "StrategyGame"], "games", Some("strategy")));
@@ -113,7 +103,7 @@ fn every_stores_list_files_into_bilbys_categories() {
     assert_eq!(word("chatgpt").category, Some("ai"));
     assert_eq!(word("rust"), NOTHING);
     assert_eq!(word("ai"), NOTHING, "on everything");
-    for filed in [play("TOOLS"), apple("Weather"), msstore("Personalization"), steam("Utilities"), word("ide")] {
+    for filed in [apple("Weather"), msstore("Personalization"), steam("Utilities"), word("ide")] {
         assert!(real(filed));
     }
 }

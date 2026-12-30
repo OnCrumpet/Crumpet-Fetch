@@ -81,7 +81,7 @@ impl Cask {
     /// This month's installs beside a usual month's of the last three.
     fn rise(&self) -> Option<f32> {
         const ENOUGH: u64 = 1_000;
-        (self.month >= ENOUGH && self.quarter > 0).then(|| self.month as f32 * 3.0 / self.quarter as f32)
+        (self.month >= ENOUGH && self.quarter > 0).then_some(self.month as f32 * 3.0 / self.quarter as f32)
     }
 }
 
