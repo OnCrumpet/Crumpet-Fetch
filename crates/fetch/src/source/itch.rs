@@ -687,8 +687,9 @@ impl Source for Itch {
         let gone = || Error::NotFound(format!("itch.io has no game under \"{key}\"."));
         let data = match self.data(key) {
             Ok(data) => Some(data),
-            // (Its page may be gone from itch.io, which still owes the person the game.)
-            Err(_) if self.owned(key).is_some() => None,
+            // (Its page may be gone from itch.io, which still owes the person the game. Where
+            // itch.io only does not answer now, what the page says is not known: that is said.)
+            Err(Error::NotFound(_) | Error::Status { code: 404 | 410, .. }) if self.owned(key).is_some() => None,
             Err(other) => return Err(other),
         };
         let mut app = self.put_together(key, data.as_ref()).ok_or_else(gone)?;

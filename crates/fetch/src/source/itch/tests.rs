@@ -580,3 +580,49 @@ fn a_game_given_away_for_a_while_has_its_usual_price_and_its_end() {
     // One that never costs anything is not on sale.
     assert_eq!(read_feed(&feed(&[item("glasswing/reef", "Reef", "$0.00", "", "")]))[0].discount, None);
 }
+
+/// Of a game the account owns, only a page that is gone is no hindrance: where itch.io is busy,
+/// nothing is made up about the game.
+#[test]
+fn a_busy_itch_io_is_not_a_page_that_is_gone() {
+    struct Answers(fn() -> Error);
+    impl Http for Answers {
+        fn get(&self, _: &str) -> Result<String> {
+            Err((self.0)())
+        }
+        fn download(
+            &self,
+            _: &str,
+            _: &std::path::Path,
+            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
+        ) -> Result<String> {
+            unreachable!()
+        }
+    }
+    let asked = |answer: fn() -> Error| {
+        let source = Itch::new(Arc::new(Answers(answer)), &linux());
+        let reef = ItchGame {
+            key: "glasswing/reef".into(),
+            id: 9,
+            title: "Reef".into(),
+            kind: "game".into(),
+            ..Default::default()
+        };
+        *source.mine.write().unwrap() = Mine { owned: vec![reef], files: None };
+        source.summary("glasswing/reef").map(|app| app.adult)
+    };
+    for gone in [
+        (|| Error::NotFound(String::new())) as fn() -> Error,
+        || Error::Status { code: 404, url: String::new() },
+        || Error::Status { code: 410, url: String::new() },
+    ] {
+        assert!(asked(gone).unwrap(), "what nobody can say is for adults");
+    }
+    for busy in [
+        (|| Error::Network(String::new())) as fn() -> Error,
+        || Error::Status { code: 503, url: String::new() },
+        || Error::RateLimited { source: "itch.io", hint: String::new() },
+    ] {
+        assert!(asked(busy).is_err());
+    }
+}
