@@ -3,6 +3,7 @@
 //! screenshots run with no network, while exercising the real parsing and filtering
 //! code. None of these projects exist.
 
+pub mod music;
 pub mod watch;
 
 use crate::error::{Error, Result};
@@ -1252,6 +1253,9 @@ fn meadow_says(question: &str) -> Option<String> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(answer) = music::get(url) {
+            return Ok(answer);
+        }
         if let Some(answer) = watch::get(url) {
             return answer;
         }
@@ -1809,6 +1813,18 @@ impl Http for DemoHttp {
         Err(Error::Status { code: 401, url: url.to_string() })
     }
 
+    fn get_if_changed(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        _modified: Option<&str>,
+        _max_bytes: u64,
+    ) -> Result<Option<crate::http::Changed>> {
+        // (Everything else in the demo is asked for whole.)
+        let found = music::published(url).ok_or_else(|| Error::Unsupported(url.to_string()))?;
+        Ok(Some(found).filter(|found| found.etag.as_deref() != etag))
+    }
+
     fn get_with_key(&self, url: &str, _header: &str, key: &str) -> Result<String> {
         watch::with_key(url, key).unwrap_or_else(|| Err(Error::NotFound("that address".to_string())))
     }
@@ -2114,8 +2130,8 @@ impl Http for DemoHttp {
             std::fs::write(dest, b"")?;
             return Ok(hex(&Sha256::digest(b"")));
         }
-        // The made-up movies' posters.
-        if let Some(bytes) = watch::picture(url) {
+        // The made-up movies' posters, artists and albums.
+        if let Some(bytes) = watch::picture(url).or_else(|| music::picture(url)) {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }

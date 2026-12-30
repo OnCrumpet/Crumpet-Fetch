@@ -249,7 +249,7 @@ const FORGOTTEN: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 
 /// A connection that is somebody else's, for a [`CachedHttp`] of this module's own.
-struct Lent<'a>(&'a dyn Http);
+pub(crate) struct Lent<'a>(pub(crate) &'a dyn Http);
 
 impl Http for Lent<'_> {
     fn get(&self, url: &str) -> Result<String> {

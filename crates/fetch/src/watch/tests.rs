@@ -1911,10 +1911,12 @@ fn a_card_and_a_page_are_said_again_from_what_the_person_has_now() {
     let before: Vec<String> = page.details.offers.iter().map(|offer| offer.service.clone()).collect();
     mine.watchlist = vec![front::Marked { title: page.details.title.clone(), since: 1 }];
     mine.choices.off = vec!["watch:netflix".into()];
-    (card.renew(&mine), page.renew(&mine));
+    card.renew(&mine);
+    page.renew(&mine);
     assert!(card.own && card.marked && page.own.len() == 1 && page.marked);
     assert_eq!(page.switched_off, ["Netflix"]);
-    (card.renew(&nothing), page.renew(&nothing));
+    card.renew(&nothing);
+    page.renew(&nothing);
     assert!(!card.own && !card.marked && page.own.is_empty() && !page.marked && page.switched_off.is_empty());
     let after: Vec<String> = page.details.offers.iter().map(|offer| offer.service.clone()).collect();
     assert_eq!(after, before, "in the order it had");

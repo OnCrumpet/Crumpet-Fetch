@@ -13,6 +13,7 @@ use std::process::ExitCode;
 
 mod mcp;
 mod meta;
+mod music;
 mod plugins;
 mod stores;
 mod watch;
@@ -107,6 +108,10 @@ COMMANDS:
     watch find <words>     Movies and shows by name
     watch show <id>        One of them, with who has it (movie:45745)
     watch new              The shows with a new episode today
+    music                  The music services there are (Spotify, YouTube Music, ...)
+    music front            A front page of music, as an app would show it
+    music find <words>     Artists, albums and songs by name
+    music show <id>        An artist or album, with where to open it
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -133,6 +138,7 @@ ENVIRONMENT:
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
     STREAMING_KEY          Your own key for the Streaming Availability API, for `watch` (developers.movieofthenight.com)
+    MUSIC_LIST             Where `music` reads its list from instead, to try one out
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -145,7 +151,7 @@ struct Own {
     country: String,
     include_prereleases: bool,
     hide_windows_apps: bool,
-    /// Offer F-Droid's games on Linux, through Teacake. Off until it is asked for: Teacake
+    /// Offer Android apps on Linux, through Teacake. Off until it is asked for: Teacake
     /// is young, and says itself that it is not ready for everyday use.
     show_android_apps: bool,
     /// The Android app repositories switched on or off, and those added (`repos`).
@@ -305,7 +311,7 @@ fn main() -> ExitCode {
         platform.offer_windows(!own.hide_windows_apps);
         platform.offer_android(own.show_android_apps);
         if let Some(why) = platform.why_no_android().filter(|_| own.show_android_apps && !for_an_assistant) {
-            eprintln!("Android games are not shown: {why}");
+            eprintln!("Android apps are not shown: {why}");
         }
     }
     let token = std::env::var("GITHUB_TOKEN").ok().or(Some(saved.sign_ins.github_token.clone()));
@@ -320,6 +326,7 @@ fn main() -> ExitCode {
         Catalog::live_for(platform, token, &if for_an_assistant { mcp::dirs(&dirs) } else { dirs.clone() }, &country)
     };
     let mut catalog = catalog;
+    catalog.know_android_here(crumpet_fetch_install::teacake::here(&dirs, &saved));
     catalog.include_prereleases = own.include_prereleases;
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
@@ -438,6 +445,9 @@ fn main() -> ExitCode {
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &args[1..]),
         Some("watch") if !demo => {
             watch::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
+        }
+        Some("music") if !demo => {
+            music::run(catalog.http().as_ref(), &dirs.cache, &country, catalog_language, family, &args[1..])
         }
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
@@ -855,7 +865,9 @@ fn why_not(error: &crumpet_fetch::Error, name: &str) -> String {
                     error.told(name).summary
                 )
             }
-            _ => error.to_string(),
+            // (With why: there is no page here to say it on.)
+            _ if !told.detail.is_empty() => format!("{} {}", error.told(name).summary, told.detail),
+            _ => error.told(name).summary,
         },
         _ => error.to_string(),
     }
@@ -1061,13 +1073,11 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
     let path = entry.path.as_deref().map(std::path::Path::new);
-    let android = path.is_some_and(|path| crumpet_fetch_install::teacake::folder_of(dirs, path).is_some());
     let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
     let removed = install::remove_app(dirs, &state, &entry);
     // Android apps are Teacake's to remove. One that is still there stays in the library,
     // unless it stays for another entry that is started by the same file.
-    let anothers = state.library.iter().any(|other| other.path == entry.path);
-    if android && !removed && !anothers && path.is_some_and(|path| path.is_file()) {
+    if !removed && crumpet_fetch_install::teacake::is_still_here(dirs, &state, &entry) {
         return Err(format!("{} could not be removed: Teacake did not remove it. It is still here.", entry.name));
     }
     if let Some(stays) = stays.filter(|_| removed) {

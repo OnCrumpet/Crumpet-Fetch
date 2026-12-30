@@ -416,6 +416,9 @@ pub(super) fn signed(url: &str, authorization: &str) -> Option<Result<String>> {
     if !authorization.contains(TOKEN) {
         return Some(Err(Error::Status { code: 401, url: url.to_string() }));
     }
+    if let Some(music) = super::music::on_server(at) {
+        return Some(Ok(music));
+    }
     if !at.contains("/Items?") {
         return Some(Err(Error::Status { code: 404, url: url.to_string() }));
     }

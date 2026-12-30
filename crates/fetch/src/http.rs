@@ -135,6 +135,11 @@ pub trait Http: Send + Sync {
         Err(Error::Unsupported("cannot send that request".into())) // (not shown)
     }
 
+    /// The same for an answer that may be larger than most are: at most so many bytes.
+    fn get_private_up_to(&self, url: &str, _most: u64) -> Result<String> {
+        self.get_private(url)
+    }
+
     /// GET one person's file, showing a key for their account: its bytes (at most
     /// `most` of them) and the answer's headers named in `wanted`, by lower-case name.
     /// Never cached, and neither the key nor the file is written anywhere.
@@ -1070,6 +1075,12 @@ impl Http for NetHttp {
         read_text(&mut self.call_trying(url, Some(ANSWER_DEADLINE), 0, None, false, false)?)
     }
 
+    fn get_private_up_to(&self, url: &str, most: u64) -> Result<String> {
+        let mut answer = self.call_trying(url, Some(LARGE_DEADLINE), 0, None, false, false)?;
+        let body = answer.body_mut().with_config().limit(most);
+        body.read_to_string().map_err(|e| Error::Network(e.to_string()))
+    }
+
     fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {
         // (Stopping at a redirect: a header of any name would go along to wherever it leads.)
         let request = self.stopping_for(url).get(url).header(header, key).header("Accept", "application/json");
@@ -1775,6 +1786,10 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_private(url)
     }
 
+    fn get_private_up_to(&self, url: &str, most: u64) -> Result<String> {
+        self.inner.get_private_up_to(url, most)
+    }
+
     fn talk(&self, url: &str, form: &str, cookie: &str) -> Result<(String, Option<String>)> {
         self.inner.talk(url, form, cookie)
     }
@@ -1951,6 +1966,9 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
 
     fn get_private(&self, url: &str) -> Result<String> {
         (**self).get_private(url)
+    }
+    fn get_private_up_to(&self, url: &str, most: u64) -> Result<String> {
+        (**self).get_private_up_to(url, most)
     }
 
     fn get_with_key(&self, url: &str, header: &str, key: &str) -> Result<String> {

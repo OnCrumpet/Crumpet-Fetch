@@ -790,9 +790,12 @@ fn the_persons_repositories_are_one_source_with_many_names() {
     let language = speaking("en");
     let set = Arc::new(Set::new(&settings, &cache, server.clone(), language.clone()));
     let phone = Platform::preset("android-arm64").unwrap();
-    let source = crate::source::repos::Repositories::new(set, language, &phone);
+    let source = crate::source::repos::Repositories::new(set.clone(), language, &phone);
     assert!(source.available_on(&phone));
-    assert!(!source.available_on(&Platform::preset("linux-x64-debian").unwrap()));
+    let mut linux = Platform::preset("linux-x64-debian").unwrap();
+    assert!(!source.available_on(&linux));
+    linux.linux.as_mut().unwrap().android = true;
+    assert!(source.available_on(&linux), "it runs Android apps");
     assert_eq!(source.origins(), ["Example Repo"]);
 
     let (found, in_full) = source.search_in_full("radio", 10).unwrap();
@@ -804,6 +807,22 @@ fn the_persons_repositories_are_one_source_with_many_names() {
     assert_eq!(server.asked(), ["/entry.jar", "/index-v2.json"]);
     source.search("notes", 10).unwrap();
     assert!(server.asked().is_empty(), "a second search asks nothing");
+
+    // On a Linux, what stands in for a phone's home screen is left out here too.
+    let on_linux = crate::source::repos::Repositories::new(set.clone(), speaking("en"), &linux);
+    assert_eq!(on_linux.search("radio", 10).unwrap().len(), 1);
+    let apps = walk(&cache).into_iter().find(|file| file.ends_with("apps.jsonl")).unwrap();
+    let as_it_was = std::fs::read_to_string(&apps).unwrap();
+    let launcher = as_it_was.replace("\"Multimedia\"", "\"Launcher\"");
+    assert_ne!(as_it_was, launcher);
+    for (is, there) in [(&launcher, 0), (&as_it_was, 1)] {
+        std::fs::write(&apps, is).unwrap();
+        let _ = std::fs::remove_file(apps.with_file_name("list.json"));
+        let set = Arc::new(Set::new(&settings, &cache, server.clone(), speaking("en")));
+        let on = |here: &Platform| crate::source::repos::Repositories::new(set.clone(), speaking("en"), here);
+        assert_eq!(on(&linux).search("radio", 10).unwrap().len(), there);
+        assert_eq!(on(&phone).search("radio", 10).unwrap().len(), 1);
+    }
 
     let key_of_notes = key_in(&id, "org.example.notes");
     let summary = source.summary(&key_of_notes).unwrap();
@@ -1018,41 +1037,49 @@ fn an_added_repository_is_not_shown_under_a_known_ones_name() {
     assert_eq!(named("Our apps"), "Our apps");
 }
 
-/// What a Linux that runs F-Droid's games through Teacake lists of them: those with a file
-/// for it. On a TV, those made for a controller or for Android TV.
+/// What a Linux that runs Android apps through Teacake lists of them: those with a file for
+/// it that do something there. On a TV, those made for a controller or for Android TV.
 #[test]
-fn a_linux_lists_only_the_games_it_has_a_file_for() {
+fn a_linux_lists_only_the_apps_it_has_a_file_for() {
     use crate::source::fdroid::FDroid;
     let (server, cache) = (Server::at(1), folder("teacake"));
     let from = |here: &Platform| {
         FDroid::with_api(server.clone(), "https://search.example", "https://f-droid.example")
             .with_index_at(ADDRESS, &key(), &cache, speaking("en"))
-            .only_games(here)
+            .through_teacake(here)
     };
     let pc = Platform::preset("linux-x64-arch").unwrap();
     let source = from(&pc);
     source.index().unwrap().refresh(true).unwrap();
-    // The two apps as games, one of them for a controller. (Its list of what a search needs
-    // is made again from this.)
+    // The two apps with a file, one of them for a controller. (Its list of what a search
+    // needs is made again from this.)
     let dir = walk(&cache).into_iter().find(|file| file.ends_with("apps.jsonl")).unwrap();
     let apps = std::fs::read_to_string(&dir).unwrap();
-    let games = apps.replace("\"Writing\"", "\"Puzzle Game\"").replace("\"Multimedia\"", "\"Puzzle Game\"");
-    let games = games.replace("android.hardware.camera", "android.hardware.gamepad");
-    assert_ne!(apps, games);
-    std::fs::write(&dir, games).unwrap();
-    std::fs::remove_file(dir.with_file_name("list.json")).unwrap();
+    let write = |apps: &str| {
+        std::fs::write(&dir, apps).unwrap();
+        let _ = std::fs::remove_file(dir.with_file_name("list.json"));
+    };
+    let made_for = |feature: &str| {
+        let changed = apps.replace("android.hardware.camera", feature);
+        assert_ne!(apps, changed);
+        changed
+    };
+    write(&made_for("android.hardware.gamepad"));
     let hits = ["org.example.notes", "org.example.radio", "org.example.old", "org.example.unknown"];
     let listed = |here: &Platform| {
         let hits = hits.map(|key| AppSummary::new(AppId::new(SourceKind::FDroid, key), key)).to_vec();
         from(here).listed(hits).into_iter().map(|app| app.id.key).collect::<Vec<_>>()
     };
-    assert_eq!(listed(&pc), ["org.example.notes", "org.example.radio"], "games, and nothing else");
+    assert_eq!(listed(&pc), ["org.example.notes", "org.example.radio", "org.example.old"]);
     let tv = Platform { form_factor: crate::platform::FormFactor::Tv, ..pc.clone() };
     assert_eq!(listed(&tv), ["org.example.notes"]);
     // Without Flatpak too.
-    let mut without = pc;
+    let mut without = pc.clone();
     without.linux.as_mut().unwrap().flatpak = false;
-    assert_eq!(listed(&without).len(), 2, "Flatpak can be had: the page says so");
+    assert_eq!(listed(&without).len(), 3, "Flatpak can be had: the page says so");
+    // What stands in for a phone's home screen does nothing here.
+    write(&apps.replace("\"Multimedia\"", "\"Launcher\""));
+    assert_eq!(listed(&pc), ["org.example.notes", "org.example.old"]);
     let _ = std::fs::remove_dir_all(&cache);
 }
 
