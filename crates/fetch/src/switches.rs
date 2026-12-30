@@ -23,6 +23,10 @@ pub const REPOLOGY: &str = "repology";
 pub const PROTONDB: &str = "protondb";
 pub const STEAMGRIDDB: &str = "steamgriddb";
 pub const ISTHEREANYDEAL: &str = "isthereanydeal";
+/// How apps and games run on Apple's own chips.
+pub const DOES_IT_ARM: &str = "doesitarm";
+/// Where a project takes donations, as it says itself at GitHub.
+pub const FUNDING: &str = "funding";
 /// The star ratings and reviews shared with the app stores of GNOME and KDE.
 pub const RATINGS: &str = "ratings";
 /// Which games' anti-cheat stops them on Linux.
@@ -43,6 +47,10 @@ pub fn place_of(section: Section) -> &'static str {
         Section::Proton => PROTONDB,
         Section::Art => STEAMGRIDDB,
         Section::Prices => ISTHEREANYDEAL,
+        Section::AppleChips => DOES_IT_ARM,
+        Section::Funding => FUNDING,
+        // (How often its article was opened.)
+        Section::Views => WIKIPEDIA,
     }
 }
 

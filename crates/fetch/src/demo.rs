@@ -1015,14 +1015,33 @@ fn steam_picture(id: u64) -> String {
     format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/docs/screenshot-1.png")
 }
 
+/// What every made-up game asks of a computer: little at least, more to look its best.
+fn steam_needs(system: &str) -> Value {
+    let list = |memory: u64, space: u64| {
+        format!(
+            "<ul class=\"bb_ul\"><li><strong>OS:</strong> {system}<br></li>\
+             <li><strong>Processor:</strong> Dual core at 2.0 GHz<br></li>\
+             <li><strong>Graphics:</strong> 512 MB video memory, OpenGL 3.3<br></li>\
+             <li><strong>Memory:</strong> {memory} GB RAM<br></li>\
+             <li><strong>Storage:</strong> {space} GB available space</li></ul>"
+        )
+    };
+    json!({ "minimum": list(2, 1), "recommended": list(4, 1) })
+}
+
 /// A made-up game's page, as Steam's `appdetails` gives it.
 fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
     let (id, name, maker, summary, usual, now, linux) = *game;
     let money = |cents: u64| format!("${}.{:02}", cents / 100, cents % 100);
+    let marks = [2, 13, 64, 61, 62, 57].map(|id| json!({ "id": id, "description": "" }));
     json!({ id.to_string(): { "success": true, "data": {
         "name": name, "steam_appid": id, "is_free": false, "short_description": summary,
         "about_the_game": summary, "developers": [maker],
         "platforms": { "windows": true, "mac": true, "linux": linux },
+        // Captions, a text size of one's own, HDR, a family to share it with, a controller.
+        "categories": marks,
+        "pc_requirements": steam_needs("Windows 10 64-bit"), "mac_requirements": steam_needs("macOS 12"),
+        "linux_requirements": if linux { steam_needs("Ubuntu 22.04") } else { json!([]) },
         "price_overview": { "currency": "USD", "final": now, "final_formatted": money(now),
             "initial": usual, "initial_formatted": money(usual), "discount_percent": ((usual - now) * 100 + usual / 2) / usual },
         "release_date": { "coming_soon": false, "date": "3 Oct, 2026" },

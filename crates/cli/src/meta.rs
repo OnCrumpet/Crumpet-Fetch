@@ -40,6 +40,8 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, switches: &Switches, 
         country: crumpet_fetch::region::from_env().unwrap_or_else(|| "US".to_string()),
         steamgriddb_key: key("STEAMGRIDDB_KEY"),
         itad_key: key("ITAD_KEY"),
+        // This command shows all there is, on any system.
+        apple_chips: true,
         choices,
         price_record: meta::price_record_file(config),
         leave_out: switches.left_out(),
@@ -74,11 +76,26 @@ fn print(known: &Known, found: &Meta) {
         list("Developer", &identity.developers);
         list("Publisher", &identity.publishers);
         list("Series", &identity.series);
+        list("Genre", &identity.genres);
+        list("Ways to play", &identity.modes);
+        if let Some(players) = &identity.players {
+            let fewest = players.fewest.filter(|n| *n < players.most).map(|n| format!("{n} to ")).unwrap_or_default();
+            println!("  {:<14} {fewest}{}", "Players", players.most);
+        }
+        list("Made with", &identity.engines);
+        list("Music", &identity.composers);
+        if !identity.trailer.is_empty() {
+            println!("  {:<14} {}", "Trailer", identity.trailer);
+        }
         if !identity.released.is_empty() {
             println!("  {:<14} {}", "Released", identity.released);
         }
         if !identity.website.is_empty() {
             println!("  {:<14} {}", "Website", identity.website);
+        }
+        if let Some(score) = &identity.score {
+            let reviews = score.reviews.map(|n| format!(", {n} reviews")).unwrap_or_default();
+            println!("  {:<14} {}/100 at {}{reviews}", "Critics", score.score, score.by);
         }
         for rating in &identity.ratings {
             println!("  {:<14} {}", rating.board, rating.rating);
@@ -164,6 +181,15 @@ fn print(known: &Known, found: &Meta) {
             proton.reports,
             proton.trending,
             credit(&proton.credit)
+        );
+    }
+    if let Some(report) = &found.apple_chips {
+        let since = if report.since.is_empty() { String::new() } else { format!(" (version {})", report.since) };
+        println!(
+            "\nOn Macs with Apple's chips: {}{since}\n  \"{}\"\n  from {}",
+            report.runs.describe(),
+            report.said,
+            credit(&report.credit)
         );
     }
     if let Some(art) = &found.art {

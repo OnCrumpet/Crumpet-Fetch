@@ -243,6 +243,24 @@ pub fn is_installed(libraries: &[PathBuf], id: &str) -> bool {
     manifest_state(libraries, id).is_some_and(|state| state.installed)
 }
 
+/// The folder a game Steam has wholly installed is in, with the game's own files and
+/// nothing else: `steamapps/common/<its name>`, by the name in Steam's manifest. `None`
+/// where Steam has not installed it, or the folder is not there.
+pub fn installed_folder(libraries: &[PathBuf], id: &str) -> Option<PathBuf> {
+    if !crate::model::valid_key(SourceKind::Steam, id) {
+        return None;
+    }
+    libraries.iter().find_map(|library| {
+        let text = std::fs::read_to_string(library.join(format!("appmanifest_{id}.acf"))).ok()?;
+        let named = manifest_value(&text, "installdir").filter(|_| ManifestState::read(&text).installed)?;
+        let named = PathBuf::from(named.replace("\\\\", "\\"));
+        // A name that leads out of the folder games are in is nothing Steam writes.
+        let inside = named.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+        let folder = library.join("common").join(&named); // (not shown)
+        (inside && !named.as_os_str().is_empty() && folder.is_dir()).then_some(folder)
+    })
+}
+
 /// Everything Steam has installed: its number at Steam and its name, read from the
 /// files Steam keeps beside its library. Steam's own tools and runtimes are left out.
 pub fn installed_games(libraries: &[PathBuf]) -> Vec<(String, String)> {
@@ -614,7 +632,13 @@ impl Steam {
         if !crate::model::valid_key(SourceKind::Steam, key) {
             return Err(Error::NotFound(format!("\"{key}\" is not a Steam app number")));
         }
+        // (Let go of before the request: a change of language would wait for all of it.)
         let language = *LANGUAGE.read().unwrap();
+        self.details_in(key, language)
+    }
+
+    /// The same in one language, by Steam's name for it.
+    fn details_in(&self, key: &str, language: &str) -> Result<Details> {
         let text = self.http.get(&format!("{}/appdetails?appids={key}&l={language}&cc={}", self.api, self.country))?;
         let mut answer: std::collections::HashMap<String, Envelope> = serde_json::from_str(&text)?;
         answer
@@ -1110,7 +1134,27 @@ struct Details {
     #[serde(default)]
     pc_requirements: serde_json::Value,
     #[serde(default)]
+    mac_requirements: serde_json::Value,
+    #[serde(default)]
     linux_requirements: serde_json::Value,
+}
+
+/// What a game asks of a computer with this system. On Linux what its Linux version asks
+/// for, and where it has none (or says nothing of it) what Windows' does, which is what
+/// Proton runs. On a Mac only what its Mac version asks for. A phone runs neither, and is
+/// told what the game asks of a computer.
+fn needs_of(d: &Details, os: Os) -> Option<crate::needs::Needs> {
+    let read = |of: &serde_json::Value, for_os: Os| {
+        let part = |which: &str| of.get(which).and_then(|html| html.as_str()).unwrap_or("");
+        crate::needs::read(for_os, part("minimum"), part("recommended")) // (not shown)
+    };
+    match os {
+        Os::MacOs => d.platforms.mac.then(|| read(&d.mac_requirements, os)).flatten(),
+        Os::Linux if d.platforms.linux => {
+            read(&d.linux_requirements, os).or_else(|| read(&d.pc_requirements, Os::Windows))
+        }
+        _ => read(&d.pc_requirements, Os::Windows),
+    }
 }
 
 /// The disk space a game's requirements ask for, in bytes: their "Storage:" (or,
@@ -2516,6 +2560,20 @@ impl Source for Steam {
         Some("Steam")
     }
 
+    fn marks(&self, key: &str) -> Vec<crate::marks::Mark> {
+        let Ok(d) = self.details(key) else { return Vec::new() };
+        crate::marks::of_steam(&d.categories.iter().map(|category| category.id).collect::<Vec<_>>())
+    }
+
+    /// Asked for in English whatever the person reads: the lines are told by their names
+    /// ("Memory:"), which Steam translates.
+    fn needs(&self, key: &str, os: Os) -> Option<crate::needs::Needs> {
+        if !crate::model::valid_key(SourceKind::Steam, key) {
+            return None;
+        }
+        needs_of(&self.details_in(key, "english").ok()?, os)
+    }
+
     fn videos(&self, key: &str) -> Vec<Video> {
         let Ok(d) = self.details(key) else { return Vec::new() };
         d.movies
@@ -3225,6 +3283,41 @@ mod tests {
         assert!(!cloud_saved(&other));
     }
 
+    /// Which of a game's lists is meant, as real pages have them: on Linux its own where it
+    /// has a Linux version, else Windows', and on a Mac nothing where it has none for it.
+    #[test]
+    fn a_games_needs_are_those_of_the_version_that_would_run_here() {
+        let samples = include_str!("../../tests/fixtures/steam_requirements.json");
+        let samples: std::collections::HashMap<String, Details> = serde_json::from_str(samples).unwrap();
+        let of = |app: &str, os: Os| needs_of(&samples[app], os).map(|needs| needs.of);
+        let (cyberpunk, portal) = ("1091500", "620");
+        assert_eq!(of(cyberpunk, Os::Linux), Some(Os::Windows), "through Proton");
+        assert_eq!(of(cyberpunk, Os::MacOs), Some(Os::MacOs));
+        assert_eq!(of(portal, Os::Linux), Some(Os::Linux));
+        assert_eq!(of(portal, Os::Windows), Some(Os::Windows));
+        assert_eq!(of(portal, Os::MacOs), None, "its page lists needs for a Mac version that is no longer there");
+        assert_eq!(of(cyberpunk, Os::Android), Some(Os::Windows), "read on a phone");
+    }
+
+    /// The marks come with the page. The needs are asked for in English, which is the
+    /// language their lines are told by, whatever the person reads.
+    #[test]
+    fn a_pages_marks_and_needs_are_read_from_steams_answer() {
+        const ANSWER: &str = r#"{"10":{"success":true,"data":{"name":"Harbor","steam_appid":10,
+            "categories":[{"id":61,"description":"HDR"},{"id":23},{"id":56},{"id":55},{"id":64}],
+            "platforms":{"windows":true},"pc_requirements":{"minimum":"<li><strong>Memory:</strong> 8 GB RAM</li>"}}}}"#;
+        let steam = steam_that_says(&[("l=english", ANSWER)]);
+        let http: Arc<dyn Http> = Arc::new(Answers(&[("l=english", ANSWER)]));
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(steam)];
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let catalog = crate::catalog::Catalog::with_sources(linux, http, sources, Default::default());
+        let id = AppId::new(SourceKind::Steam, "10");
+        use crate::marks::Mark;
+        assert_eq!(catalog.details(&id).unwrap().marks, [Mark::TextSize, Mark::DualShock, Mark::Hdr]);
+        assert_eq!(catalog.needs(&id).unwrap().minimum.memory, Some(8 << 30));
+        assert_eq!(catalog.needs(&AppId::new(SourceKind::Steam, "10&l=german")), None);
+    }
+
     #[test]
     fn a_games_size_is_the_space_its_requirements_ask_for() {
         // As Steam wrote Portal 2's, the Linux version's on a page that has one.
@@ -3848,6 +3941,37 @@ mod tests {
     }
 
     #[test]
+    fn a_games_folder_is_the_one_steams_manifest_names() {
+        let root = std::env::temp_dir().join(format!("crumpet-steam-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // On the second of two drives; a manifest whose folder is gone is on the first.
+        let libraries = [root.join("a"), root.join("b")];
+        std::fs::create_dir_all(&libraries[0]).unwrap();
+        std::fs::create_dir_all(libraries[1].join("common").join("Portal 2").join("bin")).unwrap();
+        let manifest = |flags: u32, folder: &str| {
+            format!("\"AppState\"\n{{\n\t\"appid\"\t\t\"620\"\n\t\"StateFlags\"\t\t\"{flags}\"\n\t\"installdir\"\t\t\"{folder}\"\n}}\n")
+        };
+        let put = |at: usize, text: String| std::fs::write(libraries[at].join("appmanifest_620.acf"), text).unwrap();
+        put(0, manifest(4, "Portal 2"));
+        put(1, manifest(4, "Portal 2"));
+        let folder = libraries[1].join("common").join("Portal 2");
+        assert_eq!(installed_folder(&libraries, "620"), Some(folder.clone()));
+        assert_eq!(installed_folder(&libraries, "400"), None);
+        std::fs::write(libraries[1].join("appmanifest_x.acf"), manifest(4, "Portal 2")).unwrap();
+        assert_eq!(installed_folder(&libraries, "x"), None, "only numbers are looked up");
+        // Still coming: what is there is not the game yet.
+        put(1, manifest(1026, "Portal 2"));
+        assert_eq!(installed_folder(&libraries, "620"), None);
+        // Nothing but a folder of games' own is looked in.
+        let whole = folder.to_string_lossy().replace('\\', "\\\\");
+        for elsewhere in ["", ".", "..", "../common/Portal 2", "Portal 2/../..", whole.as_str()] {
+            put(1, manifest(4, elsewhere));
+            assert_eq!(installed_folder(&libraries, "620"), None, "{elsewhere}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn trailers_are_read_whichever_way_steam_gives_them() {
         // As now: streams. A file, as before, is preferred where there is one.
         let stream: Movie = serde_json::from_str(
@@ -3937,6 +4061,7 @@ mod tests {
                 unavailable_reason: None,
                 versions: vec![release],
                 history: Vec::new(),
+                marks: Vec::new(),
             }
         };
         let first = |details: &AppDetails| details.release.as_ref().unwrap().options[0].plan.verb.clone();
