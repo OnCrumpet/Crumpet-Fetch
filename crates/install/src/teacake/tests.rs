@@ -8,7 +8,7 @@ const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
 /// Stands in for Teacake: writes down what it was asked, keeps the apps it was given in
-/// `has`, and says no to what the real one has no such command for. `<command>.fails` holds
+/// `has` (those it was given for Droidloom in `droidloom`), and says no to what the real one has no such command for. `<command>.fails` holds
 /// what it says when that goes wrong, `info.says` what is in the file. `setup` renews its
 /// own build of the engine, unless a file `no-engine` says that this could not be had: then
 /// it puts the official one there and says that all is well, as the real one does.
@@ -19,13 +19,15 @@ echo "$*" >> "$here/asked"
 json=no
 if [ "$1" = --json ]; then json=yes; shift; fi
 ends="--engine apk-starter"
+has="$here/has"
+case "$*" in *"--engine droidloom"*) ends="--engine droidloom"; has="$here/droidloom" ;; esac
 engine="$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64"
 case "$json $*" in
     "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list") ;;
-    "no launch "*" $ends") [ -e "$here/has/$2" ]; exit ;;
+    "no launch "*" $ends") [ -e "$has/$2" ]; exit ;;
     *) echo "usage" >&2; exit 2 ;;
 esac
-if [ "$1" = open ]; then mkdir -p "$here/has"; : > "$here/has/org.example.mines"; fi
+if [ "$1" = open ]; then mkdir -p "$has"; : > "$has/org.example.mines"; fi
 if [ -e "$here/$1.waits" ]; then sleep 30; fi
 if [ -e "$here/$1.fails" ]; then cat "$here/$1.fails"; exit 6; fi
 case "$1" in
@@ -37,7 +39,7 @@ case "$1" in
         mkdir -p "$engine/$branch/$state"
         ln -sfn "$state" "$engine/$branch/active" ;;
     uninstall)
-        if ! rm "$here/has/$2" 2>/dev/null; then
+        if ! rm "$has/$2" 2>/dev/null; then
             echo '{"ok":false,"error":{"code":"general","message":"not installed"}}'; exit 1
         fi ;;
     list)
@@ -45,6 +47,9 @@ case "$1" in
         apps=
         for app in $(ls "$here/has" 2>/dev/null); do
             apps="$apps${apps:+,}{\"package\":\"$app\",\"label\":\"Mines\",\"engine\":\"apk-starter\"}"
+        done
+        for app in $(ls "$here/droidloom" 2>/dev/null); do
+            apps="$apps${apps:+,}{\"package\":\"$app\",\"label\":\"Mines\",\"engine\":\"droidloom\"}"
         done
         echo "{\"ok\":true,\"data\":[$apps]}"; exit ;;
 esac
@@ -135,12 +140,41 @@ impl Trial {
         install_with(
             http,
             &self.dirs,
-            Some(&self.root),
+            self.place(),
+            listed(),
             &asset(PACKAGE, signer),
             &self.root.join("game.apk"),
             release,
             &mut |_, _| true,
         )
+    }
+
+    /// The game's own project's file, which `signature` says of itself who signed.
+    fn install_makers(&self, here: Option<&Path>, signature: &str) -> Result<PathBuf> {
+        let said = info(PACKAGE, true, true).replace("\"compatible\"", &format!("{signature}\"compatible\""));
+        self.says("info.says", &said);
+        self.install_makers_as_said(here)
+    }
+
+    fn install_makers_as_said(&self, here: Option<&Path>) -> Result<PathBuf> {
+        let here = here.map(entry_at);
+        let app = ForApp { id: "github:example/mines", here: here.as_ref() };
+        let file = Asset { url: MAKERS.to_string(), ..asset(PACKAGE, "") };
+        let wanted = wanted(&self.dirs, Some(app), &file);
+        let apk = self.root.join("game.apk");
+        install_with(&Nothing, &self.dirs, self.place(), wanted, &file, &apk, None, &mut |_, _| true)
+    }
+
+    /// A computer that can keep apps apart.
+    fn place(&self) -> Place<'_> {
+        Place { home: Some(&self.root), apart: !self.root.join("no-landlock").exists() }
+    }
+
+    /// Droidloom's programs.
+    fn has_droidlooms_programs(&self) -> [PathBuf; 2] {
+        let programs = DROIDLOOMS_PROGRAMS.map(|name| self.root.join("bin").join(name));
+        programs.iter().for_each(|program| a_program(program, "#!/bin/sh\n"));
+        programs
     }
 
     fn folder(&self) -> PathBuf {
@@ -152,6 +186,23 @@ impl Drop for Trial {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
     }
+}
+
+const MAKERS: &str = "https://github.com/example/mines/releases/download/1.2/org.example.other_12.apk";
+
+fn listed() -> Wanted {
+    Wanted::Package(PACKAGE.to_string())
+}
+
+/// What Teacake says of a file these people signed.
+fn signed_by(signers: &[&str]) -> String {
+    format!(r#""signature":{{"valid":true,"scheme":"v3","signers":["{}"]}},"#, signers.join("\",\""))
+}
+
+/// The library's entry of a game that `run` starts.
+fn entry_at(run: &Path) -> crumpet_fetch::library::InstalledApp {
+    let entry = serde_json::json!({"id": "github:example/mines", "name": "Mines", "version": "1", "path": run});
+    serde_json::from_value(entry).unwrap()
 }
 
 fn info(package: &str, compatible: bool, window: bool) -> String {
@@ -315,7 +366,7 @@ fn an_android_game_is_installed_started_updated_and_removed() {
 /// The whole way from the plan: fetched to the store's own folder, checked, handed over.
 #[test]
 fn an_android_game_goes_from_its_page_to_teacake() {
-    use crate::install::{execute, finish, plan, Action};
+    use crate::install::{execute, execute_for, finish, plan, Action};
     let trial = Trial::new("way");
     // (The game's file, by its SHA-256.)
     struct Site;
@@ -342,6 +393,16 @@ fn an_android_game_goes_from_its_page_to_teacake() {
     assert!(matches!(refused, Error::DigestMismatch { .. }), "{refused}");
     assert_eq!(trial.asked().len(), 0);
     game.digest = Some(format!("sha256:{}", "ab".repeat(32)));
+    // Which app was asked for goes with it: a repository's file has to be of that one.
+    let theirs = Asset { url: "https://apt.example/repo/mines-release.apk".to_string(), ..game.clone() };
+    let of = |id: &str| {
+        let app = Some(ForApp { id, here: None });
+        let host = &crate::os::RealHost;
+        let done = &mut |_: u64, _: Option<u64>| true;
+        execute_for(app, host, &planned, &theirs, &Site, &trial.dirs, &|_| panic!("opened"), &[], done)
+    };
+    assert!(detail(of("repo:izzyondroid/org.example.radio").unwrap_err()).contains("another app"));
+    assert_eq!(trial.asked(), ["info"]);
     let outcome = go(&game).unwrap();
     assert_eq!(outcome.file, Some(trial.folder().join("run")));
     let apks = trial.dirs.cache.join("apks");
@@ -417,8 +478,16 @@ fn an_install_that_was_stopped_leaves_no_app_behind() {
         let file = trial.root.join("game.apk");
         trial.says("open.waits", "");
         trial.asked();
-        let stopped =
-            install_with(&Nothing, &trial.dirs, Some(&trial.root), &asset(PACKAGE, SIGNER), &file, None, &mut going);
+        let stopped = install_with(
+            &Nothing,
+            &trial.dirs,
+            trial.place(),
+            listed(),
+            &asset(PACKAGE, SIGNER),
+            &file,
+            None,
+            &mut going,
+        );
         std::fs::remove_file(trial.root.join("open.waits")).unwrap();
         assert!(matches!(stopped, Err(Error::Cancelled)));
     };
@@ -463,11 +532,67 @@ fn stopping_a_second_install_leaves_the_first_alone() {
         since.get().is_none_or(|since| since.elapsed().as_millis() < 1500)
     };
     let stopped =
-        install_with(&Nothing, &trial.dirs, Some(&trial.root), &asset(PACKAGE, SIGNER), &file, None, &mut going);
+        install_with(&Nothing, &trial.dirs, trial.place(), listed(), &asset(PACKAGE, SIGNER), &file, None, &mut going);
     assert!(matches!(stopped, Err(Error::Cancelled)));
     assert_eq!(trial.asked(), ["info"], "it neither installed nor uninstalled");
     drop(first);
     trial.install(SIGNER).unwrap();
+}
+
+/// The person has Droidloom: new apps run in that, need no other engine, and stay in the one
+/// they are in.
+#[test]
+fn an_app_runs_in_droidloom_where_the_person_set_that_up() {
+    let trial = Trial::new("droidloom");
+    let old = trial.install(SIGNER).unwrap();
+    trial.asked();
+    let programs = DROIDLOOMS_PROGRAMS.map(|name| trial.root.join("bin").join(name));
+    a_program(&programs[0], "#!/bin/sh\n");
+    // Without `adb`, Teacake could not remove an app from it.
+    assert!(!has_droidloom(&trial.dirs));
+    a_program(&programs[1], "#!/bin/sh\n");
+    assert!(has_droidloom(&trial.dirs));
+    let opens = |trial: &Trial| trial.asked_whole().into_iter().find(|line| line.contains(" open ")).unwrap();
+    trial.install(SIGNER).unwrap();
+    assert!(opens(&trial).contains("--engine apk-starter"), "it stays where its saves are");
+    remove(&trial.dirs, &old).unwrap();
+    assert!(!trial.has_the_app());
+    trial.asked();
+
+    // Not one made for an Android that this one refuses.
+    let mut ancient = asset(PACKAGE, SIGNER);
+    ancient.info.as_mut().unwrap().android.as_mut().unwrap().target_sdk = Some(19);
+    assert_eq!(Engine::to_install_in(&trial.dirs, &trial.folder(), &ancient), Engine::ApkStarter);
+
+    std::fs::remove_dir_all(trial.root.join("flatpak")).unwrap();
+    let run = trial.install(SIGNER).unwrap();
+    let asked = trial.asked_whole();
+    assert!(!asked.iter().any(|line| line.contains("setup")), "{asked:?}");
+    assert!(asked.last().unwrap().ends_with("--engine droidloom --no-launch"), "{asked:?}");
+    assert!(started(&run));
+    assert_eq!(trial.asked_whole(), [format!("launch {PACKAGE} --engine droidloom")]);
+    trial.install(SIGNER).unwrap();
+    assert!(opens(&trial).contains("--engine droidloom"));
+
+    // Another program of APK Starter's is no reason not to remove it.
+    a_program(&trial.root.join("bin/apk-starter"), "#!/bin/sh\n");
+    assert!(stays_behind(&trial.dirs, &run).is_none());
+    trial.fails("uninstall", "install", "this needs adb");
+    assert!(detail(remove(&trial.dirs, &run).unwrap_err()).contains("adb") && run.is_file());
+    std::fs::remove_file(trial.root.join("uninstall.fails")).unwrap();
+    trial.asked();
+    remove(&trial.dirs, &run).unwrap();
+    assert_eq!(trial.asked_whole(), [format!("--json uninstall {PACKAGE} --engine droidloom")]);
+    assert!(!trial.folder().exists() && !trial.root.join("droidloom").join(PACKAGE).exists());
+
+    // With Droidloom gone there is nothing to ask, and that is said.
+    std::fs::remove_file(trial.root.join("bin/apk-starter")).unwrap();
+    let run = trial.install(SIGNER).unwrap();
+    std::fs::remove_file(&programs[0]).unwrap();
+    trial.asked();
+    assert!(stays_behind(&trial.dirs, &run).unwrap().starts_with("Droidloom had been removed"));
+    remove(&trial.dirs, &run).unwrap();
+    assert!(trial.asked().is_empty() && !trial.folder().exists());
 }
 
 /// Only Teacake's own build of the engine keeps apps apart.
@@ -531,12 +656,80 @@ fn what_is_not_the_app_that_was_asked_for_is_not_installed() {
         assert!(detail(trial.install(SIGNER).unwrap_err()).contains(why));
         assert_eq!(trial.asked(), ["info"], "nor is the engine fetched for it");
     }
-    assert_eq!(asked_for("https://f-droid.org/repo/org.example.mines_12.apk").as_deref(), Some(PACKAGE));
-    for bad in
-        ["https://f-droid.org/repo/..%2F_12.apk", "https://f-droid.org/repo/_12.apk", "https://f-droid.org/repo/a"]
-    {
-        assert_eq!(asked_for(bad), None, "{bad}");
+    let named = |url: &str| asked_for(&Asset { url: url.to_string(), ..asset(PACKAGE, "") });
+    assert_eq!(named("https://f-droid.org/repo/org.example.mines_12.apk").as_deref(), Some(PACKAGE));
+    for bad in [
+        "https://f-droid.org/repo/..%2F_12.apk",
+        "https://f-droid.org/repo/_12.apk",
+        "https://f-droid.org/repo/a",
+        MAKERS,
+    ] {
+        assert_eq!(named(bad), None, "{bad}");
     }
+}
+
+/// A repository's app is the one its id names, whatever its file is called.
+#[test]
+fn which_app_a_file_has_to_be_of_comes_from_what_was_asked_for() {
+    let trial = Trial::new("wanted");
+    let run = trial.install(SIGNER).unwrap();
+    let mines = Wanted::Package(PACKAGE.to_string());
+    let file = Asset { url: "https://apt.example/repo/mines-release.apk".to_string(), ..asset(PACKAGE, "") };
+    let of = |id: &str, here: Option<&Path>, file: &Asset| {
+        let here = here.map(entry_at);
+        wanted(&trial.dirs, Some(ForApp { id, here: here.as_ref() }), file)
+    };
+    assert_eq!(of("fdroid:org.example.mines", None, &file), mines);
+    assert_eq!(of("repo:izzyondroid/org.example.mines", None, &file), mines);
+    assert_eq!(wanted(&trial.dirs, None, &asset(PACKAGE, "")), mines, "by F-Droid's name for it");
+    let makers = Asset { url: MAKERS.to_string(), ..file };
+    assert_eq!(of("github:example/mines", None, &makers), Wanted::ItsOwn, "its name says nothing");
+    assert_eq!(of("github:example/mines", Some(&run), &makers), Wanted::SameAs(PACKAGE.to_string()));
+    // (It was an AppImage before.)
+    let elsewhere = trial.dirs.applications.join("mines.AppImage");
+    assert_eq!(of("github:example/mines", Some(&elsewhere), &makers), Wanted::ItsOwn);
+}
+
+/// No signed list says who made a project's own file. The first is trusted, and from then on
+/// only whoever signed that one.
+#[test]
+fn a_projects_own_app_is_updated_only_by_whoever_signed_the_first() {
+    let trial = Trial::new("makers");
+    // Not without knowing who signed it, nor as nothing at all.
+    let unsigned = r#""signature":{"valid":false,"reason":"no signature"},"#;
+    let broken = &signed_by(&[SIGNER]).replace("true", "false");
+    for signature in ["", unsigned, broken, &signed_by(&[]), &signed_by(&["not a checksum"])] {
+        assert!(detail(trial.install_makers(None, signature).unwrap_err()).contains("who signed"), "{signature}");
+        assert_eq!(trial.asked(), ["info"], "nor is the engine fetched for it");
+    }
+    trial.says(
+        "info.says",
+        &info("../../elsewhere", true, true).replace("\"compatible\"", &(signed_by(&[SIGNER]) + "\"compatible\"")),
+    );
+    assert!(detail(trial.install_makers_as_said(None).unwrap_err()).contains("which app it is"));
+    assert_eq!(trial.asked(), ["info"]);
+
+    let run = trial.install_makers(None, &signed_by(&[SIGNER])).unwrap();
+    assert_eq!(run, trial.folder().join("run"));
+    assert_eq!(std::fs::read_to_string(trial.folder().join("signer")).unwrap(), SIGNER);
+    trial.asked();
+    for here in [Some(run.as_path()), None] {
+        assert!(detail(trial.install_makers(here, &signed_by(&[OTHER])).unwrap_err()).contains("isn't signed by"));
+        assert_eq!(trial.asked(), ["info"], "Teacake would have installed it");
+    }
+    trial.install_makers(Some(&run), &signed_by(&[SIGNER])).unwrap();
+    // Another app under the same project's name does not come in as its update.
+    trial.asked();
+    let other =
+        info("org.example.other", true, true).replace("\"compatible\"", &(signed_by(&[SIGNER]) + "\"compatible\""));
+    trial.says("info.says", &other);
+    assert!(detail(trial.install_makers_as_said(Some(&run)).unwrap_err()).contains("another app"));
+    assert_eq!(trial.asked(), ["info"]);
+    // Nor does the project's copy take the place of a repository's that somebody else signed.
+    remove(&trial.dirs, &run).unwrap();
+    trial.says("info.says", &info(PACKAGE, true, true));
+    trial.install(OTHER).unwrap();
+    assert!(trial.install_makers(None, &signed_by(&[SIGNER])).is_err());
 }
 
 /// Teacake then installs the official engine and says that all is well.
@@ -722,4 +915,171 @@ fn teacake_is_fetched_once_and_only_as_it_was_pinned() {
     std::fs::remove_file(own).unwrap();
     a_program(&trial.root.join("bin/teacake"), &TEACAKE.replace("@HERE@", &trial.root.display().to_string()));
     trial.install_from(&Nothing, Some(newer), SIGNER).unwrap();
+}
+
+/// An app the person has in Droidloom by other means is theirs: nothing goes over it, and
+/// nothing here would later take it away.
+#[test]
+fn an_app_that_is_in_droidloom_already_is_left_alone() {
+    let trial = Trial::new("theirs");
+    trial.has_droidlooms_programs();
+    let theirs = trial.root.join("droidloom").join(PACKAGE);
+    std::fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    std::fs::write(&theirs, "").unwrap();
+    for refused in [trial.install(SIGNER), trial.install_makers(None, &signed_by(&[SIGNER]))] {
+        assert!(detail(refused.unwrap_err()).contains("in Droidloom already"));
+    }
+    assert!(theirs.exists() && !trial.folder().exists());
+    assert_eq!(trial.asked(), ["info", "info"]);
+    // Nor is anything installed where that cannot be found out.
+    std::fs::remove_file(&theirs).unwrap();
+    trial.fails("list", "engine_start", "Droidloom did not start");
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("did not start"));
+    std::fs::remove_file(trial.root.join("list.fails")).unwrap();
+
+    // One that this was installing when it was cut off is not somebody's: it goes on, for
+    // whoever signed that one. (And it was not taken out: what may be saved there cannot be
+    // seen.)
+    trial.fails("open", "install", "no");
+    trial.asked();
+    assert!(trial.install(SIGNER).is_err());
+    assert_eq!(trial.asked(), ["info", "open"]);
+    assert!(theirs.exists() && !trial.folder().exists());
+    std::fs::remove_file(trial.root.join("open.fails")).unwrap();
+    assert!(detail(trial.install(OTHER).unwrap_err()).contains("in Droidloom already"));
+    trial.install(SIGNER).unwrap();
+    // Once it is in, the note of it is gone.
+    std::fs::remove_dir_all(trial.folder()).unwrap();
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("in Droidloom already"));
+}
+
+/// Without Landlock Teacake's own engine runs apps all the same, kept apart from nothing.
+#[test]
+fn where_apps_are_not_kept_apart_none_is_installed_outside_droidloom() {
+    let trial = Trial::new("open");
+    trial.says("no-landlock", "");
+    assert!(detail(trial.install(SIGNER).unwrap_err()).contains("apart from your files"));
+    assert_eq!(trial.asked(), ["info"], "nor is the engine fetched for it");
+    trial.has_droidlooms_programs();
+    trial.install(SIGNER).unwrap();
+}
+
+/// What was saved in an app that is gone is not for whoever calls their app the same.
+#[test]
+fn a_projects_app_does_not_get_what_another_of_its_name_saved() {
+    for kind in ["data", "sandbox"] {
+        let trial = Trial::new(kind);
+        let saved = trial.root.join(".var/app/io.github.Jimbambuli.ApkStarter/data").join(kind).join(PACKAGE);
+        std::fs::create_dir_all(&saved).unwrap();
+        let refused = trial.install_makers(None, &signed_by(&[SIGNER])).unwrap_err();
+        assert!(detail(refused).contains("still here"));
+        assert!(!trial.asked().contains(&"open".to_string()));
+        // A signed list says whose the name is.
+        let run = trial.install(SIGNER).unwrap();
+        // And an app that is here has its own.
+        trial.install_makers(Some(&run), &signed_by(&[SIGNER])).unwrap();
+        remove(&trial.dirs, &run).unwrap();
+        std::fs::remove_dir_all(saved).unwrap();
+        trial.install_makers(None, &signed_by(&[SIGNER])).unwrap();
+    }
+}
+
+/// The catalog is told which apps of the library are Android's, and what each is in.
+#[test]
+fn the_android_apps_of_the_library_are_known_with_their_engine() {
+    let trial = Trial::new("known");
+    let run = trial.install(SIGNER).unwrap();
+    let library: crumpet_fetch::library::Library = serde_json::from_value(serde_json::json!({"library": [
+        {"id": "github:example/mines", "name": "Mines", "version": "1", "path": run, "file": "mines-1.apk"},
+        {"id": "github:example/lamp", "name": "Lamp", "version": "1", "path": "/apps/lamp"},
+        {"id": "flathub:org.example.Tern", "name": "Tern", "version": "1", "label": "Flatpak"}]}))
+    .unwrap();
+    let known = |droidloom| {
+        let (id, package) = ("github:example/mines".to_string(), PACKAGE.to_string());
+        [crumpet_fetch::catalog::AndroidHere { id, package, file: "mines-1.apk".to_string(), droidloom }]
+    };
+    assert_eq!(here(&trial.dirs, &library), known(false));
+    std::fs::write(trial.folder().join("engine"), DROIDLOOM).unwrap();
+    assert_eq!(here(&trial.dirs, &library), known(true));
+    // One that the library brought from another device is named, and as one that is not here.
+    let brought: crumpet_fetch::library::Library = serde_json::from_value(serde_json::json!({"library": [
+        {"id": "github:example/mines", "name": "Mines", "version": "1", "label": "APK · Universal"},
+        {"id": "github:example/lamp", "name": "Lamp", "version": "1", "label": "AppImage · x86_64"}]}))
+    .unwrap();
+    let ids = |dirs: &Dirs| here(dirs, &brought).into_iter().map(|app| (app.id, app.package)).collect::<Vec<_>>();
+    assert_eq!(ids(&trial.dirs), [("github:example/mines".to_string(), String::new())]);
+}
+
+/// Removing an app that a version made for Linux took the place of removes the Android one.
+#[test]
+fn an_android_app_left_behind_goes_with_the_app() {
+    let trial = Trial::new("behind");
+    let run = trial.install(SIGNER).unwrap();
+    let new = trial.dirs.applications.join("new.AppImage");
+    std::fs::write(&new, "new").unwrap();
+    let mut library: crumpet_fetch::library::Library = serde_json::from_value(serde_json::json!({"library": [
+        {"id": "github:example/mines", "name": "Mines", "version": "2", "path": new, "store_managed": true,
+         "left_behind": [run]}]}))
+    .unwrap();
+    let entry = library.remove("github:example/mines").unwrap();
+    // Where Teacake cannot, nothing is taken for removed.
+    trial.fails("uninstall", "engine_start", "it did not start");
+    assert!(!crate::install::remove_app(&trial.dirs, &library, &entry));
+    assert!(new.exists() && run.exists() && is_still_here(&trial.dirs, &library, &entry));
+    // (Asked before the entry is out of the library, the answer is the same.)
+    let itself = crumpet_fetch::library::InstalledApp {
+        path: Some(run.to_string_lossy().to_string()),
+        left_behind: Vec::new(),
+        ..entry.clone()
+    };
+    let whole = crumpet_fetch::library::Library { library: vec![itself.clone()], ..Default::default() };
+    assert!(is_still_here(&trial.dirs, &whole, &itself));
+    std::fs::remove_file(trial.root.join("uninstall.fails")).unwrap();
+    std::fs::write(trial.root.join("has").join(PACKAGE), "").unwrap();
+    assert!(crate::install::remove_app(&trial.dirs, &library, &entry));
+    assert!(!is_still_here(&trial.dirs, &library, &entry));
+    assert!(!new.exists() && !run.exists() && !trial.has_the_app());
+}
+
+/// What was left behind in an Applications folder that is not this one is not Teacake's to
+/// remove here, and does not keep the app itself from being removed.
+#[test]
+fn an_android_app_of_another_applications_folder_does_not_hold_a_removal_up() {
+    let trial = Trial::new("elsewhere");
+    let other = trial.root.join("old-home/Applications/Android").join(PACKAGE).join("run");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "run").unwrap();
+    std::fs::create_dir_all(&trial.dirs.applications).unwrap();
+    let new = trial.dirs.applications.join("new.AppImage");
+    std::fs::write(&new, "new").unwrap();
+    let mut library: crumpet_fetch::library::Library = serde_json::from_value(serde_json::json!({"library": [
+        {"id": "github:example/mines", "name": "Mines", "version": "2", "path": new, "store_managed": true,
+         "left_behind": [other]}]}))
+    .unwrap();
+    let entry = library.remove("github:example/mines").unwrap();
+    assert!(crate::install::remove_app(&trial.dirs, &library, &entry));
+    assert!(!new.exists() && other.exists());
+}
+
+/// Who signed the copy that is here is asked once no other install of it is under way: that
+/// one may just be writing it down.
+#[test]
+fn an_install_that_waited_looks_again_at_who_signed_the_other() {
+    let trial = Trial::new("waited");
+    std::fs::create_dir_all(runner_home(&trial.dirs)).unwrap();
+    let other = crumpet_fetch::turn::Turn::now(&runner_home(&trial.dirs).join(PACKAGE)).unwrap();
+    std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| trial.install(SIGNER));
+        // (It has read the file, and what comes next is its turn.)
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !std::fs::read_to_string(trial.root.join("asked")).is_ok_and(|asked| asked.contains(" info ")) {
+            assert!(std::time::Instant::now() < until, "it never asked");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        write_start(&trial.dirs, Path::new("/teacake"), &trial.folder(), Engine::ApkStarter, PACKAGE, OTHER).unwrap();
+        drop(other);
+        assert!(detail(waiting.join().unwrap().unwrap_err()).contains("isn't signed by"));
+    });
+    assert!(!trial.asked().contains(&"open".to_string()));
 }
