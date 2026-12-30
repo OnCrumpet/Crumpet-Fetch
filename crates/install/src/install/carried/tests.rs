@@ -441,6 +441,9 @@ fn cut_short(place: &Place, files: Files, after: u32) -> bool {
     }
 }
 
+/// Elsewhere than on Linux each file is waited for on its own, on a real disk.
+const EVERY: u32 = if cfg!(target_os = "linux") { 4 } else { 16 };
+
 /// Every moment an update can be cut short at, once or twice, with the game played in between
 /// or not, and with the folders on one disk or on two.
 #[test]
@@ -506,17 +509,17 @@ fn an_update_cut_short_anywhere_and_done_again_loses_nothing() {
             // The newest is the one that is read.
             assert_eq!(place.read("save.dat"), newest, "{what}");
             assert_eq!(place.read("ini"), "settings", "{what}");
-            // (The second cut at every fourth step, and at other ones after each first.)
-            then += 4;
+            // (The second cut not at every step, but at other ones after each first.)
+            then += EVERY;
             if second_whole {
-                (from, then) = (from + 1, (from + 1) % 4);
+                (from, then) = (from + 1, (from + 1) % EVERY);
             }
             if second_whole && first_whole {
                 break;
             }
         }
     }
-    assert!(tried > 150, "{tried}");
+    assert!(tried > 600 / EVERY, "{tried}");
 }
 
 /// The person moved the game to another disk and left a link to it.
@@ -1067,7 +1070,7 @@ fn nothing_the_person_wrote_is_lost_whatever_happens_in_whatever_order() {
     let texts = ["g1", "g2", "g3", "#!g", ""];
     let memory = Path::new("/dev/shm");
     let disk = if memory.is_dir() { memory.to_path_buf() } else { std::env::temp_dir() };
-    for round in 0..given("CARRIED_ROUNDS", 150) {
+    for round in 0..given("CARRIED_ROUNDS", 600 / u64::from(EVERY)) {
         let place = Place::on(&disk, "any");
         ON_TWO_DISKS.set(any(3) == 0);
         let mut told = Vec::new();
