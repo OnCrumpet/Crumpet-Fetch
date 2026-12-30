@@ -343,6 +343,15 @@ pub struct ArtistPage {
     pub songs: Vec<Card>,
 }
 
+impl ArtistPage {
+    /// How many albums they made: singles and the like are in [`ArtistPage::albums`] too, and
+    /// "22 albums" of somebody who made nine would be wrong.
+    pub fn how_many_albums(&self) -> usize {
+        let short = |card: &&Card| matches!(card.kind, Some(Kind::Single | Kind::Ep | Kind::Remix));
+        self.albums.iter().filter(|card| !short(card)).count()
+    }
+}
+
 /// `None` where the list does not have the artist, or Family mode leaves them out.
 pub fn artist(list: &List, theirs: &Theirs, ask: &Ask, id: Id) -> Option<ArtistPage> {
     let artist = list.artist_by_id(id).filter(|artist| !theirs.leaves_out_artist(artist))?;

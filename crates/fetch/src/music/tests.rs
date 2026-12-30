@@ -489,6 +489,8 @@ fn a_page_has_the_services_that_are_on_and_those_with_the_album_first() {
 
     let page = front::artist(&list, &Theirs::default(), &ask(), id(PUNK)).unwrap();
     assert_eq!(names(&page.albums), ["Get Lucky", "Alive 2007", "Discovery"]);
+    // (The first is a single.)
+    assert_eq!(page.how_many_albums(), 2);
     assert_eq!(names(&page.songs), ["One More Time", "Get Lucky"]);
     assert_eq!(page.songs[0].opens, Opens::Album(id(DISCOVERY)));
     assert_eq!(front::artist(&list, &Theirs::default(), &ask(), id(DISCOVERY)), None);
@@ -672,13 +674,19 @@ impl Http for Wikis {
                 "Q2": { "id": "Q2", "claims": { "P18": photo("Unknown.jpg") } },
                 "Q3": { "id": "Q3", "claims": { "P18": photo("Elsewhere.jpg") } },
                 "Q4": { "id": "Q4", "claims": {} },
+                "Q5": { "id": "Q5", "claims": { "P18": photo("Older.jpg") } },
+                "Q6": { "id": "Q6", "claims": { "P18": photo("Hidden.jpg") } },
             } })
         } else if url.contains("commons.wikimedia.org") {
+            // (Both of Wikimedia's: the second is what Commons said on 2026-12-30.)
             let at = "https://upload.wikimedia.org/thumb/x.jpg";
+            let small = "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/65/x.jpg/500px-x.jpg?utm_source=x";
             serde_json::json!({ "query": { "pages": [
-                picture("File:Punk.jpg", at, "CC BY-SA 4.0"),
+                picture("File:Punk.jpg", small, "CC BY-SA 4.0"),
+                picture("File:Older.jpg", at, "CC0"),
                 picture("File:Unknown.jpg", at, ""),
-                picture("File:Elsewhere.jpg", "https://example.org/x.jpg", "CC0"),
+                picture("File:Elsewhere.jpg", "https://upload.wikimedia.org.example.org/x.jpg", "CC0"),
+                picture("File:Hidden.jpg", "https://example.org\\\\.wikimedia.org/x.jpg", "CC0"),
             ] } })
         } else if url.contains("de.wikipedia.org/api") {
             serde_json::json!({ "type": "standard", "title": "Daft Punk", "extract": "Ein Duo aus Paris." })
@@ -700,9 +708,9 @@ impl Http for Wikis {
 fn a_photo_comes_with_its_licence_or_not_at_all() {
     let folder = Folder::new("photos");
     let wikis = Wikis(Mutex::default(), None);
-    let items: Vec<String> = ["Q1", "Q2", "Q3", "Q4"].map(String::from).to_vec();
+    let items: Vec<String> = ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"].map(String::from).to_vec();
     let found = about::portraits(&wikis, &folder.ask(), &items).unwrap();
-    assert_eq!(found.keys().collect::<Vec<_>>(), ["Q1"]);
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["Q1", "Q5"]);
     assert_eq!(found["Q1"].credit(), "Jane Doe, CC BY-SA 4.0");
     assert_eq!(found["Q1"].licence_url, "https://creativecommons.org/licenses/by-sa/4.0");
     // Asked again, the answers are still here.
