@@ -179,7 +179,7 @@ pub fn folder_for_app(dirs: &Dirs, id: &str, here: Option<&InstalledApp>) -> Pat
 }
 
 /// A name as a folder's: small letters, digits, `-` and `.`, and no longer than `most`.
-fn as_folder(name: &str, most: usize) -> String {
+pub(crate) fn as_folder(name: &str, most: usize) -> String {
     let safe: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '.' { c.to_ascii_lowercase() } else { '-' })
@@ -188,7 +188,7 @@ fn as_folder(name: &str, most: usize) -> String {
     safe.trim_matches(|c| c == '-' || c == '.').to_string()
 }
 
-fn short_sum(text: &str) -> String {
+pub(crate) fn short_sum(text: &str) -> String {
     use sha2::{Digest, Sha256};
     crumpet_fetch::http::hex(&Sha256::digest(text.as_bytes()))[..10].to_string()
 }

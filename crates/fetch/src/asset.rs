@@ -73,6 +73,17 @@ pub enum Format {
     AiModel,
     /// One made after the app that would open it here, which may not read it yet.
     NewerAiModel,
+    /// A Windows program on one of Scoop's lists, installed by Scoop.
+    ScoopPackage,
+    /// A program for the command line, installed by Homebrew on Linux.
+    BrewFormula,
+    /// The files of a font, put among the person's own.
+    Font,
+    /// A newer version of an app that is on this Mac, as its maker signed it.
+    MacUpdate,
+    /// The same, where its maker wants the person to choose the step up (see
+    /// `source::sparkle::Offer::asks`).
+    MacUpgrade,
 }
 
 impl Format {
@@ -111,6 +122,10 @@ impl Format {
             Format::Extension => "App add-on",
             Format::ServerApp => "Server app",
             Format::AiModel | Format::NewerAiModel => "AI model",
+            Format::ScoopPackage => "Scoop package",
+            Format::BrewFormula => "Homebrew package",
+            Format::Font => "Font",
+            Format::MacUpdate | Format::MacUpgrade => "Update from its maker",
         }
     }
 
@@ -118,7 +133,7 @@ impl Format {
     pub fn implied_os(self) -> Option<Os> {
         Some(match self {
             Format::Apk | Format::ApkBundle => Os::Android,
-            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage => Os::Windows,
+            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage | Format::ScoopPackage => Os::Windows,
             Format::Deb
             | Format::Rpm
             | Format::AppImage
@@ -131,8 +146,9 @@ impl Format {
             | Format::SnapStore
             | Format::Click
             | Format::ServerApp
+            | Format::BrewFormula
             | Format::FlathubApp => Os::Linux,
-            Format::Dmg | Format::MacPkg => Os::MacOs,
+            Format::Dmg | Format::MacPkg | Format::MacUpdate | Format::MacUpgrade => Os::MacOs,
             Format::Ipa => Os::Ios,
             Format::Archive
             | Format::Binary
@@ -145,7 +161,8 @@ impl Format {
             | Format::AddOn
             | Format::Extension
             | Format::AiModel
-            | Format::NewerAiModel => return None,
+            | Format::NewerAiModel
+            | Format::Font => return None,
         })
     }
 }

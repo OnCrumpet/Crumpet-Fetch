@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 pub mod amazon;
 pub(crate) mod appimage;
 pub mod aur;
+pub mod brew;
 mod browser;
 mod bundle;
 mod click;
@@ -27,6 +28,7 @@ pub mod epic;
 pub mod finish;
 mod flatpak;
 mod flatpak_size;
+pub mod fonts;
 mod game_folder;
 pub mod gog;
 pub mod journal;
@@ -37,10 +39,13 @@ pub mod msi;
 pub mod package;
 pub mod providers;
 mod remove;
+pub mod scoop;
 mod signature;
+pub mod sparkle;
 pub mod stage;
 mod start_menu;
 mod steam_devices;
+pub mod unpacked;
 
 pub use appimage::*;
 pub use browser::*;
@@ -166,16 +171,33 @@ pub fn is_kernel_package(name: &str) -> bool {
 pub fn unattended(plan: &InstallPlan) -> bool {
     match plan.action {
         Action::PlaceAppImage
+        | Action::PlaceArchive
+        | Action::PlaceFont
+        | Action::UpdateMacApp
         | Action::Flatpak
         | Action::FlatpakBundle
         | Action::Click
         | Action::WebApp
         | Action::RunSilently => true,
         Action::RunCommand => {
-            plan.command.as_deref().is_some_and(|command| command.split_whitespace().next() != Some("sudo"))
+            // (Homebrew and Scoop are set up first where they are missing, as after a move to
+            // another computer: Homebrew asks for the password then.)
+            plan.command.as_deref().is_some_and(|command| match command.split_whitespace().next() {
+                Some("sudo") => false,
+                Some("brew") => brew::is_set_up(),   // (not shown)
+                Some("scoop") => scoop::is_set_up(), // (not shown)
+                _ => true,
+            })
         }
         _ => false,
     }
+}
+
+/// Can the update of `here` finish with nobody there? As [`unattended`]; and an archive in
+/// which nothing was found to start went to the person's downloads, and another would only
+/// be put beside it.
+pub fn unattended_update(plan: &InstallPlan, here: &crumpet_fetch::library::InstalledApp) -> bool {
+    unattended(plan) && (plan.action != Action::PlaceArchive || here.store_managed)
 }
 
 /// The plan for a file the store would not install here: fetch it, check it, and show
@@ -348,6 +370,26 @@ fn execute_step(
     if plan.action == Action::RunCommand {
         // The command is one this store built from a checked name: words, no quoting.
         let command = plan.command.clone().unwrap_or_default();
+        // (Scoop and Homebrew are set up where they are not there yet, and asked again
+        // about a program they have: more than one command.)
+        // (A made-up computer has neither, and is asked as it is for the rest.)
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let own = match words[..] {
+            ["scoop" | "brew", "install", _] if !host.is_this_computer() => {
+                let ended = host.stream(words[0], &words[1..], &mut |line| journal::note_said(words[0], line));
+                Some(ended.and_then(|code| match code {
+                    0 => Ok(()),
+                    code => Err(crate::said::not_installed(words[0], &code.to_string())),
+                }))
+            }
+            ["scoop", "install", key] => Some(scoop::install(http, dirs, key, progress)), // (not shown)
+            ["brew", "install", name] => Some(brew::install(http, dirs, name, progress)), // (not shown)
+            _ => None,
+        };
+        if let Some(done) = own {
+            done?;
+            return Ok(Outcome { message: "Installed.".to_string(), ..Outcome::default() });
+        }
         let mut words = command.split_whitespace();
         let (program, rest): (PathBuf, Vec<&str>) = match words.next() {
             // "sudo" stands for "as administrator": the desktop's own prompt does that here.
@@ -403,6 +445,30 @@ fn execute_step(
             flatpak_app: None,
             package: None,
             source: None,
+        });
+    }
+    if matches!(plan.action, Action::UpdateMacApp | Action::UpgradeMacApp) {
+        let id = app.and_then(|app| crumpet_fetch::model::AppId::parse(app.id));
+        let id = id.filter(|id| id.source == crumpet_fetch::model::SourceKind::Sparkle);
+        let id = id.ok_or_else(|| Error::Unsupported("It was not said which app to update.".to_string()))?; // (not shown)
+                                                                                                            // (A made-up Mac's apps are not looked for among this one's.)
+        if !host.is_this_computer() {
+            return Err(sparkle::only_on_a_mac());
+        }
+        let asked = sparkle::Asked { url: &asset.url, knowing: plan.action == Action::UpgradeMacApp };
+        let message = match sparkle::update(http, dirs, &id.key, &asked, progress)? {
+            true => "Signature verified. Updated.",
+            false => crumpet_fetch::catalog::NEWEST_HERE,
+        };
+        return Ok(Outcome { message: message.to_string(), ..Outcome::default() });
+    }
+    if plan.action == Action::PlaceFont {
+        let folder = fonts::install(http, dirs, &asset.url, progress)?;
+        return Ok(Outcome {
+            message: "Checksum verified. Installed. Apps you open from now on can use it.".to_string(),
+            file: Some(folder),
+            store_managed: true,
+            ..Outcome::default()
         });
     }
     if plan.action == Action::BuildFromAur {
@@ -742,26 +808,77 @@ fn execute_step(
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755))?;
             }
-            std::fs::create_dir_all(&dirs.applications)?;
-            let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
-            let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
-            let target = appimage::place_of_program(&dirs.applications, &safe_file_name(&asset.name), mine);
-            // (Between two disks a file cannot be renamed.)
-            if std::fs::rename(&dest, &target).is_err() {
-                let copied = appimage::copy_into_place(&dest, &target);
-                let _ = std::fs::remove_file(&dest);
-                copied?;
+            put_appimage(app, dirs, &dest, &safe_file_name(&asset.name), verified)
+        }
+        Action::PlaceArchive => {
+            let known_as = app.map(|app| app.id).unwrap_or(&asset.url);
+            let here = app.and_then(|app| app.here);
+            let folder = unpacked::folder_for_app(dirs, known_as, here);
+            // What the program may be called: as its project is, or as the archive.
+            let project = known_as.rsplit(['/', ':']).next().unwrap_or_default();
+            let done = unpacked::install(dirs, &dest, &folder, &[project, &asset.name], progress);
+            match done {
+                Ok(unpacked::Unpacked::Ready(run)) => {
+                    let _ = std::fs::remove_file(&dest);
+                    crumpet_fetch::library::on_disk(&run);
+                    Ok(Outcome {
+                        message: format!("{verified}Installed to {}", folder.display()),
+                        file: Some(run),
+                        store_managed: true,
+                        flatpak_app: None,
+                        package: None,
+                        source: None,
+                    })
+                }
+                Ok(unpacked::Unpacked::AppImage(file)) => {
+                    let _ = std::fs::remove_file(&dest);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?;
+                    }
+                    // Its name has no version in it that could be told: the archive's has.
+                    let name = safe_file_name(&asset.name);
+                    let stem = unpacked::without_ending(&name);
+                    let placed = put_appimage(app, dirs, &file, &format!("{stem}.AppImage"), verified);
+                    unpacked::clear_work(&folder);
+                    placed
+                }
+                // Nothing in it to start. One that is installed stays as it is; for the
+                // rest, what was fetched is the person's to look at.
+                Ok(unpacked::Unpacked::NoProgram) if here.is_some_and(|here| here.store_managed) => {
+                    let _ = std::fs::remove_file(&dest);
+                    Err(Error::Unsupported(
+                        "The new version has no program in it that Crumpet Market can start. The one you have was left as it is."
+                            .to_string(),
+                    ))
+                }
+                Ok(unpacked::Unpacked::NoProgram) => {
+                    std::fs::create_dir_all(&dirs.downloads)?;
+                    let kept = free_name(&dirs.downloads, &safe_file_name(&asset.name));
+                    if std::fs::rename(&dest, &kept).is_err() {
+                        let copied = std::fs::copy(&dest, &kept);
+                        let _ = std::fs::remove_file(&dest);
+                        copied?;
+                    }
+                    let _ = open(&dirs.downloads);
+                    Ok(Outcome {
+                        message: format!(
+                            "{verified}There is no program in it that Crumpet Market can start. Saved to {}",
+                            kept.display()
+                        ),
+                        file: Some(kept),
+                        store_managed: false,
+                        flatpak_app: None,
+                        package: None,
+                        source: None,
+                    })
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_file(&dest);
+                    Err(e)
+                }
             }
-            // There for good before anything is said to be installed.
-            crumpet_fetch::library::on_disk(&target);
-            Ok(Outcome {
-                message: format!("{verified}Installed to {}", target.display()),
-                file: Some(target),
-                store_managed: true,
-                flatpak_app: None,
-                package: None,
-                source: None,
-            })
         }
         Action::SystemPackage => {
             let tool =
@@ -936,6 +1053,9 @@ fn execute_step(
         }
         Action::ShowCommand
         | Action::RunCommand
+        | Action::PlaceFont
+        | Action::UpdateMacApp
+        | Action::UpgradeMacApp
         | Action::BuildFromAur
         | Action::WebApp
         | Action::Flatpak
@@ -949,6 +1069,30 @@ fn execute_step(
         | Action::ServerApp
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
+}
+
+/// Put an AppImage, fetched and checked, where the person's programs are.
+fn put_appimage(app: Option<ForApp>, dirs: &Dirs, from: &Path, name: &str, verified: &str) -> Result<Outcome> {
+    std::fs::create_dir_all(&dirs.applications)?;
+    let mine = app.and_then(|app| app.here).filter(|here| here.store_managed);
+    let mine = mine.and_then(|here| here.path.as_deref()).map(Path::new);
+    let target = appimage::place_of_program(&dirs.applications, name, mine);
+    // (Between two disks a file cannot be renamed.)
+    if std::fs::rename(from, &target).is_err() {
+        let copied = appimage::copy_into_place(from, &target);
+        let _ = std::fs::remove_file(from);
+        copied?;
+    }
+    // There for good before anything is said to be installed.
+    crumpet_fetch::library::on_disk(&target);
+    Ok(Outcome {
+        message: format!("{verified}Installed to {}", target.display()),
+        file: Some(target),
+        store_managed: true,
+        flatpak_app: None,
+        package: None,
+        source: None,
+    })
 }
 
 /// A `.torrent` file a source published with its SHA-256: fetched by Crumpet Market and
@@ -990,8 +1134,9 @@ fn staged_for(folder: &Path, asset: &Asset) -> PathBuf {
 /// Where the file for this install is fetched to. Most go to the downloads folder,
 /// where the person finds them. Some are only parcels, kept in Crumpet Market's own folder and
 /// thrown away afterwards: a Flatpak bundle (Flatpak copies the app out of it), a
-/// package file for the system's package manager, an AI model (moved to where the app that
-/// runs it keeps its own), and an APK about to be installed. The downloads folder there is storage other apps may write to (on
+/// package file for the system's package manager, an archive that is unpacked, an AI model
+/// (moved to where the app that runs it keeps its own), and an APK about to be installed.
+/// The downloads folder there is storage other apps may write to (on
 /// Android 7 to 10, any app allowed at shared storage), and a file swapped between
 /// its check and Android's installer would be installed in its place; nothing else
 /// can write where Crumpet Market keeps its own. A package file is installed as
@@ -1000,6 +1145,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
     match plan.action {
         Action::FlatpakBundle => dirs.cache.join("bundles"),
         Action::SystemPackage | Action::Click => dirs.cache.join("packages"),
+        Action::PlaceArchive => dirs.cache.join("archives"),
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         Action::AiModel => dirs.cache.join("models"),                                       // (not shown)
         Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
@@ -1012,7 +1158,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
     click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
-    for folder in ["bundles", "apks", "packages", "models"].map(|name| dirs.cache.join(name)) {
+    for folder in ["bundles", "apks", "packages", "archives", "models"].map(|name| dirs.cache.join(name)) {
         // (not shown)
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let file = entry.path();

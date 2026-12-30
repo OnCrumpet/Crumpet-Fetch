@@ -3,31 +3,40 @@
 
 pub mod addons;
 pub mod amazon;
+pub mod appimagehub;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod debget;
 pub mod epic;
 pub mod extensions;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
+pub mod fonts;
 pub mod forgejo;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod hosts;
 pub mod huggingface;
+pub mod kept_list;
 pub mod launchers;
+pub mod linuxbrew;
 pub mod live;
 pub mod msstore;
+pub mod obtainium;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod scoop;
 pub mod servers;
 pub mod signed;
 pub mod snap;
+pub mod sparkle;
 pub mod steam;
 pub mod system;
 pub mod torrent;
@@ -301,6 +310,13 @@ pub trait Source: Send + Sync {
     /// them already, or that names none.
     fn addresses(&self, _key: &str) -> Vec<String> {
         Vec::new()
+    }
+
+    /// What a project calls each of its releases, beside the release's version: a list that
+    /// points at the project may tell the releases of its app by that. As many as it was
+    /// `among`, at least. Empty where none has a name.
+    fn release_titles(&self, _key: &str, _among: usize) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
     }
 
     /// What each of these costs now, for a watch on prices: the key, the price as the

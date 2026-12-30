@@ -270,6 +270,9 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         // (Many an add-on is called by an everyday word: Cell, Details, Quartz.)
         SourceKind::Own | SourceKind::Retro | SourceKind::AddOns | SourceKind::Extensions => false,
         SourceKind::HuggingFace => used_by(10_000),
+        // Anyone's app of any name, with no word of who uses it; and fonts have the
+        // names of everything there is.
+        SourceKind::AppImageHub | SourceKind::Fonts => false,
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
@@ -481,6 +484,12 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Repo
         | SourceKind::Retro
         | SourceKind::FlatpakStore
+        | SourceKind::Scoop
+        | SourceKind::AppImageHub
+        | SourceKind::DebGet
+        | SourceKind::Obtainium
+        | SourceKind::Fonts
+        | SourceKind::Sparkle
         | SourceKind::Recipe => return UNKNOWN_POPULARITY,
     };
     match app.popularity {

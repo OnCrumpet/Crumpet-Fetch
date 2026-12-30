@@ -27,6 +27,7 @@ pub fn keeper(action: &Action) -> Keeper {
     match action {
         Action::ShowCommand | Action::OpenStore | Action::OpenLauncher | Action::Torrent => Keeper::Nobody,
         Action::RunCommand | Action::BuildFromAur | Action::Click => Keeper::System,
+        Action::UpdateMacApp | Action::UpgradeMacApp => Keeper::System,
         _ => Keeper::Library,
     }
 }
@@ -36,10 +37,12 @@ pub fn keeper(action: &Action) -> Keeper {
 /// there afterwards. Asked of the system instead, it was not: winget's list did not
 /// name it, and the installed app was forgotten, its page offering Install again
 /// (Windows Server, the same session; Windows 11, after a restart). Its removal
-/// from the library has winget uninstall it.
+/// from the library has winget uninstall it. Scoop's and Homebrew's likewise: neither is
+/// the system's, and no list of the system's names what they installed.
 pub fn keeper_of(action: &Action, source: crumpet_fetch::model::SourceKind) -> Keeper {
+    use crumpet_fetch::model::SourceKind as S;
     match (keeper(action), source) {
-        (Keeper::System, crumpet_fetch::model::SourceKind::Winget) => Keeper::Library,
+        (Keeper::System, S::Winget | S::Scoop | S::Homebrew) => Keeper::Library,
         (keeper, _) => keeper,
     }
 }
@@ -107,13 +110,15 @@ pub fn finish(done: Done) -> Finished {
     let mut message = None;
     // The file of the version before, where the store placed it and this one is another.
     // Never a Windows program: beside what starts it is its whole Windows, with what
-    // the person saved in it. That goes only when they remove the app.
+    // the person saved in it. That goes only when they remove the app. Nor what was
+    // unpacked from an archive, for the same reason.
     let old = |file: &PathBuf| {
         done.before
             .filter(|before| before.store_managed)
             .and_then(|before| before.path.as_ref())
             .map(PathBuf::from)
             .filter(|old| old != file && !crate::winrun::is_launcher(old) && !crate::teacake::is_launcher(old))
+            .filter(|old| !super::unpacked::is_launcher(old))
     };
     match (&done.kept_at, done.outcome.file.as_ref()) {
         // A newer copy of the store itself: its own menu entry, not a second one.
@@ -134,7 +139,8 @@ pub fn finish(done: Done) -> Finished {
             entry.store_managed = false;
             message = Some(format!("Updated where you keep it: {}", kept.display()));
         }
-        (None, Some(file)) if done.outcome.store_managed => {
+        // (A font is nothing to start: no menu entry.)
+        (None, Some(file)) if done.outcome.store_managed && !super::fonts::is_font(file) => {
             // (Teacake puts an Android app in the menu itself, with the app's own icon.)
             // (An AI model is opened in the app that runs it, which has its own entry.)
             if !crate::teacake::is_launcher(file) && !crate::ai_models::is_model(file) {

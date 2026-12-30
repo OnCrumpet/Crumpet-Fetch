@@ -946,7 +946,23 @@ mod planning_and_installing {
         assert_eq!(plan_for("A-x86_64.AppImage", "linux-x64-fedora").action, Action::PlaceAppImage);
         assert_eq!(plan_for("a-arm64-v8a.apk", "android-arm64").action, Action::AndroidInstaller);
         assert_eq!(plan_for("a-x64.msi", "windows-x64").action, Action::OpenFile);
-        assert_eq!(plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian").verb, "Download");
+        // A program in an archive is installed on Linux, and only fetched elsewhere.
+        let archive = plan_for("a-linux-x86_64.tar.gz", "linux-x64-debian");
+        assert_eq!((archive.action, archive.verb.as_str()), (Action::PlaceArchive, "Install"));
+        assert_eq!(plan_for("a-linux-amd64", "linux-x64-debian").action, Action::PlaceArchive);
+        assert_eq!(plan_for("a-linux-x86_64.7z", "linux-x64-debian").action, Action::Reveal);
+        assert_eq!(plan_for("a-windows-x64.zip", "windows-x64").action, Action::Reveal);
+        assert_eq!(plan_for("a-macos-arm64.zip", "macos-arm64").verb, "Download");
+        use crumpet_fetch::platform::Os;
+        for (label, os, only) in [
+            ("Portable archive · x86_64", Os::Linux, false),
+            ("Standalone binary", Os::Linux, false),
+            ("Portable archive · x86_64", Os::Windows, true),
+            ("Torrent", Os::Linux, true),
+            ("AppImage", Os::Linux, false),
+        ] {
+            assert_eq!(only_downloaded(label, os), only, "{label}");
+        }
     }
 
     /// Each package file goes to its own system's package manager: zypper on
@@ -1319,6 +1335,56 @@ mod planning_and_installing {
         let a = asset("a-linux-x86_64.tar.gz", Some(upper));
         let out = execute(&p, &a, &Fake(b"data"), &dirs, &|_| Ok(()), &mut |_, _| true).unwrap();
         assert!(out.message.starts_with("Checksum verified."));
+    }
+
+    /// An archive with a program in it: fetched to the store's own folder, unpacked, and
+    /// kept in the library by what starts it. One without is the person's to look at.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_in_an_archive_is_installed_and_leaves_no_archive_behind() {
+        let dirs = temp_dirs("archive");
+        let (name, p) = ("say-linux-x86_64", plan_for("say-linux-x86_64", "linux-x64-debian"));
+        let run = |bytes: &'static [u8], here: Option<&crumpet_fetch::library::InstalledApp>| {
+            let app = Some(ForApp { id: "github:a/say", here });
+            let host = crate::os::RealHost;
+            let opened = RefCell::new(0);
+            let open = |_: &Path| {
+                *opened.borrow_mut() += 1;
+                Ok(())
+            };
+            let a = asset(name, None);
+            let out = execute_for(app, &host, &p, &a, &Fake(bytes), &dirs, &open, &[], &mut |_, _| true);
+            (out, opened.into_inner())
+        };
+        let downloads = || std::fs::read_dir(&dirs.downloads).map_or(0, |files| files.count());
+        let (nothing, opened) = run(b"only words", None);
+        let nothing = nothing.unwrap();
+        assert!(!nothing.store_managed && opened == 1 && downloads() == 1, "{nothing:?}");
+        assert_eq!(nothing.file, Some(dirs.downloads.join(name)));
+        // The next one is not fetched by itself, to be put beside it.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Archive", name, 0);
+        assert!(!unattended_update(&p, &entry));
+        entry.store_managed = true;
+        assert!(unattended_update(&p, &entry));
+        let (out, opened) = run(b"#!/bin/sh\necho hello\n", None);
+        let out = out.unwrap();
+        let program = out.file.clone().unwrap();
+        assert!(out.store_managed && opened == 0 && downloads() == 1, "{out:?}");
+        assert!(unpacked::is_launcher(&program) && unattended(&p));
+        assert_eq!(std::fs::read_dir(dirs.cache.join("archives")).unwrap().count(), 0);
+        // Installed, and the next version has nothing to start: the one there stays.
+        let summary = crumpet_fetch::model::AppSummary::new(AppId::parse("github:a/say").unwrap(), "Say");
+        let mut entry = crumpet_fetch::library::InstalledApp::new(&summary, "1", "Standalone binary", name, 0);
+        entry.path = Some(program.display().to_string());
+        entry.store_managed = true;
+        let (refused, _) = run(b"only words", Some(&entry));
+        assert!(refused.is_err() && program.is_file() && downloads() == 1);
+        // Removed, it goes whole, whatever its entry in the library is started by now.
+        let library = crumpet_fetch::library::Library::default();
+        entry.path = Some(dirs.applications.join("Say.AppImage").display().to_string());
+        remove_app(&dirs, &library, &entry);
+        assert!(!program.parent().unwrap().exists());
     }
 
     /// OpenStore gives SHA-512 sums, and those are checked too.
@@ -2023,7 +2089,8 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     let dirs = planning_and_installing::temp_dirs("sweep");
     let (bundles, apks) = (dirs.cache.join("bundles"), dirs.cache.join("apks"));
     let model = dirs.cache.join("models/.left.gguf.0123456789ab.download.part");
-    for folder in [&bundles, &apks, model.parent().unwrap(), &dirs.downloads, &dirs.cache.join("http")] {
+    let archives = dirs.cache.join("archives");
+    for folder in [&bundles, &apks, &archives, model.parent().unwrap(), &dirs.downloads, &dirs.cache.join("http")] {
         std::fs::create_dir_all(folder).unwrap();
     }
     std::fs::write(bundles.join("left.flatpak"), "x").unwrap();
@@ -2031,6 +2098,7 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     std::fs::File::create(&model).unwrap().set_modified(week_ago).unwrap();
     let lately = model.with_file_name(".lately.gguf.0123456789ab.download.part");
     std::fs::write(&lately, "x").unwrap();
+    std::fs::write(archives.join("left.tar.gz"), "x").unwrap();
     std::fs::write(apks.join(".left.apk.0123456789ab.download.part"), "x").unwrap();
     std::fs::write(dirs.downloads.join("mine.apk"), "x").unwrap();
     std::fs::write(dirs.cache.join("http").join("kept.json"), "x").unwrap();
@@ -2053,6 +2121,7 @@ fn parcels_left_from_an_earlier_run_are_thrown_away_and_nothing_else() {
     );
     assert!(!model.exists(), "a model may be gigabytes");
     assert!(lately.exists(), "and is carried on with where it was paused lately");
+    assert!(std::fs::read_dir(&archives).unwrap().next().is_none());
     assert!(dirs.downloads.join("mine.apk").exists(), "the person's own downloads are theirs");
     assert!(dirs.cache.join("http").join("kept.json").exists());
     // Nothing there to sweep is nothing to do.
@@ -2810,4 +2879,39 @@ fn a_package_waits_for_the_one_before_it_and_is_never_stopped_half_way() {
         let args = [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat();
         assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &args), "{args:?}");
     }
+}
+
+/// What Scoop and a Mac app's own updates could not do is said, and not taken for done.
+#[test]
+#[cfg(target_os = "linux")]
+fn what_another_systems_tool_would_do_is_an_error_here() {
+    use crumpet_fetch::plan::{Action, InstallPlan};
+    let dirs = planning_and_installing::temp_dirs("own-tools");
+    let asset = Asset {
+        name: "extras/harbor".into(),
+        size: 0,
+        url: "https://example.org/harbor".into(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    let go = |id: &str, action: Action, command: Option<&str>| {
+        let plan =
+            InstallPlan { action, verb: "Install".into(), steps: Vec::new(), command: command.map(str::to_string) };
+        let app = Some(ForApp { id, here: None });
+        let http = crumpet_fetch::demo::DemoHttp;
+        let open = |_: &Path| -> Result<()> { panic!("nothing is opened") };
+        execute_for(app, &crate::os::RealHost, &plan, &asset, &http, &dirs, &open, &[], &mut |_, _| true)
+    };
+    let scoop = go("scoop:extras/harbor", Action::RunCommand, Some("scoop install extras/harbor"));
+    assert!(scoop.unwrap_err().to_string().contains("Scoop is only for Windows"));
+    for action in [Action::UpdateMacApp, Action::UpgradeMacApp] {
+        assert!(go("sparkle:com.example.Harbor", action.clone(), None).is_err());
+        let not_said = go("github:ann/harbor", action, None).unwrap_err().to_string();
+        assert!(not_said.contains("not said which app"), "{not_said}");
+    }
+    let id = crumpet_fetch::model::AppId::parse("scoop:extras/harbor").unwrap();
+    let removal = removal(&id, &crumpet_fetch::Platform::preset("windows-x64").unwrap()).unwrap();
+    assert!(remove_with(&removal, &dirs).unwrap_err().to_string().contains("Scoop is only for Windows"));
 }

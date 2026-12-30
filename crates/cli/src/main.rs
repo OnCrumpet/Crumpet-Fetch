@@ -966,7 +966,7 @@ fn record(
     seen: crumpet_fetch::guard::Seen,
 ) -> Result<(), String> {
     use install::finish::{self, Keeper, Step};
-    if finish::keeper(&option.plan.action) != Keeper::Library {
+    if finish::keeper_of(&option.plan.action, details.summary.id.source) != Keeper::Library {
         return Ok(());
     }
     let (mut state, mut was) = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;
@@ -1150,6 +1150,16 @@ fn makers(catalog: &Catalog, args: &[String]) -> Result<(), String> {
 fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) -> Result<(), String> {
     let (mut state, mut was) = state_to_change(state_path)?;
     let entry = state.remove(id).ok_or_else(|| format!("{id} is not in the library; see `crumpet-fetch library`"))?;
+    // What Scoop or Homebrew installed for the store is theirs to take off, and they are
+    // asked to: neither needs a password for it. (Until they have, it stays in the library.)
+    let theirs = AppId::parse(&entry.id).filter(|id| {
+        let formula = crumpet_fetch::source::linuxbrew::FORMULA;
+        id.source == SourceKind::Scoop || (id.source == SourceKind::Homebrew && id.key.starts_with(formula))
+    });
+    if let Some(removal) = theirs.as_ref().and_then(|id| install::removal(id, &Platform::detect())) {
+        install::remove_with(&removal, dirs).map_err(|e| why_not(&e, &entry.name))?;
+        println!("{} uninstalled {}.", theirs.as_ref().map(|id| id.source.label()).unwrap_or_default(), entry.name);
+    }
     let path = entry.path.as_deref().map(std::path::Path::new);
     let stays = path.and_then(|path| crumpet_fetch_install::teacake::stays_behind(dirs, path));
     let removed = install::remove_app(dirs, &state, &entry);
@@ -1194,7 +1204,7 @@ fn remove(dirs: &Dirs, state_path: &Files, stores: &stores::Stores, id: &str) ->
         println!("It is still in Jan: you got it there yourself, and can delete it there.");
     }
     // (A winget app set up here through Proton was the store's own, and is gone.)
-    if systems && !entry.store_managed {
+    if systems && !entry.store_managed && theirs.is_none() {
         println!("It is still installed: your system's own package manager put it there, and removes it.");
     }
     Ok(())

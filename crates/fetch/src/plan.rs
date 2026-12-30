@@ -5,7 +5,7 @@
 
 use crate::asset::{AssetInfo, Format};
 use crate::model::Asset;
-use crate::platform::{LinuxFamily, Platform};
+use crate::platform::{LinuxFamily, Os, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -13,6 +13,17 @@ pub enum Action {
     OpenFile,
     /// Make executable and move to the per-user applications folder.
     PlaceAppImage,
+    /// Unpack an archive (or take a bare program) into a folder of its own in the
+    /// per-user applications folder, and put the program in it among the person's apps.
+    PlaceArchive,
+    /// Put a font's files among the person's own fonts, where every app finds them.
+    PlaceFont,
+    /// Fetch a newer version of an app that is on this Mac, check its maker's signature,
+    /// and put it in place of the one that is there.
+    UpdateMacApp,
+    /// The same with a version that its maker wants the person to choose: never done with
+    /// nobody there.
+    UpgradeMacApp,
     /// Nothing to run: show the file in the downloads folder.
     Reveal,
     /// Ask Android's package installer to install the APK.
@@ -160,10 +171,21 @@ pub struct InstallPlan {
 
 /// Whether a file of this kind ("Portable archive · x86_64", as an option's label
 /// says) is only fetched, not installed: its button says "Download" (see `plan`), and a
-/// list's button for it says the same.
-pub fn only_downloaded(label: &str) -> bool {
+/// list's button for it says the same. On Linux a program in an archive is installed.
+pub fn only_downloaded(label: &str, os: Os) -> bool {
     let kind = label.split(" · ").next().unwrap_or(label);
+    if os == Os::Linux && [Format::Archive, Format::Binary].iter().any(|f| f.label() == kind) {
+        return false;
+    }
     [Format::Ipa, Format::Archive, Format::Binary, Format::ApkBundle, Format::Torrent].iter().any(|f| f.label() == kind)
+}
+
+/// Is a program that comes as this file unpacked and installed on this system? Linux's
+/// are (a 7z archive aside, which hardly any maker packs one for Linux in).
+/// [On Windows and macOS they are still only downloaded: Scoop's lists say what is in
+/// such an archive on Windows, and are read for that.]
+fn is_unpacked(name: &str, os: Os) -> bool {
+    os == Os::Linux && !name.to_ascii_lowercase().ends_with(".7z")
 }
 
 /// The step that says that an Android app will run in Droidloom, by which an app's page
@@ -296,6 +318,11 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
         Format::Ipa => {
             steps.push("Hand it to your sideloading app (AltStore, SideStore, ...)".to_string());
             (Action::OpenFile, "Download", None)
+        }
+        Format::Archive | Format::Binary if is_unpacked(&asset.name, p.os) => {
+            steps.push("Unpack it into a folder of its own in ~/Applications, and add it to your apps".to_string());
+            steps.push("Removing it removes that folder, with anything the app saved in it".to_string());
+            (Action::PlaceArchive, "Install", None)
         }
         Format::Archive | Format::Binary | Format::ApkBundle => {
             steps.push("Show it in your downloads folder; unpack and run it from there".to_string());
@@ -540,6 +567,58 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 verb: "Install".to_string(),
                 steps,
                 command: Some(format!("sudo snap install {name}{channel}{classic}")), // (not shown)
+            };
+        }
+        Format::ScoopPackage => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Scoop, which installs it, and git, which Scoop needs"
+                        .to_string(),
+                    "Scoop downloads it from its publisher, checks it, and puts it in a folder of your own".to_string(),
+                    "No administrator password is needed".to_string(),
+                ],
+                command: Some(format!("scoop install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::BrewFormula => {
+            return InstallPlan {
+                action: Action::RunCommand,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "The first time, Crumpet Market sets up Homebrew, which installs it, with git and curl if they are missing, and your system asks for your password"
+                        .to_string(),
+                    "Homebrew downloads it ready built, checks it, and puts it in a folder of its own".to_string(),
+                    "Nothing else of your system is changed".to_string(),
+                ],
+                command: Some(format!("brew install {}", asset.name)), // (not shown)
+            };
+        }
+        Format::Font => {
+            return InstallPlan {
+                action: Action::PlaceFont,
+                verb: "Install".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads its files and checks each against its SHA-256".to_string(),
+                    "They go among your own fonts, with their licence, and every app can use them".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::MacUpdate | Format::MacUpgrade => {
+            let asks = info.format == Format::MacUpgrade;
+            let first = asks
+                .then(|| "Its maker wants you to choose this version yourself: it may need a new licence".to_string());
+            let steps = [
+                "Crumpet Market downloads it from the app's maker and checks the maker's signature".to_string(),
+                "It takes the place of the version you have, with your settings kept".to_string(),
+            ];
+            return InstallPlan {
+                action: if asks { Action::UpgradeMacApp } else { Action::UpdateMacApp },
+                verb: "Update".to_string(),
+                steps: first.into_iter().chain(steps).collect(),
+                command: None,
             };
         }
         Format::WingetPackage => {

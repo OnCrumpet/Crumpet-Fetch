@@ -345,6 +345,10 @@ pub enum Vouched {
     NotKnown,
 }
 
+/// Of an app that a source only has updates for (`SourceKind::only_updates`), where there is
+/// no newer one: no fault, and not that "this project has not published any releases".
+pub const NEWEST_HERE: &str = "You have the newest version.";
+
 /// Of an app whose project publishes several, where none of the releases looked at is
 /// known to be of it.
 const NOT_AMONG_THEM: &str = "None of this project's newest releases is of the app you have.";
@@ -606,7 +610,31 @@ impl Catalog {
         // demo has no stand-in for them.
         let shared = catalog.http.clone();
         catalog.sources.push(Arc::new(crate::source::gitlab::GitLab::new(shared.clone())));
-        catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)));
+        // (Homebrew has Mac apps, and for Linux programs for the command line.)
+        catalog.sources.push(match platform.os {
+            crate::platform::Os::Linux => Arc::new(crate::source::linuxbrew::LinuxBrew::new(shared.clone(), &platform)),
+            _ => Arc::new(crate::source::homebrew::Homebrew::new(shared.clone(), &platform)),
+        });
+        // Lists that are kept whole on the device. Those that point at projects on the
+        // code hosts read them through the sources above.
+        let lists = cache_dir.join("lists");
+        let hosts = crate::source::hosts::Hosts::among(&catalog.sources);
+        catalog.sources.push(Arc::new(crate::source::scoop::Scoop::new(shared.clone(), lists.clone(), &platform)));
+        catalog.sources.push(Arc::new(crate::source::appimagehub::AppImageHub::new(
+            shared.clone(),
+            lists.clone(),
+            hosts.clone(),
+        )));
+        catalog.sources.push(Arc::new(crate::source::debget::DebGet::new(
+            shared.clone(),
+            lists.clone(),
+            hosts.clone(),
+            &platform,
+            crate::source::debget::System::here(),
+        )));
+        catalog.sources.push(Arc::new(crate::source::obtainium::Obtainium::new(shared.clone(), lists.clone(), hosts)));
+        catalog.sources.push(Arc::new(crate::source::sparkle::Sparkle::new(shared.clone(), &platform)));
+        catalog.sources.push(Arc::new(crate::source::fonts::Fonts::new(shared.clone(), lists, platform.os)));
         catalog.sources.push(Arc::new(crate::source::snap::SnapStore::new(shared.clone()).for_arch(platform.arch)));
         // Ubuntu Touch's own store, on Ubuntu Touch.
         if platform.linux.as_ref().is_some_and(|l| l.ubuntu_touch) {
@@ -705,6 +733,15 @@ impl Catalog {
     /// menu (`menu`). See `built_in`.
     pub fn look_for_built_in(&mut self, menu: &std::path::Path) {
         self.built_in = crate::built_in::found(&self.platform, menu);
+    }
+
+    /// Look for the Mac apps that say where their own newer versions are in this folder, and
+    /// in no other: a made-up device's own, for a demonstration and for tests.
+    pub fn look_for_mac_apps(&mut self, folder: &std::path::Path) {
+        use crate::source::sparkle::Sparkle;
+        self.sources.retain(|source| source.kind() != SourceKind::Sparkle);
+        let sparkle = Sparkle::new(self.http.clone(), &self.platform).in_folders(vec![folder.to_path_buf()]);
+        self.sources.push(Arc::new(sparkle));
     }
 
     /// Is this app part of the system itself, which then also brings its new versions?
@@ -2365,6 +2402,12 @@ impl Catalog {
             | SourceKind::Repo
             | SourceKind::Retro
             | SourceKind::FlatpakStore
+            | SourceKind::Scoop
+            | SourceKind::AppImageHub
+            | SourceKind::DebGet
+            | SourceKind::Obtainium
+            | SourceKind::Fonts
+            | SourceKind::Sparkle
             | SourceKind::Recipe => return None,
         };
         Some(appstream_id.to_string())
@@ -2830,6 +2873,7 @@ impl Catalog {
     /// read as being for adults (which can be a mistake): it would get no more updates.
     fn for_this_family(&self, app: &AppSummary, installed: bool) -> Result<()> {
         let by_its_words = app.id.source.is_forge()
+            || app.id.source.is_a_kept_list()
             || matches!(app.id.source, SourceKind::Aur | SourceKind::AddOns | SourceKind::Extensions);
         let marked = app.adult || (app.restricted && !by_its_words) || self.parental.too_old(app);
         // (The AUR's packages are installed as any other of pacman's, by whichever program.)
@@ -3181,6 +3225,10 @@ impl Catalog {
         installed: Option<&str>,
         came: &CameAs,
     ) -> Result<(Vec<Release>, Picked)> {
+        // Of a source with nothing but updates, none is good news.
+        if releases.is_empty() && id.source.only_updates() {
+            return Ok((releases, (None, Some(NEWEST_HERE.to_string()))));
+        }
         let several = id.source.is_forge() && id.program().is_none();
         let Some(version) = installed.filter(|_| several) else {
             let picked = self.pick_as(&releases, installed, came);
@@ -3394,7 +3442,9 @@ impl Catalog {
     /// you here". A project that publishes several apps is each of those that has
     /// something (see `several`), the one it would offer as a single app first.
     fn check(&self, source: &dyn Source, app: AppSummary) -> Result<Vec<AppSummary>> {
-        if (app.id.source.is_forge() || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
+        if (app.id.source.is_forge()
+            || app.id.source.is_a_kept_list()
+            || matches!(app.id.source, SourceKind::Aur | SourceKind::Repo))
             && crate::declined::declined(&app)
         {
             return Ok(Vec::new());
@@ -3664,6 +3714,7 @@ impl Catalog {
         // or a check of ownership is not listed (see `declined`), and not counted.
         // (A repository in F-Droid's format holds whatever its keeper puts in it.)
         let open_to_all = kind.is_forge()
+            || kind.is_a_kept_list()
             || matches!(kind, SourceKind::Aur | SourceKind::Repo | SourceKind::AddOns | SourceKind::Extensions);
         let hits: Vec<AppSummary> =
             hits.into_iter().filter(|app| !(open_to_all && crate::declined::declined(app))).collect();
@@ -3702,6 +3753,8 @@ impl Catalog {
         // hour, and a search should not spend a tenth of it.
         let limit = match (kind, self.github_signed_in) {
             (SourceKind::GitHub, false) => self.check_limit.min(5),
+            // (Its apps are projects on GitHub, nearly all: the same allowance.)
+            (SourceKind::AppImageHub, false) => self.check_limit.min(3),
             _ => self.check_limit,
         };
         // What is wrong with a recipe for something else is not worth a word: a search
@@ -3719,6 +3772,13 @@ impl Catalog {
         for ((result, meant), name) in checked.into_iter().zip(meant).zip(names) {
             match result {
                 Err(_) if !meant => {}
+                // A list somebody keeps still has a project that is gone since: nothing to
+                // offer of that one, and no fault of the search. (AppImageHub's whole
+                // search was said to have failed for one such, looking for "inter".)
+                Err(Error::NotFound(_)) if kind.is_a_kept_list() => {
+                    answer.hidden += 1;
+                    answer.left_out.push(name);
+                }
                 Ok(apps) if apps.is_empty() => {
                     answer.hidden += 1;
                     answer.left_out.push(name);
@@ -5924,6 +5984,55 @@ mod tests {
         app
     }
 
+    /// Two that answer with no release at all: a Mac app that says itself where its newer
+    /// versions are, and a project that never published one.
+    struct NoReleases(SourceKind);
+    impl Source for NoReleases {
+        fn kind(&self) -> SourceKind {
+            self.0
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Ok(AppSummary::new(AppId::new(self.0, key.to_string()), "Harbor"))
+        }
+        fn releases(&self, _: &str) -> Result<Vec<Release>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn a_mac_app_with_nothing_newer_is_up_to_date() {
+        let platform = Platform::preset("macos-arm64").unwrap();
+        let sources: Vec<Arc<dyn Source>> =
+            vec![Arc::new(NoReleases(SourceKind::Sparkle)), Arc::new(NoReleases(SourceKind::GitHub))];
+        let catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let said = |id: &str| {
+            let details = catalog.details_for(&AppId::parse(id).unwrap(), Some("1.0")).unwrap();
+            details.unavailable_reason.unwrap_or_default()
+        };
+        assert_eq!(said("sparkle:example.harbor.mac"), NEWEST_HERE);
+        assert_ne!(said("github:harbor/harbor"), NEWEST_HERE);
+        let status = catalog.check_update(&AppId::parse("sparkle:example.harbor.mac").unwrap(), "1.0");
+        assert!(matches!(status, UpdateStatus::UpToDate), "{status:?}");
+    }
+
+    #[test]
+    fn a_project_gone_from_a_kept_list_is_no_fault_of_the_search() {
+        for (kind, app, fault) in
+            [(SourceKind::AppImageHub, "appimage:Harbor", false), (SourceKind::GitHub, "github:harbor/harbor", true)]
+        {
+            let source = Told::new(kind, 0, vec![("Harbor", from(app, "Harbor", ""))]);
+            let answer = listed_by(std::slice::from_ref(&source)).answer_of(source.as_ref(), "Harbor");
+            assert_eq!((answer.hits.len(), answer.error.is_some()), (0, fault), "{app}");
+            assert_eq!(answer.left_out, if fault { vec![] } else { vec!["Harbor".to_string()] });
+        }
+    }
+
     #[test]
     fn the_sources_rows_come_in_the_sources_order_whichever_answers_first() {
         let row = |title, id: &str| vec![(title, from(id, title, ""))];
@@ -5994,6 +6103,9 @@ mod tests {
         let vouched = |id: &str| !catalog.left_out(&AppSummary::new(AppId::parse(id).unwrap(), "An app"));
         assert!(vouched("github:localsend/localsend") && vouched("github:OnCrumpet/Crumpet-Browser"));
         assert!(vouched("flathub:org.x.Aged") && !vouched("gitlab:ann/lamps") && !vouched("codeberg:ann/lamps"));
+        for list in ["appimage:Lamps", "obtainium:org.example.lamps", "debget:lamps", "scoop:extras/lamps"] {
+            assert!(!vouched(list), "{list}");
+        }
         assert!(vouched("github:LocalSend/LocalSend"), "whatever capitals");
         assert!(vouched("github:oncrumpet/not-on-the-list") && !vouched("github:oncrumpet-fake/crumpet"));
         // A project's own word on its age vouches for nothing, and can make it older.
@@ -6004,6 +6116,25 @@ mod tests {
         assert!(found(&catalog) && catalog.details(&id).is_ok());
     }
 
+    /// Lists that anybody's app can get on are gone through for what says it gets round a
+    /// licence, in a search and one by one.
+    #[test]
+    fn a_kept_lists_entry_that_says_it_gets_round_a_licence_is_not_listed() {
+        for id in ["appimage:Harbor", "obtainium:org.example.harbor", "debget:harbor", "scoop:extras/harbor"] {
+            let plain = AppSummary::new(AppId::parse(id).unwrap(), "Harbor");
+            let round = AppSummary { summary: "Harbor with premium features unlocked".into(), ..plain.clone() };
+            for (app, there) in [(plain, true), (round, false)] {
+                let list = Told::new(app.id.source, 0, vec![("Harbor", app.clone())]);
+                let source = list.clone();
+                let catalog = listed_by(&[list]);
+                let answer = catalog.answer_of(source.as_ref(), "Harbor");
+                assert_eq!(!answer.hits.is_empty() || answer.hidden > 0 || answer.error.is_some(), there, "{id}");
+                // (Asked for its files, this source has none to tell of.)
+                assert_eq!(catalog.check(source.as_ref(), app).is_err(), there, "{id}");
+            }
+        }
+    }
+
     /// What is installed goes on getting its updates though its words were read as being for
     /// adults. What a store marks so, or is rated too old, is refused as ever.
     #[test]
@@ -6012,7 +6143,17 @@ mod tests {
         catalog.parental.family_mode = true;
         catalog.parental.up_to_age = Some(12);
         let app = |id: &str| AppSummary::new(AppId::parse(id).unwrap(), "An app");
-        for by_words in ["github:ann/harbor", "gitlab:ann/harbor", "codeberg:ann/harbor", "aur:quayside"] {
+        let own_words = [
+            "github:ann/harbor",
+            "gitlab:ann/harbor",
+            "codeberg:ann/harbor",
+            "aur:quayside",
+            "appimage:Harbor",
+            "obtainium:org.example.harbor",
+            "debget:harbor",
+            "scoop:extras/harbor",
+        ];
+        for by_words in own_words {
             let speaks = AppSummary { restricted: true, ..app(by_words) };
             assert!(catalog.for_this_family(&speaks, true).is_ok(), "{by_words}");
             assert!(catalog.for_this_family(&speaks, false).is_err(), "{by_words}");

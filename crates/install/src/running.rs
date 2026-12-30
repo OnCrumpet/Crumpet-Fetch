@@ -14,6 +14,7 @@
 //! | --- | --- |
 //! | Flatpak | the commit `flatpak ps` says it runs is not the one in place |
 //! | AppImage | it runs from the file of the version before |
+//! | archive | it runs from the folder it was unpacked into, since before the update |
 //! | package | its program's file was replaced: Linux then calls it "(deleted)" |
 //!
 //! Not found: a Windows program run through Wine or Proton, and a package's program
@@ -267,6 +268,11 @@ fn runs_from(host: &dyn Host, program: &Seen, old: &Path, opened: &[PathBuf]) ->
     let Some(exe) = &program.exe else { return false };
     let unpacked = old.parent().filter(|folder| folder.extension().is_some_and(|end| end == "AppDir"));
     if let Some(folder) = unpacked {
+        return Path::new(exe).starts_with(folder);
+    }
+    // One unpacked from an archive: anything in its folder, where the version before is
+    // moved to while its files are taken over.
+    if let Some(folder) = old.parent().filter(|_| crate::install::unpacked::is_launcher(old)) {
         return Path::new(exe).starts_with(folder);
     }
     // An AppImage tells what it starts where its file is and where it is opened up. A

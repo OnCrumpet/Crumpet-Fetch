@@ -48,9 +48,12 @@ zip = { version = "9.9", default-features = false, features = ["deflate-flate2"]
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 md-5 = "0.11"
 getrandom = "0.3"
-# Unpacking Cisco's OpenH264, which Cisco publishes as .bz2. Pure Rust, decoding only.
-bzip2-rs = "0.1"
+# Unpacking Cisco's OpenH264, which Cisco publishes as .bz2, and programs that come as
+# .tar.bz2. All in Rust.
+bzip2 = "0.6.1"
 lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz"] }
+# Unpacking programs their makers publish as .tar.zst. The same as finding uses.
+ruzstd = "0.9.1"
 
 # A pipe for handing GOG's keys to Comet (see `galaxy`).
 [target.'cfg(unix)'.dependencies]

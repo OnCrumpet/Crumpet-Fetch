@@ -303,6 +303,9 @@ impl Known {
             }
             SourceKind::Aur => self.packages.push(("aur".to_string(), key)),
             SourceKind::Pacman => self.packages.push(("arch".to_string(), key)),
+            SourceKind::Homebrew if key.starts_with("formula/") => {
+                self.packages.push(("homebrew".to_string(), key["formula/".len()..].to_string()))
+            }
             SourceKind::Homebrew => self.packages.push(("homebrew_casks".to_string(), key)),
             _ => {}
         }

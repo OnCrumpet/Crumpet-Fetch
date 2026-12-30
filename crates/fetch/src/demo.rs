@@ -1488,6 +1488,25 @@ impl Http for DemoHttp {
             ] })
             .to_string());
         }
+        // Where a Mac app of that maker says its newest version is (see `source::sparkle`).
+        if url == "https://larkspur.example/mac.xml" {
+            return Ok("<rss><channel><item><sparkle:version>42</sparkle:version>\
+                <sparkle:shortVersionString>4.2.0</sparkle:shortVersionString>\
+                <sparkle:minimumAutoupdateVersion>40</sparkle:minimumAutoupdateVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-4.2.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item></channel></rss>"
+                .to_string());
+        }
+        // The same, with a still newer one that no Mac here is new enough for.
+        if url == "https://larkspur.example/mac-newer.xml" {
+            let one = self.get("https://larkspur.example/mac.xml")?;
+            let newer = "<channel><item><sparkle:version>50</sparkle:version>\
+                <sparkle:shortVersionString>5.0.0</sparkle:shortVersionString>\
+                <sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-5.0.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item>";
+            return Ok(one.replacen("<channel>", newer, 1));
+        }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
         }

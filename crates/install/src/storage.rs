@@ -90,7 +90,9 @@ pub fn measure(dirs: &Dirs, downloads: &Path, library: &[InstalledApp]) -> Repor
             continue;
         }
         // (One kept in the downloads folder is counted there already.)
-        let bytes = size_of(path);
+        // (One unpacked from an archive is its whole folder.)
+        let folder = crate::install::unpacked::folder_of(dirs, path);
+        let bytes = size_of(folder.as_deref().unwrap_or(path));
         if bytes > 0 {
             report.largest.push((app.name.clone(), bytes));
             if !path.starts_with(downloads) {
@@ -215,7 +217,15 @@ mod tests {
         let mut heron = installed("hf:heronmark/Heron", "Heron-Q8_0.gguf");
         heron.path = Some(model.join("model.yml").display().to_string());
         heron.store_managed = true;
-        let library = [harbor, glacier, tidewave, moraine, heron];
+        // One unpacked from an archive takes what its whole folder does.
+        let folder = dirs.applications.join("Unpacked").join("lumen");
+        std::fs::create_dir_all(folder.join("lib")).unwrap();
+        write(folder.join("run"), 100);
+        write(folder.join("lib").join("lumen.so"), 1_900);
+        let mut lumen = installed("github:ann/lumen", "lumen.tar.gz");
+        lumen.path = Some(folder.join("run").display().to_string());
+        lumen.store_managed = true;
+        let library = [harbor, glacier, tidewave, moraine, heron, lumen];
 
         let report = measure(&dirs, &dirs.downloads, &library);
         let rooms: Vec<(&str, u64)> = report.rooms.iter().map(|room| (room.what, room.bytes)).collect();
@@ -223,12 +233,13 @@ mod tests {
             rooms,
             [
                 ("AI models", 50_000),
-                ("Apps that run as one file", 9_000),
+                ("Apps that run as one file", 11_000),
                 ("Downloads", 8_700),
                 ("Crumpet Market's cache", 400)
             ]
         );
-        assert_eq!(report.largest, [("Heron".to_string(), 50_000), ("tidewave".to_string(), 9_000)]);
+        let largest = [("Heron", 50_000), ("tidewave", 9_000), ("lumen", 2_000)];
+        assert_eq!(report.largest, largest.map(|(name, bytes)| (name.to_string(), bytes)));
         assert_eq!(report.leftovers, [(dirs.downloads.join("harbor_2.1_amd64.deb"), 5_000)]);
 
         // Removing them takes those files and nothing else.
