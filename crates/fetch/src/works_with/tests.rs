@@ -93,6 +93,9 @@ fn a_version_nobody_else_has_overrules_nobody() {
     // Nor take one that works off it.
     let good = known_of(APP, &[many, three]);
     assert!(good.suits(&app(), &on(TV)) && good.suited(&on(TV)) == [app()]);
+    // One that a new version broke does not stay there on what was said before.
+    let broke = known_of(APP, &[(TV, REMOTE, "1.2", 9, 0, 0), (TV, REMOTE, "2.0", 0, 0, 3)]);
+    assert!(!broke.suits(&app(), &on(TV)) && broke.suited(&on(TV)).is_empty());
     // One that a few could not use before, and can now, does get there.
     let mended = known_of(APP, &[(TV, REMOTE, "1.2", 0, 0, 3), (TV, REMOTE, "2.0", 4, 0, 0)]);
     assert!(mended.suits(&app(), &on(TV)));

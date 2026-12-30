@@ -378,14 +378,19 @@ impl Known {
     /// How many say it works, where enough do. Which version is offered is not known here, so
     /// three who name one that nobody else has do not speak for everyone: neither for an app
     /// that most say does not work, nor against one that all of them together say does.
+    /// (Unless they are a tenth of everyone: then a new version most likely broke it.)
     fn works(&self, id: &AppId, control: Control, platform: &Platform) -> Option<u32> {
         let mut all = Count::default();
         self.rows(id, control, &device_of(platform)?).into_iter().for_each(|row| all.add(row));
-        if let Some((Verdict::Works, so)) = all.verdict() {
-            return Some(so);
+        let said = self.said(id, control, None, platform)?;
+        if said.verdict == Verdict::Works {
+            return (all.no <= all.yes.saturating_add(all.partly)).then_some(said.so);
         }
-        let said = self.said(id, control, None, platform).filter(|said| said.verdict == Verdict::Works)?;
-        (all.no <= all.yes.saturating_add(all.partly)).then_some(said.so)
+        let broke = said.verdict == Verdict::Fails && said.of.saturating_mul(10) >= all.all();
+        match all.verdict() {
+            Some((Verdict::Works, so)) if !broke => Some(so),
+            _ => None,
+        }
     }
 
     /// The apps people say can be used on this device, those most say it of first.
