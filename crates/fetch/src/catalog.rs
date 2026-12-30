@@ -1406,9 +1406,7 @@ impl Catalog {
     /// the app is closed: it may be the page it was just removed on.
     pub fn set_theirs(&self, installed: &[crate::library::InstalledApp], marked: &[crate::library::Favourite]) {
         let mut theirs = self.theirs.write().unwrap();
-        let now = crate::source::theirs::kept(installed, marked);
-        theirs.retain(|before| !now.iter().any(|app| app.id == before.id));
-        theirs.extend(now);
+        *theirs = crate::source::theirs::kept(&theirs, installed, marked);
     }
 
     /// From now on, answer as anybody with such a device would be answered: what is
@@ -2682,7 +2680,7 @@ impl Catalog {
             self.newest_among(source.as_ref(), id, releases, installed, &came).map_err(named)?;
         // (No fault of the game's makers, and none at all where it is here already.)
         let unavailable_reason = match id.source {
-            SourceKind::Amazon => (!on_device).then(|| "Only Amazon's own app can install this game.".to_string()),
+            SourceKind::Amazon => (!on_device).then(|| "Crumpet can no longer install this game.".to_string()),
             _ => unavailable_reason,
         };
         // A project of several apps, asked for as a whole (a pasted address, or an app
@@ -2907,7 +2905,15 @@ impl Catalog {
 
     /// Is there a newer release than `installed_version` with a file for this machine?
     /// One request per app, and a few more where its project publishes several.
+    /// (Not to be asked of what nobody looks after here: see [`SourceKind::lists_nothing`].)
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
+        // Nobody looks, so nobody says that it is up to date.
+        if id.source.lists_nothing() {
+            return UpdateStatus::Unknown(match id.source {
+                SourceKind::Amazon => crate::source::theirs::NO_MORE_UPDATES.to_string(),
+                _ => "This game runs on Microsoft's computers.".to_string(),
+            });
+        }
         let source = match self.source(id.source) {
             Ok(source) => source,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
@@ -3715,17 +3721,27 @@ mod tests {
         let page = catalog.details_for(&tide, Some("latest")).unwrap();
         assert_eq!((page.summary.name.as_str(), page.release.is_none()), ("Tidewater", true));
         assert_eq!(page.unavailable_reason, None, "it is here, and is started from its page");
-        assert_eq!(catalog.about(&tide).unwrap().unwrap(), "Updates come from Amazon's own app.");
-        assert_eq!(catalog.check_update(&tide, "latest"), UpdateStatus::UpToDate);
-        // Only marked, it is said where it can be had.
-        let marked_only = catalog.details(&tide).unwrap().unavailable_reason.unwrap();
-        assert!(marked_only.contains("Amazon's own app"), "{marked_only}");
+        // Amazon's own app knows nothing of a game that Crumpet installed.
+        let no_more = "Crumpet no longer updates this game.";
+        assert_eq!(catalog.about(&tide).unwrap().unwrap(), no_more);
+        let facts = crate::safety::of_app(&page.summary, None, catalog.safety(&tide), "Linux");
+        let of = |about| facts.iter().find(|fact| fact.about == about).unwrap();
+        use crate::safety::{About, Mark};
+        assert_eq!((of(About::Updates).mark, of(About::Updates).text.as_str()), (Mark::Note, no_more));
+        assert_eq!((of(About::Download).mark, facts.len()), (Mark::Note, 5), "nobody checks a download here");
+        // Nobody looks, so it is not up to date either.
+        assert!(matches!(catalog.check_update(&tide, "latest"), UpdateStatus::Unknown(why) if why == no_more));
+        assert!(here[0].without_updates() && !here[1].without_updates());
+        assert_eq!((here[0].version_to_show(), here[1].version_to_show()), ("", "1"));
+        // Opened as one that is not here.
+        let not_here = catalog.details(&tide).unwrap().unavailable_reason.unwrap();
+        assert_eq!(not_here, "Crumpet can no longer install this game.");
 
         let page = catalog.details(&copper).unwrap();
         assert_eq!(page.summary.homepage, "https://www.xbox.com/play/games/copper-tides/9AAAAAAAAAA1");
         assert!(page.release.unwrap().options[0].info.tv, "it opens in the TV's own browser");
         assert_eq!(page.summary.fit_for_tv(), crate::model::Fit::TvWorkable, "most take a controller");
-        assert_eq!(catalog.check_update(&copper, "web"), UpdateStatus::UpToDate);
+        assert!(matches!(catalog.check_update(&copper, "web"), UpdateStatus::Unknown(_)));
 
         // No source to switch off, to search or to browse; its page is there all the same.
         for kind in [SourceKind::Amazon, SourceKind::XboxCloud] {
@@ -3740,6 +3756,31 @@ mod tests {
         // Family mode with an age: what is installed stays, what is only marked does not.
         catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(12) });
         assert!(catalog.details_for(&tide, Some("latest")).is_ok() && catalog.details(&copper).is_err());
+        // Nobody updates what is not here.
+        catalog.set_theirs(&[], &[]);
+        assert!(catalog.about(&tide).unwrap().is_none() && catalog.safety(&tide).is_empty());
+    }
+
+    /// The library says that a game is for adults, and its page has nothing else to go by.
+    #[test]
+    fn a_game_for_adults_from_a_place_that_is_no_source_any_more_is_not_opened_in_family_mode() {
+        let mut catalog = demo("linux-x64-arch");
+        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
+            { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest", "adult": true },
+            { "id": "amazon:reef-2", "name": "Reef", "version": "latest" },
+        ]))
+        .unwrap();
+        let marked: Vec<crate::library::Favourite> =
+            serde_json::from_value(serde_json::json!([{ "id": "amazon:tide-1", "name": "Tidewater" }])).unwrap();
+        catalog.set_theirs(&here, &marked);
+        let (tide, reef) = (id("amazon:tide-1"), id("amazon:reef-2"));
+        assert!(catalog.details_for(&tide, Some("latest")).unwrap().summary.adult);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: None });
+        assert!(catalog.details_for(&tide, Some("latest")).is_err());
+        assert!(catalog.details_for(&reef, Some("latest")).is_ok());
+        // Removed, and still marked.
+        catalog.set_theirs(&[], &marked);
+        assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
     }
 
     #[test]

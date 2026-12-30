@@ -16,9 +16,15 @@
     window's `amazon`, and most of `amazon_account` and `nile`.
 - New, for a client to call:
   - `nile::forget_amazon`, at every start: ends a sign-in to Amazon that was kept, and says
-    what came of it. It does nothing where nobody was signed in.
+    what came of it. Only Amazon's own answer counts as taken off the account. It does
+    nothing where nobody was signed in. `install::remove_app` takes Amazon's own parts away
+    with the last of its games.
   - `Catalog::set_theirs`, whenever the library changes: gives the games of Amazon's and of
     Xbox's cloud that are in it their pages.
+  - `InstalledApp::without_updates` says of which entries nobody looks for a newer version:
+    a client leaves them out of the check, offers no choice of updates and does not call
+    them up to date. Of a game from Amazon, `source::theirs::NO_MORE_UPDATES` is what to say.
+    `InstalledApp::version_to_show` is empty for them.
   - `SourceKind::lists_nothing` says of which kinds that is so. They are not among
     `Catalog::available_sources`.
 - A search at F-Droid no longer lists a well-known app that F-Droid does not have: Netflix's

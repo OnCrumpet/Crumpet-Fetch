@@ -400,11 +400,13 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     };
     let updates = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk => (Good, "Updated together with the rest of your system."),
-        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Amazon => (Good, store_updates.as_str()),
+        S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay => (Good, store_updates.as_str()),
         S::Web => (Good, "Always current. A website needs no updates."),
         S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
+        // (One that Crumpet itself installed has its own word: see `source::theirs`.)
+        S::Amazon => (Note, "The app that installed it updates it."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
         S::Epic => (
             Note,
@@ -614,6 +616,14 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
         for slot in [0, 1] {
             if own.first().is_some_and(|said| said.about == IN_ORDER[slot]) {
                 facts[slot] = own.remove(0);
+            }
+        }
+    }
+    // What Crumpet installed from Amazon Games when it still did that.
+    if kind == SourceKind::Amazon {
+        for said in own.drain(..) {
+            if let Some(slot) = IN_ORDER.iter().position(|about| *about == said.about) {
+                facts[slot] = said;
             }
         }
     }
