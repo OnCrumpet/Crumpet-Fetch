@@ -36,6 +36,7 @@ use super::{Dirs, ForApp, Outcome};
 use crumpet_fetch::account::ItchDownload;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
+use crumpet_fetch::library::InstalledApp;
 use crumpet_fetch::model::Asset;
 use crumpet_fetch::platform::Os;
 use crumpet_fetch::turn::Turn;
@@ -68,14 +69,59 @@ pub(super) fn folders_of(dirs: &Dirs, id: &str) -> Option<[PathBuf; 2]> {
     Some([dirs.applications.join("itch").join(windows.file_name()?), windows]) // (not shown)
 }
 
-/// Remove one of these folders. Whether it was there, and is not any more.
-pub(super) fn remove_folder(folder: &Path) -> bool {
-    let gone = std::fs::remove_dir_all(folder).is_ok();
-    // (The mark that says that somebody is installing it, unless somebody is.)
-    if Turn::now(folder).is_some() {
-        let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(folder));
+/// The turn at a game that is about to be removed: while it is held nobody installs it. The mark
+/// that says so goes with the game.
+pub(super) struct Removing {
+    _alone: Turn,
+    own: PathBuf,
+}
+
+impl Removing {
+    /// `own` is the game's folder in `Applications/itch`, whether or not it has one. `None`
+    /// while somebody installs or updates the game.
+    pub(super) fn of(own: PathBuf) -> Option<Removing> {
+        Some(Removing { _alone: Turn::now(&own)?, own })
     }
-    gone
+
+    /// The same for the folder with a Windows beside it, which goes by the same name; for one
+    /// that is another source's there is nothing to wait for.
+    pub(super) fn of_windows(dirs: &Dirs, folder: &Path) -> Option<Option<Removing>> {
+        let name = folder.file_name().unwrap_or_default();
+        let itchs = name.to_string_lossy().starts_with("itch-"); // (not shown)
+        match itchs {
+            true => Removing::of(dirs.applications.join("itch").join(name)).map(Some), // (not shown)
+            false => Some(None),
+        }
+    }
+}
+
+impl Drop for Removing {
+    /// (Before the turn is over, or it could be the next one's mark.)
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(&self.own));
+    }
+}
+
+/// Is a game of itch.io's still here? Asked after `install::remove_app` said no: it does while
+/// the game is being installed or updated, and nothing of it was removed then. Its entry stays in
+/// the library, or nothing would lead to the game any more.
+pub fn is_still_here(dirs: &Dirs, entry: &InstalledApp) -> bool {
+    folders_of(dirs, &entry.id).into_iter().flatten().any(|folder| folder.is_dir())
+}
+
+/// The program that starts what is set up in one of a game's two folders.
+fn started_in(home: &Path) -> Option<PathBuf> {
+    let script = std::fs::read_to_string(home.join(START)).ok();
+    let own = script.and_then(|script| crate::winrun::words_started(&script)?.into_iter().next());
+    own.map(PathBuf::from).or_else(|| crate::winrun::started_by(home))
+}
+
+/// Is the game running that is set up in this folder? One that its installer put into its Windows
+/// is somewhere in there. (Not asked of the whole Windows: Proton leaves things running in it.)
+fn is_running(home: &Path) -> bool {
+    let program = started_in(home).filter(|program| program.starts_with(home.join("prefix"))); // (not shown)
+    let installed = program.as_deref().and_then(Path::parent);
+    super::gog::in_use(&home.join("game")) || installed.is_some_and(super::gog::in_use)
 }
 
 /// Where a file can be fetched from now, by the sign-in that is lent. The address is a key of
@@ -113,25 +159,79 @@ pub fn carry_out(
     // each clearing away what the other has begun.
     std::fs::create_dir_all(dirs.applications.join("itch"))?; // (not shown)
     let _alone = Turn::now(&own).ok_or_else(crate::said::already_downloading)?;
-    // (Said before the many megabytes, and asked again before anything is replaced.)
-    if super::gog::in_use(&home.join("game")) {
-        return Err(crate::said::close_the_game_first());
+    let here = app.and_then(|app| app.here).and_then(|entry| entry.path.as_deref()).map(Path::new);
+    let before = started_before(here, [home, &own, &windows]);
+    let older = || own.join(START).is_file() || crate::winrun::launcher_of(&windows).is_file();
+    let done = (|| {
+        // (Said before the many megabytes, and asked again before anything is replaced.)
+        if is_running(home) {
+            return Err(crate::said::close_the_game_first());
+        }
+        // What runs it, before the game's many megabytes and not after.
+        let runner = match through_proton {
+            true => Some(crate::winrun::get_ready(http, dirs, progress)?),
+            false => None,
+        };
+        let staged = super::staged_for(&dirs.downloads, asset);
+        super::journal::note("Asking itch.io where the file is.");
+        let address = address_of(http, &file)?;
+        let sum = crumpet_fetch::http::download_signed(http, &address, &staged, progress)?;
+        super::journal::note(format!("Fetched, SHA-256 {sum}. itch.io gives nothing to check it against.")); // (not shown)
+        let set = Setting {
+            older: older(),
+            http,
+            dirs,
+            asset,
+            open,
+            accepted,
+            home,
+            runner: runner.as_deref(),
+            os: file.os,
+            id: &id,
+            before: before.as_deref(),
+        };
+        let done = set.up(&staged, progress);
+        let _ = std::fs::remove_file(&staged);
+        done
+    })();
+    match done {
+        Ok(done) => Ok(with_what_stays(done, before.as_deref(), home, [&own, &windows])),
+        Err(e) => {
+            // (The mark of the turn goes where there is no game for it to be beside.)
+            if !older() && !own.is_dir() {
+                let _ = std::fs::remove_file(crumpet_fetch::turn::lock_of(&own));
+            }
+            Err(e)
+        }
     }
-    // What runs it, before the game's many megabytes and not after.
-    let runner = match through_proton {
-        true => Some(crate::winrun::get_ready(http, dirs, progress)?),
-        false => None,
-    };
-    let staged = super::staged_for(&dirs.downloads, asset);
-    super::journal::note("Asking itch.io where the file is.");
-    let address = address_of(http, &file)?;
-    let sum = crumpet_fetch::http::download_signed(http, &address, &staged, progress)?;
-    super::journal::note(format!("Fetched, SHA-256 {sum}. itch.io gives nothing to check it against.")); // (not shown)
-    let older = own.join(START).is_file() || crate::winrun::launcher_of(&windows).is_file();
-    let set =
-        Setting { older, http, dirs, asset, open, accepted, home, runner: runner.as_deref(), os: file.os, id: &id };
-    let done = set.up(&staged, progress);
-    let _ = std::fs::remove_file(&staged);
+}
+
+/// The program that starts the version that is here now: by `here`, what the library says starts
+/// it, else by what is in the first of its `folders` that says so.
+fn started_before(here: Option<&Path>, folders: [&Path; 3]) -> Option<PathBuf> {
+    let by_entry = here.and_then(|here| {
+        let folder = here.parent()?;
+        match folders.contains(&folder) {
+            true => started_in(folder),
+            // (On Windows it is the program itself.)
+            false => folders.iter().any(|folder| here.starts_with(folder)).then(|| here.to_path_buf()),
+        }
+    });
+    by_entry.or_else(|| folders.into_iter().find_map(started_in))
+}
+
+/// Say where the version before kept what it saved beside itself, where the new one is another
+/// kind of thing (an installer's, a game for another system) and does not look there.
+fn with_what_stays(mut done: Outcome, before: Option<&Path>, home: &Path, folders: [&Path; 2]) -> Outcome {
+    let [own, windows] = folders;
+    let kinds = [own.join("game"), windows.join("game"), windows.join("prefix")]; // (not shown)
+    let kind = |program: &Path| kinds.iter().position(|kind| program.starts_with(kind));
+    let (was, is) = (before.and_then(kind), started_in(home).as_deref().and_then(kind));
+    if let (Some(folder), true) = (before.and_then(Path::parent), was.is_some() && is.is_some() && was != is) {
+        let message = done.message;
+        done.message =
+            format!("{message} What the version before saved beside itself is still in {}.", folder.display());
+    }
     done
 }
 
@@ -150,6 +250,8 @@ struct Setting<'a> {
     id: &'a str,
     /// A version of it is here already, with what starts it.
     older: bool,
+    /// The program that starts that version, wherever it is.
+    before: Option<&'a Path>,
 }
 
 impl Setting<'_> {
@@ -193,12 +295,16 @@ impl Setting<'_> {
         };
         let installer = start.as_ref().is_some_and(is_installer);
         if let (Some(runner), Some(start), true) = (self.runner, &start, installer) {
-            let launcher = self.install(runner, start, &fresh, &into, progress);
+            // (Begun, perhaps, while this was fetched.)
+            let launcher = match is_running(self.home) {
+                true => Err(crate::said::close_the_game_first()),
+                false => self.install(runner, start, &fresh, &into, progress),
+            };
             let _ = std::fs::remove_dir_all(&fresh);
             return Ok(done("Fetched from itch.io and set up to run through Proton.", &launcher?, true));
         }
         // What was there is replaced only now that the new one is whole.
-        super::gog::put_in_place(&fresh, &into)?;
+        self.put_in_place(&fresh, &into, start.as_ref())?;
         let Some(start) = start else {
             super::journal::note("Nothing in it looks like what starts it."); // (not shown)
             let _ = (self.open)(&into);
@@ -234,6 +340,18 @@ impl Setting<'_> {
 }
 
 impl Setting<'_> {
+    /// Put the new version, which `start` starts, in place of the one that is in `into`.
+    fn put_in_place(&self, fresh: &Path, into: &Path, start: Option<&Start>) -> Result<()> {
+        let before = self.before.and_then(|program| program.strip_prefix(into).ok());
+        super::gog::put_in_place(fresh, into, &|folder| {
+            if folder == fresh {
+                return start.map(|start| start.program.clone());
+            }
+            let known = before.filter(|program| folder.join(program).is_file()).map(Path::to_path_buf);
+            known.or_else(|| Some(start_in(folder, self.os, self.id)?.program))
+        })
+    }
+
     /// Run the installer that lies in `fresh`, in the game's own Windows. What an older version
     /// has in `into` is not touched by it: the person's saved games may be there.
     fn install(
@@ -256,7 +374,7 @@ impl Setting<'_> {
             return Ok(launcher);
         }
         let words: Vec<String> = crate::winrun::launcher_words(self.home).into_iter().skip(2).collect();
-        if let Err(e) = super::gog::put_in_place(fresh, into) {
+        if let Err(e) = self.put_in_place(fresh, into, Some(start)) {
             // The one from before is there still, and is what is started again.
             if let Some(was) = was {
                 std::fs::write(&started, was)?;
@@ -731,11 +849,11 @@ fn said_by_its_maker(folder: &Path, os: Os) -> Vec<(String, Start)> {
     actions_in(&text).into_iter().filter(here).filter_map(start).collect()
 }
 
-/// The folder the game itself is in (see `gog::only_folder`).
+/// The folder the game itself is in (see `carried::only_folder`).
 fn top_of(folder: &Path) -> PathBuf {
     let mut top = folder.to_path_buf();
     for _ in 0..3 {
-        let Some(only) = super::gog::only_folder(&top) else { break };
+        let Some(only) = super::carried::only_folder(&top) else { break };
         top = only;
     }
     top
