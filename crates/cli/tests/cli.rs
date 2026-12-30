@@ -298,6 +298,11 @@ fn what_nobody_updates_is_not_called_up_to_date() {
     let said = run(&["upgrade"]);
     assert!(said.contains("amazon:tide-1: Crumpet no longer updates") && !said.contains("up to date"), "{said}");
     assert!(run(&["upgrade", "xcloud:9AAAAAAAAAA1"]).contains("nothing to update"));
+    // Only one in the cloud: nothing was looked at.
+    let cloud = serde_json::json!({ "library": [library["library"][1]] });
+    std::fs::write(&state, cloud.to_string()).unwrap();
+    let said = run(&["upgrade"]);
+    assert!(said.contains("There is nothing to update.") && !said.contains("up to date"), "{said}");
 }
 
 #[test]
