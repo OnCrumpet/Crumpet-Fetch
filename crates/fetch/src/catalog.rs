@@ -2688,12 +2688,13 @@ impl Catalog {
     /// then holds is never another program of the same project (see
     /// [`Catalog::pick_release_for`]). To be asked where an update is made.
     pub fn details_for(&self, id: &AppId, installed: Option<&str>) -> Result<AppDetails> {
-        self.read_page(id, installed, installed.is_some())
+        self.read_page(id, installed, installed.is_some(), id)
     }
 
     /// The same, told whether it is on the device: something of its project may be, though
-    /// not this very id at a version that is known.
-    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool) -> Result<AppDetails> {
+    /// not this very id at a version that is known. And told the id that this very app is
+    /// here by, which may be the project's own (see [`Catalog::details_here`]).
+    fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool, here_as: &AppId) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
         let elsewhere = self
@@ -2746,8 +2747,9 @@ impl Catalog {
         if let Some(makers) = &makers {
             makers.place(&mut releases);
         }
+        let came = self.came_as(here_as, installed.is_some());
         let (mut releases, (mut release, unavailable_reason)) =
-            self.newest_among(source.as_ref(), id, releases, installed).map_err(named)?;
+            self.newest_among(source.as_ref(), id, releases, installed, &came).map_err(named)?;
         // A project of several apps, asked for as a whole (a pasted address, or an app
         // installed before each had a page): what is told of it is of the one that is
         // offered. One that is installed is known to be that one, and goes by its own id
@@ -2785,7 +2787,6 @@ impl Catalog {
         }
         summary.downloads = downloads_of(&releases).or(summary.downloads);
         summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
-        let came = self.came_as(id, installed.is_some());
         // In the order the offered one is chosen by: the page's "newest" is the same one.
         // (Real versions before test builds, as there, unless the person asked for those:
         // the newest stable one is not "older" because a release candidate is out.)
@@ -2853,18 +2854,17 @@ impl Catalog {
     /// neither: see [`AndroidHere::package`].)
     fn came_as(&self, id: &AppId, installed: bool) -> CameAs {
         let here = self.android_here.read().unwrap();
-        let named = |app: &AndroidHere, id: &AppId| crate::model::same_app(&app.id, &id.to_string());
-        let of = |id: &AppId| here.iter().find(|app| !app.package.is_empty() && named(app, id)).cloned();
-        // (One of a project's several apps may be here under the project's own id.)
-        match of(id).or_else(|| of(&id.of_whole_project()).filter(|_| installed)) {
-            Some(app) => CameAs::Android(app),
+        // (By this very id: what is here under the project's own may be another of its apps.)
+        let named = |app: &&AndroidHere| crate::model::same_app(&app.id, &id.to_string());
+        match here.iter().filter(named).find(|app| !app.package.is_empty()) {
+            Some(app) => CameAs::Android(app.clone()),
             // (These have nothing else, and go by Android's own name for it: the app may be
             // here from elsewhere.)
             None if matches!(id.source, SourceKind::FDroid | SourceKind::Repo) => {
                 let package = id.key.rsplit('/').next().unwrap_or_default();
                 here.iter().find(|app| app.package == package).cloned().map_or(CameAs::Unknown, CameAs::Android)
             }
-            None if here.iter().any(|app| named(app, id)) => CameAs::Unknown,
+            None if here.iter().any(|app| named(&app)) => CameAs::Unknown,
             None if installed => CameAs::MadeForHere,
             None => CameAs::Unknown,
         }
@@ -2874,7 +2874,8 @@ impl Catalog {
     /// the id of a project that publishes several, one of that app or none at all (see
     /// `several::whose`).
     fn newest_for(&self, source: &dyn Source, id: &AppId, installed: Option<&str>) -> Result<(Vec<Release>, Picked)> {
-        self.newest_among(source, id, source.releases(&id.key)?, installed)
+        let came = self.came_as(id, installed.is_some());
+        self.newest_among(source, id, source.releases(&id.key)?, installed, &came)
     }
 
     /// The same, of releases that were fetched already.
@@ -2884,8 +2885,8 @@ impl Catalog {
         id: &AppId,
         releases: Vec<Release>,
         installed: Option<&str>,
+        came: &CameAs,
     ) -> Result<(Vec<Release>, Picked)> {
-        let came = &self.came_as(id, installed.is_some());
         // Of a source with nothing but updates, none is good news.
         if releases.is_empty() && id.source.only_updates() {
             return Ok((releases, (None, Some(NEWEST_HERE.to_string()))));
@@ -2942,7 +2943,7 @@ impl Catalog {
         }
         // (It may turn out to be the one that is here. One that is not is refused in Family
         // mode as ever, below.)
-        let details = self.read_page(id, None, true)?;
+        let details = self.read_page(id, None, true, id)?;
         let another = |details: AppDetails| {
             self.for_this_family(&details.summary, false)?;
             Ok((details, None))
@@ -2967,7 +2968,7 @@ impl Catalog {
         for (known, version) in here {
             let is_it = crate::several::of_installed(&programs, version).is_some();
             if is_it {
-                return Ok((self.details_for(id, Some(version))?, Some(known.clone())));
+                return Ok((self.read_page(id, Some(version), true, known)?, Some(known.clone())));
             }
         }
         another(details)
@@ -2990,7 +2991,8 @@ impl Catalog {
             Ok((mut releases, picked)) if self.names_leave_open(&releases, &picked) => match self.ask_makers(id) {
                 Ok(Some(makers)) => {
                     makers.place(&mut releases);
-                    self.newest_among(source.as_ref(), id, releases, Some(installed_version))
+                    let came = self.came_as(id, true);
+                    self.newest_among(source.as_ref(), id, releases, Some(installed_version), &came)
                 }
                 Ok(None) => Ok((releases, picked)),
                 // (Something newer is there all the same, if not perhaps the newest.)
@@ -5186,7 +5188,12 @@ mod tests {
                 notes: String::new(),
                 assets: files
                     .iter()
-                    .map(|name| crate::model::Asset { name: name.to_string(), size: 1, ..Default::default() })
+                    .map(|name| crate::model::Asset {
+                        name: name.to_string(),
+                        size: 1,
+                        digest: Some(format!("sha256:{}", "ab".repeat(32))),
+                        ..Default::default()
+                    })
                     .collect(),
             };
             vec![
@@ -5275,6 +5282,38 @@ mod tests {
             assert_eq!(details.unavailable_reason.as_deref(), Some(NOT_AMONG_THEM));
             assert!(matches!(phone.check_update(&whole, unknown), UpdateStatus::Unknown(_)), "{unknown}");
         }
+    }
+
+    /// One of a project's apps is here for Android, under the project's own id. That says
+    /// nothing of another of its apps, which is here as the version for Linux.
+    #[test]
+    fn a_projects_android_app_does_not_make_its_other_apps_ones() {
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(Lamps)];
+        let catalog = Catalog::with_sources(with_teacake(), Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let id = |key: &str| AppId::new(SourceKind::GitHub, key);
+        let here = |package: &str, file: &str| {
+            let (id, package) = ("github:ann/lamps".to_string(), package.to_string());
+            catalog.know_android_here(vec![AndroidHere { id, package, file: file.to_string(), droidloom: false }]);
+        };
+        let files = |details: AppDetails| -> Vec<String> {
+            details.release.unwrap().options.into_iter().map(|option| option.asset.name).collect()
+        };
+        let desk = id("ann/lamps#desk");
+        let (apk, image) = ("lamps-desk-1.2.apk", "lamps-desk-1.2-x86_64.AppImage");
+        here("org.example.lamps.wall", "lamps-wall-2.0.apk");
+        assert_eq!(files(catalog.details_for(&desk, Some("desk-v1.1")).unwrap()), [image]);
+        let update = catalog.check_update(&desk, "desk-v1.1");
+        assert!(matches!(update, UpdateStatus::Available { label, .. } if label.contains("AppImage")));
+        let refused = |format| catalog.kept_from_installing(&desk, true, format);
+        assert_eq!((refused(Format::Apk), refused(Format::AppImage)), (Some(crate::compat::HAVE_ANOTHER), None));
+        // Its own page, where it is the very app that is here under the project's id.
+        let page = || catalog.details_here(&desk, &[(id("ann/lamps"), "desk-v1.1".to_string())]).unwrap();
+        here("org.example.lamps.desk", "lamps-desk-1.1.apk");
+        let (details, known) = page();
+        assert_eq!((files(details), known), (vec![apk.to_string()], Some(id("ann/lamps"))));
+        // Named by a library from another device, it holds nothing back.
+        here("", "lamps-desk-1.1.apk");
+        assert_eq!(files(page().0), [image, apk]);
     }
 
     #[test]
