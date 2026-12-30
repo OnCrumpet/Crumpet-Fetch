@@ -501,7 +501,7 @@ fn family_mode_leaves_out_what_says_it_is_for_adults() {
 /// There is another way to the same thing: a search, its artist, a song on it, their server.
 #[test]
 fn family_mode_holds_on_every_way_there() {
-    let list = text().replace("Hoppípolla", "Hentai Song").replace("Radiohead\t", "Hentai Band\t");
+    let list = text().replace("Hoppípolla", "Hentai Song").replace("Radiohead\t\tg", "Hentai Band\t\tg");
     let list = List::read(&list.replace("One More Time", "Hentai Time")).unwrap();
     let mut tape = demo();
     tape.name = "Hentai Tape".into();
@@ -572,6 +572,26 @@ fn many_pages_may_ask_for_one_file_at_once() {
                 assert_eq!(one.join().unwrap().unwrap(), "2026-12-29");
             }
         });
+    }
+}
+
+/// What is kept is one of the two that came at once, with what is known of that one.
+#[test]
+fn two_that_are_kept_at_once_do_not_mix() {
+    let folder = Folder::new("mix");
+    let (file, stamped) = (folder.0.join("list"), folder.0.join("list.json"));
+    for _ in 0..40 {
+        std::thread::scope(|scope| {
+            for letter in ["a", "b", "c", "d"] {
+                let (file, stamped) = (&file, &stamped);
+                scope.spawn(move || {
+                    let stamp = Stamp { etag: Some(letter.into()), ..Stamp::default() };
+                    keep(stamped, &stamp, Some((file, letter.repeat(200_000).as_bytes())));
+                });
+            }
+        });
+        let stamp: Stamp = serde_json::from_slice(&std::fs::read(&stamped).unwrap()).unwrap();
+        assert!(std::fs::read_to_string(&file).unwrap() == stamp.etag.unwrap().repeat(200_000));
     }
 }
 
