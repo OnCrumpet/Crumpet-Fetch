@@ -27,7 +27,10 @@ pub(super) fn put_in(host: &dyn Host, progress: &mut dyn FnMut(u64, Option<u64>)
         Some(text) => [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat(),
         None => command.clone(),
     };
-    if let Err(e) = package::run_as_administrator(host, command[0], &args, progress) {
+    // (It is no step of Steam's own install, which begins after it: told as one, the bar stood
+    // near its end while all of Steam was still to come.)
+    let done = super::stage::telling(|_| {}, || package::run_as_administrator(host, command[0], &args, progress));
+    if let Err(e) = done {
         let what = format!("Going on without {PACKAGE}, which controllers may need: {e}"); // (not shown)
         journal::note(what);
     }
@@ -89,6 +92,15 @@ mod tests {
         // Refused, or failed: Steam is installed all the same.
         assert!(asked(&ubuntu(126)).contains("steam-devices"));
         assert!(asked(&ubuntu(100)).contains("steam-devices"));
+    }
+
+    #[test]
+    fn it_is_not_told_as_a_step_of_steams_own_install() {
+        let told = std::rc::Rc::new(std::cell::Cell::new(false));
+        let hears = told.clone();
+        let host = ubuntu(0);
+        super::super::stage::telling(move |_| hears.set(true), || asked(&host));
+        assert!(!told.get() && !host.streamed.lock().unwrap().is_empty());
     }
 
     #[test]
