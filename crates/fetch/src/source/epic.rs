@@ -1,9 +1,10 @@
 //! The Epic Games Store: games for Windows and macOS, one or more of them given away
 //! every week.
 //!
-//! * `POST https://store.epicgames.com/graphql`   search, one game, lists and prices
+//! * `POST https://store.epicgames.com/graphql`   search, one game, lists and prices,
+//!   and every game whose maker or Epic gives it away
 //! * `GET  https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions`
-//!   the games given away now, and until when
+//!   the games Epic itself gives away now, and until when
 //!
 //! These are the services Epic's own website asks. They need no account, and Epic does
 //! not document them: they can change without a word. What is read here was checked
@@ -18,6 +19,7 @@ use super::Source;
 use crate::account::EpicGame;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
+use crate::giveaways::Giveaway;
 use crate::http::Http;
 use crate::library::now_unix;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
@@ -328,6 +330,11 @@ impl Price {
         Discount::between(total.original_price, total.discount_price, 0, total.said(total.original_price))
     }
 
+    /// Is all of a price taken off? (A game that never cost anything has none to take off.)
+    fn nothing_left(&self) -> bool {
+        self.total_price.discount_price == 0 && self.total_price.original_price > 0
+    }
+
     /// When the lower price ends: of more than one cut, the first to end changes it.
     fn ends(&self) -> Option<u64> {
         let rules = self.line_offers.iter().flatten().flat_map(|line| line.applied_rules.iter().flatten());
@@ -462,6 +469,8 @@ struct Asked<'a> {
     keywords: Option<&'a str>,
     tag: Option<&'a str>,
     discounted: bool,
+    /// Only what costs nothing now: with `discounted`, what is given away.
+    for_nothing: bool,
     /// Only what is out, and sold.
     out: bool,
     count: usize,
@@ -610,9 +619,9 @@ impl Epic {
         let today = crate::model::date_from_unix(now_unix() as i64);
         let until = asked.out.then(|| format!("[,{today}T00:00:00.000Z]"));
         let query = format!(
-            "query($country:String!,$keywords:String,$count:Int,$start:Int,$order:String,$tag:String,$until:String,$sale:Boolean){{\
+            "query($country:String!,$keywords:String,$count:Int,$start:Int,$order:String,$tag:String,$until:String,$sale:Boolean,$nothing:Boolean){{\
              Catalog{{searchStore(country:$country,locale:\"en-US\",category:\"{GAMES}\",keywords:$keywords,count:$count,\
-             start:$start,sortBy:$order,sortDir:\"DESC\",tag:$tag,releaseDate:$until,effectiveDate:$until,onSale:$sale){{\
+             start:$start,sortBy:$order,sortDir:\"DESC\",tag:$tag,releaseDate:$until,effectiveDate:$until,onSale:$sale,freeGame:$nothing){{\
              paging{{total}} elements{{{FIELDS}}}}}}}}}"
         );
         let mut variables = json!({
@@ -627,6 +636,7 @@ impl Epic {
             ("tag", asked.tag.map(Value::from)),
             ("until", until.map(Value::from)),
             ("sale", asked.discounted.then_some(Value::from(true))),
+            ("nothing", asked.for_nothing.then_some(Value::from(true))),
         ];
         for (name, value) in parts {
             if let Some(value) = value {
@@ -703,7 +713,13 @@ impl Epic {
                 .find(|(from, until)| (*from..*until).contains(&now))
                 .map(|(_, until)| until)
         };
-        let gifts = found.elements.into_iter().filter_map(|offer| {
+        // (An add-on's page can be its game's, which is not given away with it. [What Epic
+        // files them under is as its own catalogue had it; none was given away to see.])
+        let part = |offer: &Offer| {
+            let mut filed = offer.categories.iter().flatten().map(|filed| filed.path.as_str());
+            filed.any(|path| path.starts_with("addons") || path.starts_with("digitalextras"))
+        };
+        let gifts = found.elements.into_iter().filter(|offer| !part(offer)).filter_map(|offer| {
             Some(Gift { until: given_until(&offer)?, slug: offer.slug()?, title: offer.title.trim().to_string() })
         });
         Some(gifts.collect())
@@ -790,20 +806,45 @@ impl Source for Epic {
         (!apps.is_empty()).then(|| super::Browsed { order: "New on Epic".to_string(), apps })
     }
 
-    fn collections(&self, limit: usize) -> Vec<(String, Vec<AppSummary>)> {
-        let mut apps = Vec::new();
-        for gift in self.gifts().iter().take(limit) {
-            // The game itself, found by its title and known by its page (see `gifts`).
+    /// What Epic gives away itself, first; then what makers give away there, the dearest
+    /// first. [All of them were in one answer of the catalogue on 2026-12-29, Epic's own too.
+    /// On 2026-12-24 that one had been at its full price there, so it is looked up where the
+    /// answer lacks it.]
+    fn giveaways(&self, limit: usize) -> Vec<Giveaway> {
+        let gifts = self.gifts();
+        let asked = Asked { discounted: true, for_nothing: true, count: 40, order: TELLING, ..Asked::default() };
+        let mut offers = self.list(&asked).map(|(offers, _)| offers).unwrap_or_default();
+        offers.retain(|offer| offer.price.as_ref().is_some_and(Price::nothing_left));
+        let gift_of = |offer: &Offer| gifts.iter().find(|gift| Some(&gift.slug) == offer.slug().as_ref());
+        for gift in &gifts {
+            if offers.iter().any(|offer| offer.slug().as_ref() == Some(&gift.slug)) {
+                continue;
+            }
+            // The game itself, found by its title and known by its page (see `gifts_said`).
             let asked = Asked { keywords: Some(&gift.title), count: 10, order: TELLING, ..Asked::default() };
-            let offers = self.list(&asked).map(|(offers, _)| offers).unwrap_or_default();
-            let own: Vec<Offer> =
-                offers.into_iter().filter(|offer| offer.slug().as_deref() == Some(&gift.slug)).take(1).collect();
-            apps.extend(self.shown(&own));
+            let found = self.list(&asked).map(|(offers, _)| offers).unwrap_or_default();
+            offers.extend(found.into_iter().find(|offer| offer.slug().as_ref() == Some(&gift.slug)));
         }
-        if apps.is_empty() {
-            return Vec::new();
-        }
-        vec![("Free on Epic right now".to_string(), apps)]
+        offers.retain(|offer| {
+            offer.slug().is_some() && self.made_for_here(offer) && self.mine(&offer.namespace).is_empty()
+        });
+        let usual = |offer: &Offer| offer.price.as_ref().map_or(0, |price| price.total_price.original_price);
+        offers.sort_by_key(|offer| (gift_of(offer).is_none(), std::cmp::Reverse(usual(offer))));
+        let now = now_unix();
+        let mut seen = std::collections::HashSet::new();
+        offers
+            .iter()
+            .filter_map(|offer| {
+                let until = match gift_of(offer) {
+                    Some(gift) => Some(gift.until),
+                    None => offer.price.as_ref().and_then(Price::ends),
+                };
+                Some(Giveaway { app: offer.summary(now, &gifts, &self.country)?, until })
+            })
+            // (A game that never costs anything can be what a gift's page leads to.)
+            .filter(|given| given.app.discount.is_some() && seen.insert(given.app.id.clone()))
+            .take(limit)
+            .collect()
     }
 
     fn shelves(&self) -> Vec<crate::shelves::Shelf> {

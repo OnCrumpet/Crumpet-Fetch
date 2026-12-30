@@ -1442,6 +1442,27 @@ impl Catalog {
         })
     }
 
+    /// The games the stores in use give away right now, one store's and another's in turn,
+    /// kept to the same rules as the home page's lists. Not what a store's own list says is
+    /// on the device already: what else the person has, the app knows (its library).
+    pub fn giveaways(&self, limit: usize) -> Vec<crate::giveaways::Giveaway> {
+        let until = std::sync::Mutex::new(std::collections::HashMap::new());
+        let lists = self.lists_of(|source| {
+            // (More than are asked for: some of them may be left out below.)
+            let given = source.giveaways(limit.max(50));
+            until.lock().unwrap().extend(given.iter().map(|one| (one.app.id.clone(), one.until)));
+            vec![(String::new(), given.into_iter().map(|one| one.app).collect())]
+        });
+        let until = until.into_inner().unwrap();
+        let now = crate::library::now_unix();
+        crate::source::in_turn(lists.into_iter().map(|list| list.apps.into_iter()).collect())
+            .filter(|app| app.installed_version.is_none())
+            .map(|app| crate::giveaways::Giveaway { until: until.get(&app.id).copied().flatten(), app })
+            .filter(|one| one.lasts(now))
+            .take(limit)
+            .collect()
+    }
+
     /// The sources' lists that are fetched only once the person has reached the end of
     /// the home page (see `Source::later_collections`), kept to the same rules.
     pub fn later_collections(&self, limit: usize) -> Vec<Section> {
@@ -5373,6 +5394,68 @@ mod tests {
         fn releases(&self, key: &str) -> Result<Vec<Release>> {
             Err(Error::NotFound(key.to_string()))
         }
+    }
+
+    /// A store that gives these away: each game, and until when.
+    struct Giving(SourceKind, Vec<crate::giveaways::Giveaway>);
+
+    impl Source for Giving {
+        fn kind(&self) -> SourceKind {
+            self.0
+        }
+        fn available_on(&self, _: &Platform) -> bool {
+            true
+        }
+        fn search(&self, _: &str, _: usize) -> Result<Vec<AppSummary>> {
+            Ok(Vec::new())
+        }
+        fn giveaways(&self, limit: usize) -> Vec<crate::giveaways::Giveaway> {
+            self.1.iter().take(limit).cloned().collect()
+        }
+        fn summary(&self, key: &str) -> Result<AppSummary> {
+            Err(Error::NotFound(key.to_string()))
+        }
+        fn releases(&self, key: &str) -> Result<Vec<Release>> {
+            Err(Error::NotFound(key.to_string()))
+        }
+    }
+
+    #[test]
+    fn what_stores_give_away_is_one_list_kept_to_the_rules_of_home() {
+        use crate::giveaways::Giveaway;
+        let given = |key: &str, until: u64, change: fn(&mut AppSummary)| {
+            let mut app = AppSummary::new(id(key), key);
+            app.min_age = Some(3);
+            change(&mut app);
+            Giveaway { app, until: Some(until) }
+        };
+        let far = 4_000_000_000;
+        let epic = vec![
+            given("epic:aa", far, |_| {}),
+            given("epic:bb", far, |app| app.adult = true),
+            given("epic:cc", 1_000, |_| {}),
+            given("epic:dd", far + 1, |app| app.min_age = Some(18)),
+        ];
+        let steam = vec![
+            given("steam:1", far + 2, |_| {}),
+            given("steam:2", far, |app| app.installed_version = Some("installed".to_string())),
+        ];
+        let sources: Vec<Arc<dyn Source>> =
+            vec![Arc::new(Giving(SourceKind::Epic, epic)), Arc::new(Giving(SourceKind::Steam, steam))];
+        let platform = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = Catalog::with_sources(platform, Arc::new(crate::demo::DemoHttp), sources, Index::default());
+        let said = |catalog: &Catalog| -> Vec<(String, Option<u64>)> {
+            catalog.giveaways(10).into_iter().map(|one| (one.app.id.to_string(), one.until)).collect()
+        };
+        let of = |list: &[(&str, u64)]| -> Vec<(String, Option<u64>)> {
+            list.iter().map(|(id, until)| (id.to_string(), Some(*until))).collect()
+        };
+        // In turn; without what is for adults, what is over, and what is here already.
+        assert_eq!(said(&catalog), of(&[("epic:aa", far), ("steam:1", far + 2), ("epic:dd", far + 1)]));
+        // Three are three, whatever was left out before them.
+        assert_eq!(catalog.giveaways(3).len(), 3);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
+        assert_eq!(said(&catalog), of(&[("epic:aa", far), ("steam:1", far + 2)]));
     }
 
     fn listed_by(sources: &[Arc<Told>]) -> Catalog {

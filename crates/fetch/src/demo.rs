@@ -884,7 +884,7 @@ impl crate::source::Source for NewOnFDroid {
 
 /// The made-up Epic's games: key, name, what it is, the usual price and today's, in cents,
 /// and whether it is given away right now.
-const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
+const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 4] = [
     (
         "d1f00000000000000000000000000001",
         "Saltmarsh Couriers",
@@ -908,6 +908,15 @@ const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
         999,
         999,
         true,
+    ),
+    // Given away by its maker, not by Epic itself.
+    (
+        "d1f00000000000000000000000000004",
+        "Paper Lanterns",
+        "Light the way home along a river, one lantern at a time.",
+        799,
+        0,
+        false,
     ),
 ];
 
@@ -978,6 +987,17 @@ const STEAM_GAMES: &[(u64, &str, &str, &str, u64, u64, bool)] = &[
         true,
     ),
 ];
+
+/// And one its maker gives away, to keep. (Not on the front page: Steam lists those apart.)
+const STEAM_GIVEN: (u64, &str, &str, &str, u64, u64, bool) = (
+    4_100_060,
+    "Ferry Nights",
+    "Low Tide Games",
+    "Keep the last boat of the night company until morning. (Fictional game.)",
+    1499,
+    0,
+    true,
+);
 
 /// A made-up game as Steam's front page lists it.
 fn steam_special(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
@@ -1603,6 +1623,16 @@ impl Http for DemoHttp {
                 json!({ "specials": { "items": list(sale) }, "new_releases": { "items": list(new) } }).to_string()
             );
         }
+        if url.contains("/IStoreQueryService/Query/v1?") && url_decode(url).contains("\"only_free_items\":true") {
+            let (id, name, _, _, usual, now, linux) = STEAM_GIVEN;
+            let usual_said = format!("${}.{:02}", usual / 100, usual % 100);
+            let ends = crate::library::now_unix() + 5 * 86_400 + 3_600;
+            return Ok(json!({ "response": { "store_items": [{ "appid": id, "name": name, "type": 0,
+                "platforms": { "windows": true, "mac": true, "steamos_linux": linux },
+                "best_purchase_option": { "final_price_in_cents": now.to_string(), "original_price_in_cents": usual.to_string(),
+                    "formatted_original_price": usual_said, "free_to_keep_ends": ends } }] } })
+            .to_string());
+        }
         // Its one tag, "Roguelite", which every made-up game has.
         if url.contains("/IStoreService/GetTagList/v1/?") {
             return Ok(json!({ "response": { "tags": [{ "tagid": 3959, "name": "Roguelite" }] } }).to_string());
@@ -1624,6 +1654,7 @@ impl Http for DemoHttp {
             let q = url_decode(rest.split('&').next().unwrap_or(""));
             let items: Vec<Value> = STEAM_GAMES
                 .iter()
+                .chain([&STEAM_GIVEN])
                 .filter(|game| matches(&q, &[game.1, game.3]))
                 .map(|&(id, name, _, _, usual, now, linux)| {
                     json!({ "type": "app", "name": name, "id": id,
@@ -1640,6 +1671,7 @@ impl Http for DemoHttp {
             let asked = url_decode(url);
             let items: Vec<Value> = STEAM_GAMES
                 .iter()
+                .chain([&STEAM_GIVEN])
                 .filter(|game| asked.contains(&format!("\"appid\":{}}}", game.0)))
                 .map(|game| {
                     json!({ "appid": game.0, "name": game.1, "tags": [{ "tagid": 3959, "weight": 1 }], "assets": {
@@ -1678,7 +1710,7 @@ impl Http for DemoHttp {
         }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/appdetails?appids=") {
             let key = rest.split('&').next().unwrap_or("");
-            if let Some(game) = STEAM_GAMES.iter().find(|game| game.0.to_string() == key) {
+            if let Some(game) = STEAM_GAMES.iter().chain([&STEAM_GIVEN]).find(|game| game.0.to_string() == key) {
                 return Ok(steam_details(game).to_string());
             }
         }
@@ -2003,6 +2035,7 @@ impl Http for DemoHttp {
                     .iter()
                     .filter(|game| words["keywords"].as_str().is_none_or(|said| matches(said, &[game.1, game.2])))
                     .filter(|game| words["sale"] != true || game.4 < game.3)
+                    .filter(|game| words["nothing"] != true || game.4 == 0)
                     .map(epic_game)
                     .collect();
                 parts.insert("searchStore".into(), json!({ "paging": { "total": found.len() }, "elements": found }));

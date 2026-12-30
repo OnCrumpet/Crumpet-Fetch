@@ -51,6 +51,7 @@ pub mod fdroid;
 pub mod found;
 pub mod gamepass;
 pub mod games;
+pub mod giveaways;
 pub mod gog_titles;
 pub mod guard;
 pub mod handheld;
