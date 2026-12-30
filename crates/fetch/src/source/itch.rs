@@ -23,6 +23,7 @@ use super::{Browsed, Searches, Source};
 use crate::account::{ItchDownload, ItchFiles, ItchGame, ItchSystems, ItchUpload};
 use crate::asset::{classify, AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
+use crate::giveaways::Giveaway;
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
 use crate::platform::{Os, Platform};
@@ -297,6 +298,9 @@ fn list_of_kind(kind: &str) -> Option<&'static str> {
 const TOP: &str = "top-sellers";
 const NEW: &str = "new-and-popular";
 const SALE: &str = "on-sale";
+/// How many pages of that are looked through for what is given away: its order is what is
+/// popular, not how much is taken off.
+const SALE_PAGES: usize = 3;
 const FREE: &str = "free";
 
 /// Its lists for the end of the home page.
@@ -629,6 +633,38 @@ impl Source for Itch {
             .into_iter()
             .map(|(title, list)| (title.to_string(), self.some_of(list, limit.min(ROW))))
             .filter(|(_, apps)| !apps.is_empty())
+            .collect()
+    }
+
+    /// The games whose makers take the whole price off until a day they named. (One without
+    /// such a day may cost nothing for good, and is not said to be given away.) The list only
+    /// says which to look at: the price and the day are as the game's own `data.json` has them.
+    /// [Tried with made-up answers in the shape of smaller cuts, which were seen on 2026-12-29:
+    /// no whole one was.]
+    fn giveaways(&self, limit: usize) -> Vec<Giveaway> {
+        let whole = |cut: &Option<Discount>| cut.as_ref().is_some_and(|cut| cut.percent == 100);
+        let mut given: Vec<Listed> = Vec::new();
+        for page in 1..=SALE_PAGES {
+            let Ok(games) = self.feed(&self.address(SALE, page)) else { break };
+            let last = games.len() < PAGE;
+            for game in games {
+                let new = !given.iter().any(|seen| seen.key == game.key);
+                let theirs = self.owned(&game.key).is_some();
+                if new && !theirs && whole(&game.discount) && self.runs_here(game.systems, game.html) {
+                    given.push(game);
+                }
+            }
+            if last || given.len() >= limit {
+                break;
+            }
+        }
+        given.truncate(limit.min(PAGE));
+        let now = crate::library::now_unix();
+        let ends = |app: &AppSummary| self.data(&app.id.key).ok()?.sale_ends.filter(|end| *end > now);
+        self.looked_up(&given)
+            .into_iter()
+            .filter(|app| whole(&app.discount) && app.price.as_deref() == Some("Free"))
+            .filter_map(|app| Some(Giveaway { until: Some(ends(&app)?), app }))
             .collect()
     }
 

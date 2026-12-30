@@ -581,6 +581,88 @@ fn a_game_given_away_for_a_while_has_its_usual_price_and_its_end() {
     assert_eq!(read_feed(&feed(&[item("glasswing/reef", "Reef", "$0.00", "", "")]))[0].discount, None);
 }
 
+/// The list of sales says which games to look at, and each game's own page what is so.
+#[test]
+fn what_is_given_away_until_a_day_is_listed_as_that() {
+    let now = crate::library::now_unix() as i64;
+    let at = |days: i64| format!("{} 18:00:00", crate::model::date_from_unix(now + days * 86_400));
+    let cut = |percent: u8, systems: &str| {
+        format!("<discountpercent>{percent}</discountpercent><fullPrice>$4.99</fullPrice>{}", on(systems))
+    };
+    let mut site = Site::default();
+    let mut lines = Vec::new();
+    let mut add = |name: &str, listed: u8, systems: &str, rate: Option<(u8, Option<i64>)>, tags: &[&str]| {
+        let key = format!("glasswing/{}", name.to_lowercase());
+        lines.push(item(&key, name, "$0.00", "", &cut(listed, systems)));
+        let price = if rate.is_some_and(|(rate, _)| rate == 100) { "$0.00" } else { "$2.49" };
+        let mut said = data(lines.len() as u64, name, Some(price), tags);
+        if let Some((rate, ends)) = rate {
+            said["original_price"] = "$4.99".into();
+            said["sale"] = serde_json::json!({ "id": 5, "rate": rate });
+            if let Some(days) = ends {
+                said["sale"]["end_date"] = at(days).into();
+            }
+        }
+        site = std::mem::take(&mut site).game(&key, said);
+    };
+    add("Tidewater", 100, "linux", Some((100, Some(5))), &["Puzzle"]);
+    add("Windmill", 100, "windows", Some((100, Some(2))), &[]);
+    add("Half", 50, "linux", Some((50, Some(5))), &[]);
+    add("Endless", 100, "linux", Some((100, None)), &[]);
+    add("Ended", 100, "linux", Some((100, Some(-3))), &[]);
+    add("Raised", 100, "linux", None, &[]);
+    add("Orchard", 100, "osx", Some((100, Some(5))), &[]);
+    add("Reef", 100, "linux", Some((100, Some(5))), &[]);
+    add("Night", 100, "linux", Some((100, Some(5))), &["Adult"]);
+    let site = site.with("https://itch.io/games/on-sale.xml", feed(&lines));
+    let (source, site) = itch(site, &linux());
+    let reef = ItchGame { key: "glasswing/reef".into(), id: 8, title: "Reef".into(), ..Default::default() };
+    source.mine.write().unwrap().owned = vec![reef];
+    let given = source.giveaways(10);
+    let names: Vec<&str> = given.iter().map(|one| one.app.name.as_str()).collect();
+    assert_eq!(names, ["Tidewater", "Windmill", "Night"], "not half of it, not for good, not over, not one of theirs");
+    let first = &given[0];
+    assert_eq!(first.app.price.as_deref(), Some("Free"));
+    assert_eq!(first.app.discount, Some(Discount { percent: 100, was: "$4.99".into() }));
+    assert_eq!(first.until, moment(&at(5)));
+    assert_eq!(source.giveaways(1).len(), 1);
+    assert!(
+        !site.asked.lock().unwrap().iter().any(|address| address.contains("half")),
+        "nothing is asked of the others"
+    );
+
+    // By way of the catalog, what is for adults is left out as everywhere.
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source)];
+    let catalog = crate::Catalog::with_sources(linux(), site, sources, Default::default());
+    let given: Vec<String> = catalog.giveaways(10).into_iter().map(|one| one.app.id.to_string()).collect();
+    assert_eq!(given, ["itch:glasswing/tidewater", "itch:glasswing/windmill"]);
+}
+
+/// What is popular comes first in that list, so what is given away may be on a later page.
+#[test]
+fn a_giveaway_further_down_the_list_is_found() {
+    let end = crate::model::date_from_unix(crate::library::now_unix() as i64 + 5 * 86_400);
+    let small = |at: usize| {
+        let more = format!("<discountpercent>20</discountpercent><fullPrice>$4.99</fullPrice>{}", on("linux"));
+        item(&format!("stranger/game-{at}"), &format!("Game {at}"), "$3.99", "", &more)
+    };
+    let first: Vec<String> = (0..PAGE).map(small).collect();
+    let more = format!("<discountpercent>100</discountpercent><fullPrice>$4.99</fullPrice>{}", on("linux"));
+    let second = [item("glasswing/tidewater", "Tidewater", "$0.00", "", &more)];
+    let mut said = data(7, "Tidewater", Some("$0.00"), &[]);
+    said["original_price"] = "$4.99".into();
+    said["sale"] = serde_json::json!({ "id": 5, "rate": 100, "end_date": format!("{end} 18:00:00") });
+    let site = Site::default()
+        .with("https://itch.io/games/on-sale.xml", feed(&first))
+        .with("https://itch.io/games/on-sale.xml?page=2", feed(&second))
+        .game("glasswing/tidewater", said);
+    let (source, site) = itch(site, &linux());
+    let given: Vec<String> = source.giveaways(10).into_iter().map(|one| one.app.name).collect();
+    assert_eq!(given, ["Tidewater"]);
+    let asked = site.asked.lock().unwrap();
+    assert!(!asked.iter().any(|address| address.ends_with("page=3")), "a short page is the last: {asked:?}");
+}
+
 /// Of a game the account owns, only a page that is gone is no hindrance: where itch.io is busy,
 /// nothing is made up about the game.
 #[test]
