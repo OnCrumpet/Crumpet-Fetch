@@ -27,13 +27,14 @@ SUMMARY="Switches your lamps."
 "#;
 
 /// An entry that searches once for each kind of processor, as deb-get's for duf does.
-const TORCHES: &str = r#"ARCHS_SUPPORTED="amd64 arm64 armhf"
+const TORCHES: &str = r#"ARCHS_SUPPORTED="amd64"
+ARCHS_SUPPORTED="amd64 arm64 armhf"
 get_github_releases "ann/lamps" "latest"
 if [ "${ACTION}" != "prettylist" ]; then
     case "${HOST_ARCH}" in
         armhf) URL=$(grep -m 1 "browser_download_url.*torches.*armv7\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)
                ;;
-        *)     URL=$(grep -m 1 "browser_download_url.*torches.*${HOST_ARCH}\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)
+        *)     URL=$(grep -m 1 "browser_download_url.*torches.*_(${HOST_ARCH}|${HOST_CPU})\.deb\"" "${CACHE_FILE}" | cut -d '"' -f 4)
     esac
 fi
 PRETTY_NAME="Torches"
@@ -175,11 +176,12 @@ fn the_package_of_a_project_is_the_one_the_entry_looks_for() {
 
 #[test]
 fn an_entry_that_searches_once_for_each_processor_finds_this_ones() {
-    let files = &["torches_2_armv7.deb", "torches_2_amd64.deb", "lamps_2_amd64.deb"];
+    let files = &["torches_2_armv7.deb", "torches_2_amd64.deb", "torches_2_arm64.deb", "torches_2_amd64_small.deb"];
     let release = source(files, MINT, "torches").releases("torches").unwrap().remove(0);
     let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
     // (Which of the two is for this processor is told from the name, as on every page.)
     assert_eq!(names, ["torches_2_armv7.deb", "torches_2_amd64.deb"]);
+    assert_eq!(entry("torches", TORCHES).unwrap().arches, ["amd64", "arm64", "armhf"], "said twice");
 }
 
 #[test]
@@ -188,6 +190,10 @@ fn of_packages_for_each_release_of_the_system_this_ones_is_had() {
     let release = source(files, MINT, "flags").releases("flags").unwrap().remove(0);
     let names: Vec<&str> = release.assets.iter().map(|asset| asset.name.as_str()).collect();
     assert_eq!(names, ["flags-noble.deb"]);
+    // Where the system's release is not known, nothing is taken away.
+    let devuan = "ID=devuan\nID_LIKE=debian\nVERSION_CODENAME=daedalus\n";
+    let release = source(files, devuan, "flags-devuan").releases("flags").unwrap().remove(0);
+    assert_eq!(release.assets.len(), 2);
 }
 
 #[test]

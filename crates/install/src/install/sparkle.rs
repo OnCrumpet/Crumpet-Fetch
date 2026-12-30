@@ -37,7 +37,7 @@ fn still_as_asked(now: Newer, asked: &Asked) -> Result<Option<Offer>> {
     match now {
         Newer::Nothing => Ok(None),
         Newer::Offered(offer) if offer.url == asked.url && (asked.knowing || !offer.asks) => Ok(Some(*offer)),
-        _ => Err(not_updated("Its maker has published another version since you looked. Look for updates again.")),
+        _ => Err(not_updated("What its maker offers this Mac has changed since you looked. Look for updates again.")),
     }
 }
 

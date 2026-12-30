@@ -73,12 +73,24 @@ fn known(text: &str) -> bool {
     !rest.contains(['$', '`'])
 }
 
+/// A pattern of an entry's with this processor's names in it: Debian's, and the system's.
+fn for_processor(pattern: &str, arch: Arch) -> String {
+    let cpu = match arch {
+        Arch::X86_64 => "x86_64",
+        Arch::Aarch64 => "aarch64",
+        Arch::X86 => "i686",
+        Arch::Arm32 => "armv7l",
+        Arch::Riscv64 => "riscv64",
+    };
+    pattern.replace("${HOST_ARCH}", debian_arch(arch)).replace("${HOST_CPU}", cpu)
+}
+
 /// What an entry looks for among a project's files: what follows the name of the field
 /// in its searches of GitHub's answer (`grep "browser_download_url.*_amd64\.deb\""`).
 /// An entry may search once for each kind of processor. Any of them will do here: which
 /// of the files found is for this one is told from their names, as on a project's page.
 fn pattern(text: &str) -> String {
-    // A variable that is not the processor is anything at all: which release of the system
+    // A variable that does not name the processor is anything at all: which release of the system
     // a file is for is told from its name as well (see [`made_for`]).
     let other = regex::Regex::new(r"\$\{[A-Za-z_]+[^}]*\}").expect("the pattern is a fixed one"); // (not shown)
     let mut searched = Vec::new();
@@ -86,10 +98,10 @@ fn pattern(text: &str) -> String {
         let end = after.find("\\\"").or_else(|| after.find('"')).unwrap_or(after.len());
         let found = after[..end].trim_start_matches('*');
         let found = other.replace_all(found, |held: &regex::Captures| match &held[0] {
-            "${HOST_ARCH}" => "${HOST_ARCH}".to_string(),
+            named @ ("${HOST_ARCH}" | "${HOST_CPU}") => named.to_string(), // (not shown)
             _ => ".*".to_string(),
         });
-        let plain = found.replace("${HOST_ARCH}", "amd64");
+        let plain = for_processor(&found, Arch::X86_64);
         if regex::Regex::new(&plain).is_ok() && found.contains("deb") && !plain.contains('$') {
             searched.push(format!("(?:{found})")); // (not shown)
         }
@@ -135,8 +147,17 @@ fn entry(package: &str, text: &str) -> Option<Entry> {
     let words = |name: &str| -> Vec<String> {
         set(text, name).unwrap_or_default().split_whitespace().map(str::to_string).collect()
     };
-    // (Said twice where it depends on something: then it is not known here.)
-    let arches = Some(words("ARCHS_SUPPORTED")).filter(|a| !a.is_empty()).unwrap_or_else(|| vec!["amd64".to_string()]); // (not shown)
+    // (Said twice where it depends on the system's release: then any of them may do, and the
+    // project's files show which there are.)
+    let mut arches: Vec<String> = Vec::new();
+    for word in text.lines().filter_map(|line| set(line, "ARCHS_SUPPORTED")).flat_map(str::split_whitespace) {
+        if !arches.iter().any(|arch| arch == word) {
+            arches.push(word.to_string());
+        }
+    }
+    if arches.is_empty() {
+        arches.push("amd64".to_string()); // (not shown)
+    }
     Some(Entry {
         package: package.to_string(),
         name: set(text, "PRETTY_NAME").filter(|name| !name.trim().is_empty())?.trim().to_string(), // (not shown)
@@ -416,9 +437,9 @@ impl Source for DebGet {
                 let project = super::hosts::project_at(project)
                     .ok_or_else(|| Error::NotFound(format!("\"{project}\" is not a project")))?; // (not shown)
                 let releases = self.hosts.releases(&project)?;
-                let looked = regex::Regex::new(&format!("(?:{})$", pattern.replace("${HOST_ARCH}", arch))).ok(); // (not shown)
-                                                                                                                 // (It is looked for in the file's address, so a pattern may begin at the "/"
-                                                                                                                 // before its name.)
+                let looked = regex::Regex::new(&format!("(?:{})$", for_processor(pattern, self.arch))).ok(); // (not shown)
+                                                                                                             // (It is looked for in the file's address, so a pattern may begin at the "/"
+                                                                                                             // before its name.)
                 let named = |name: &str| {
                     looked.as_ref().is_some_and(|looked| !pattern.is_empty() && looked.is_match(&format!("/{name}")))
                 };
@@ -429,7 +450,10 @@ impl Source for DebGet {
                     true => only(releases, |name| name.ends_with(".deb")),
                     false => mine,
                 };
-                let this = MadeFor::system(self.system.id == "ubuntu", &self.system.codename); // (not shown)
+                // (On a system whose release is not known, all of them stay to choose from.)
+                let Some(this) = MadeFor::system(self.system.id == "ubuntu", &self.system.codename) else {
+                    return Ok(mine);
+                };
                 mine.iter_mut().for_each(|release| this.choose(&mut release.assets));
                 mine.retain(|release| !release.assets.is_empty());
                 Ok(mine)
