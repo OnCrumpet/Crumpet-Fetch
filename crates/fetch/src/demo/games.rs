@@ -393,16 +393,42 @@ mod tests {
         assert_eq!(old, ["Pocket Comet"]);
     }
 
+    /// Each new source has a switch every client is given, and it reaches every road.
     #[test]
-    fn free_to_play_games_are_there_and_go_where_their_source_goes() {
-        let found = |catalog: &Catalog| {
-            let found = catalog.search("kitebound");
-            found.apps.iter().any(|app| app.id.to_string() == "freetogame:91002")
-        };
+    fn a_switch_takes_a_source_out_of_every_list() {
         let mut catalog = demo("windows-x64");
-        assert!(found(&catalog));
-        catalog.disabled = vec![SourceKind::FreeToGame];
-        assert!(!found(&catalog));
+        // (A search at itch.io is of what the person owns there.)
+        catalog.set_itch(itch_account().owned, Some(itch_files()));
+        for (kind, name) in [(SourceKind::Itch, "ninth ferry"), (SourceKind::FreeToGame, "kitebound")] {
+            let roads = |catalog: &Catalog| {
+                let of = |apps: Vec<crate::model::AppSummary>| apps.iter().any(|app| app.id.source == kind);
+                let rows = |rows: Vec<crate::index::Section>| rows.into_iter().any(|row| of(row.apps));
+                [
+                    of(catalog.search(name).apps),
+                    of(catalog.browse(kind, 10)),
+                    rows(catalog.collections(10)) || rows(catalog.later_collections(10)),
+                    rows(catalog.category_lists("Games", 10)),
+                    rows(catalog.category_lists_from(kind, "Games", 10)),
+                    of(catalog.console_games("gb", 10)),
+                    // (Not asked where it is off.)
+                    rows(catalog.more_collections(kind, 0, 10).ok().flatten().unwrap_or_default()),
+                ]
+            };
+            catalog.disabled.clear();
+            // (FreeToGame is on its own shelves and in a search, and in no list of all stores.)
+            let itch = kind == SourceKind::Itch;
+            assert_eq!(roads(&catalog), [true, itch, itch, itch, itch, itch, true], "{kind:?}");
+            assert!(catalog.active_sources().contains(&kind));
+            let mut switches = crate::switches::Switches::default();
+            switches.set_source(kind, false);
+            catalog.disabled = switches.disabled();
+            assert_eq!(roads(&catalog), [false; 7], "{kind:?}");
+        }
+        let all = catalog.sources_to_switch();
+        for kind in [SourceKind::Itch, SourceKind::FreeToGame, SourceKind::Elsewhere, SourceKind::Retro] {
+            assert_eq!(all.iter().filter(|one| **one == kind).count(), 1, "{kind:?}");
+        }
+        assert!(!demo("android-arm64").sources_to_switch().contains(&SourceKind::Elsewhere));
     }
 
     /// Each of the ways one of the person's own games can be, and nothing of this device's.
