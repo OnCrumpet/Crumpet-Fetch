@@ -559,8 +559,10 @@ fn gather_at(
         record.forget(*section);
     }
     let choice = chosen(&ask.choices, &known.app);
-    let inputs = wikidata::inputs(known, &ask.language, choice.as_ref());
     let ask_repology = !ask.leave_out.contains(&Section::Newest);
+    // What Repology could have helped to find is looked for again once it may be asked.
+    let without = |inputs: String| if ask_repology { inputs } else { format!("{inputs}|without Repology") }; // (not shown)
+    let inputs = without(wikidata::inputs(known, &ask.language, choice.as_ref()));
     if !ask.leave_out.contains(&Section::Identity) && record.due(Section::Identity, &inputs, now) {
         match wikidata::identify(http, known, &ask.language, choice.as_ref(), ask_repology) {
             Ok(found) => {
@@ -578,6 +580,7 @@ fn gather_at(
     std::thread::scope(|scope| {
         for section in Section::ALL.into_iter().skip(1).filter(|section| !ask.leave_out.contains(section)) {
             let inputs = inputs_of(section, known, &ids, identity.as_ref(), ask);
+            let inputs = if section == Section::Support { inputs.map(without) } else { inputs };
             let Some(inputs) = inputs else {
                 // Nothing to ask it with: whatever was there is not this app's.
                 clear(&mut shared.lock().unwrap_or_else(|e| e.into_inner()).meta, section);

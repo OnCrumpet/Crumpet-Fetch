@@ -78,6 +78,8 @@ pub fn dirs(usual: &Dirs) -> Dirs {
 struct Lookup {
     /// One question at a time: each search already asks every store at once.
     catalog: Mutex<Catalog>,
+    /// For [`crate::go_by_switches`].
+    goes_by: (bool, bool),
     /// Where the shared library is, which Family mode's file is kept beside.
     library: PathBuf,
     calls: Mutex<VecDeque<Instant>>,
@@ -227,15 +229,18 @@ struct Browse {
 impl Lookup {
     fn new(mut catalog: Catalog, library: PathBuf) -> Lookup {
         catalog.answer_anybody();
-        Lookup { catalog: Mutex::new(catalog), library, calls: Mutex::new(VecDeque::new()) }
+        let goes_by = (catalog.anticheat, catalog.own_tests);
+        Lookup { catalog: Mutex::new(catalog), goes_by, library, calls: Mutex::new(VecDeque::new()) }
     }
 
     fn answer(&self, tool: &str, arguments: Value) -> Result<Value, String> {
         self.count(Instant::now())?;
         let mut catalog = self.catalog();
         // Read anew for every call: an assistant keeps this running for days, and Family
-        // mode switched on in the meantime counts from then on.
+        // mode switched on in the meantime counts from then on, as does a source that was
+        // switched off.
         catalog.set_parental(Family::look(&self.library).policy());
+        crate::go_by_switches(&mut catalog, self.goes_by, &self.library);
         fn read<T: serde::de::DeserializeOwned>(arguments: Value) -> Result<T, String> {
             serde_json::from_value(arguments).map_err(|e| format!("That cannot be looked up: {e}."))
         }
