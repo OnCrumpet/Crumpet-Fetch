@@ -549,6 +549,7 @@ mod tests {
     use super::*;
     use russh::server::{self, Auth, ChannelOpenHandle, Msg, Session, VerifiedPublicKey};
     use russh::{Channel, ChannelId};
+    use std::os::fd::AsFd;
     use std::path::PathBuf;
 
     #[test]
@@ -571,13 +572,13 @@ mod tests {
         home: PathBuf,
         address: String,
         door: tokio::task::JoinHandle<()>,
-        inside: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+        inside: Arc<Mutex<Vec<std::net::TcpStream>>>,
     }
 
     impl Cellar {
         /// Every connection breaks off, and it can be reached again.
         fn breaks_off(&self) {
-            hold(&self.inside).drain(..).for_each(|one| one.abort());
+            hold(&self.inside).drain(..).for_each(|one| drop(one.shutdown(std::net::Shutdown::Both)));
         }
     }
 
@@ -746,19 +747,19 @@ mod tests {
         let door = wait(tokio::net::TcpListener::bind(at)).unwrap();
         let address = door.local_addr().unwrap().to_string();
         let guard = Guard { home: home.clone(), only_asks, given: Arc::default() };
-        let inside: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+        let inside: Arc<Mutex<Vec<std::net::TcpStream>>> = Arc::default();
         let came = inside.clone();
         let door = wait(async move {
             tokio::spawn(async move {
                 while let Ok((from, _)) = door.accept().await {
                     let guard = Guard { given: Arc::default(), ..guard.clone() };
                     let config = config.clone();
-                    let one = tokio::spawn(async move {
+                    hold(&came).push(from.as_fd().try_clone_to_owned().unwrap().into());
+                    tokio::spawn(async move {
                         if let Ok(session) = server::run_stream(config, from, guard).await {
                             let _ = session.await;
                         }
                     });
-                    hold(&came).push(one.abort_handle());
                 }
             })
         });

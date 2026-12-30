@@ -25,7 +25,7 @@ mod wire;
 
 use super::alone::{alone, still, Mark};
 use super::place::{Folders, Owner, Place};
-use super::podman::{not_running, sounds_wrong, Patience, PATIENCE};
+use super::podman::{no_earlier, not_in_the_middle, not_running, sounds_wrong, Patience, PATIENCE};
 use super::remote::Known;
 use super::{account, away, long_ago, Found, Installed, Mended, Ready, State, Step, Tell, Updated};
 use crate::install::journal;
@@ -109,14 +109,16 @@ struct Held<'a> {
 
 impl Mark for Held<'_> {
     fn read(&self) -> Result<String> {
-        let said = self.nas.there(&self.root)?.unwrap_or_default();
-        let words = said["user_properties"][&self.key]["value"].as_str().unwrap_or(NONE);
+        // (Beside everything else: what takes long there must not look as if nobody were at it.)
+        let how = json!({"extra": {"retrieve_children": false}}); // (not shown)
+        let said = self.nas.way.beside("pool.dataset.query", json!([[["id", "=", self.root]], how]))?;
+        let words = said[0]["user_properties"][&self.key]["value"].as_str().unwrap_or(NONE);
         Ok(if words == NONE { String::new() } else { words.into() })
     }
     fn write(&self, words: &str) -> Result<()> {
         let words = if words.is_empty() { NONE } else { words };
         let note = json!({"user_properties_update": [{"key": self.key, "value": words}]});
-        self.nas.ask("pool.dataset.update", json!([self.root, note])).map(drop)
+        self.nas.way.beside("pool.dataset.update", json!([self.root, note])).map(drop)
     }
 }
 
@@ -614,12 +616,24 @@ impl TrueNas {
         Ok(())
     }
 
+    /// The data is as it was in the snapshot. Once: with the connection gone right after, the
+    /// app runs, and what is put into it from then on is not to be rolled back too.
+    fn data_goes_back(&self, doing: &Doing) -> Result<()> {
+        if doing.rolled {
+            return Ok(());
+        }
+        let id = &doing.target.app.id;
+        self.stop(id)?;
+        self.delete(&self.again(id)?)?;
+        self.roll_back(id, &doing.snapshot)?;
+        // (Nothing has started it yet.)
+        self.set_doing(&Doing { rolled: true, ..doing.clone() })
+    }
+
     fn finish_going_back(&self, doing: &Doing, tell: Tell) -> Result<()> {
         let (target, id) = (&doing.target, &doing.target.app.id);
         tell(Step::GoingBack);
-        self.stop(id)?;
-        self.roll_back(id, &doing.snapshot)?;
-        self.delete(&self.again(id)?)?;
+        self.data_goes_back(doing)?;
         self.make_again(&target.app)?;
         // (The way back is not called off: there would be nothing to go to.)
         self.start(target, self.patience.update, &mut on(tell)).map_err(|why| match away(&why) {
@@ -810,11 +824,17 @@ impl TrueNas {
         let mut doing = Doing::new(Stage::Copying, &target, &fresh(SNAPSHOT)?);
         self.set_doing(&doing)?;
         tell(Step::Copying);
-        let copied = self.stop(id).and_then(|()| {
-            self.ask("pool.snapshot.create", json!([{"dataset": self.dataset(id)?, "name": doing.snapshot}]))
-        });
+        let copied = self
+            .stop(id)
+            .and_then(|()| {
+                self.ask("pool.snapshot.create", json!([{"dataset": self.dataset(id)?, "name": doing.snapshot}]))
+            })
+            .and_then(|_| {
+                (doing.stage, doing.since) = (Stage::Switching, super::now());
+                self.set_doing(&doing)
+            });
         match copied {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(e) if away(&e) => return Err(e),
             Err(e) => {
                 // Nothing of it has changed: as it was, and running again.
@@ -826,8 +846,6 @@ impl TrueNas {
                     .into());
             }
         }
-        doing.stage = Stage::Switching;
-        self.set_doing(&doing)?;
         let why = match self.start(&doing.target, self.patience.update, tell) {
             Ok(()) => return self.switched(&doing, &notes, &now).map(|()| Updated::Yes),
             Err(e) if away(&e) => return Err(e),
@@ -842,20 +860,24 @@ impl TrueNas {
         }
     }
 
-    fn go_back_now(&self, id: &str, tell: Tell) -> Result<Installed> {
+    fn go_back_now(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
         let notes = self.notes(id)?.ok_or_else(not_there)?;
         // (Straight from an update that is not finished: it is what the person has enough of.)
         if let (Some(doing), Some(now)) = (&notes.doing, &notes.app) {
-            if doing.stage == Stage::Switching {
+            if doing.stage == Stage::Switching && now.app.version == to {
                 self.settled(id)?;
                 self.back_to(now, &doing.snapshot, &doing.target, tell)?;
                 return Ok(now.clone());
             }
         }
-        self.mend_now(id, tell)?;
+        let mended = self.mend_now(id, tell)?;
         let (notes, now) = self.installed(id)?;
-        let before =
-            notes.before.ok_or_else(|| Error::NotFound("There is no earlier version to go back to.".into()))?;
+        let before = notes.before.filter(|before| before.installed.app.version == to);
+        // (It was on its way there already, or another device was quicker.)
+        if now.app.version == to && (before.is_none() || mended != Mended::Nothing) {
+            return Ok(now);
+        }
+        let before = before.ok_or_else(no_earlier)?;
         self.download(&before.installed.app, tell)?;
         // (What the person chose since stays: only the version and the data go back.)
         let mut old = Installed { app: before.installed.app, ..now.clone() };
@@ -868,9 +890,23 @@ impl TrueNas {
         Ok(old)
     }
 
+    /// Before the app goes and its data stays: where something was cut off, that is to be the
+    /// data of a version that ran, and not what one that does not run made of it.
+    fn data_to_keep(&self, id: &str, doing: &Doing) -> Result<()> {
+        match doing.stage {
+            Stage::GoingBack => self.data_goes_back(doing),
+            Stage::Switching => not_in_the_middle(self.mend_now(id, &mut |_| true)?),
+            Stage::Installing if !doing.snapshot.is_empty() => self.mend_now(id, &mut |_| true).map(drop),
+            _ => Ok(()),
+        }
+    }
+
     fn remove_now(&self, id: &str, data_too: bool) -> Result<()> {
-        let Some(notes) = self.notes(id)? else { return Ok(()) };
         self.settled(id)?;
+        if let (false, Some(doing)) = (data_too, self.notes(id)?.and_then(|notes| notes.doing)) {
+            self.data_to_keep(id, &doing)?;
+        }
+        let Some(notes) = self.notes(id)? else { return Ok(()) };
         let cut_off = notes.doing.as_ref().map(|doing| &doing.target);
         let Some(target) = notes.app.as_ref().or(cut_off) else {
             return if data_too && notes.kept { self.delete(&self.dataset(id)?) } else { Ok(()) };
@@ -966,8 +1002,8 @@ impl Place for TrueNas {
         self.alone(&app.id, || self.update_now(app, tell))
     }
 
-    fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        self.alone(id, || self.go_back_now(id, tell))
+    fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
+        self.alone(id, || self.go_back_now(id, to, tell))
     }
 
     fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {

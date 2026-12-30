@@ -227,6 +227,22 @@ impl Inside {
 
 impl Asked for Nas {
     fn ask(&self, what: &str, with: Value) -> Result<Value> {
+        assert!(!with.to_string().contains("held-"), "that must not wait for what takes long there");
+        self.said(what, with)
+    }
+    fn beside(&self, what: &str, with: Value) -> Result<Value> {
+        self.said(what, with)
+    }
+    fn log(&self, _: &str, _: &str) -> Vec<String> {
+        vec!["starting".into(), "Error: the library could not be opened".into(), "bye".into()]
+    }
+    fn host(&self) -> String {
+        "nas.local".into()
+    }
+}
+
+impl Nas {
+    fn said(&self, what: &str, with: Value) -> Result<Value> {
         let mut inside = hold(&self.0);
         // (Not reached is said in both ways: by the connection, and to the person.)
         let told = inside.left == Some(0) && inside.asked.len() % 2 == 0;
@@ -257,12 +273,6 @@ impl Asked for Nas {
         }
         said
     }
-    fn log(&self, _: &str, _: &str) -> Vec<String> {
-        vec!["starting".into(), "Error: the library could not be opened".into(), "bye".into()]
-    }
-    fn host(&self) -> String {
-        "nas.local".into()
-    }
 }
 
 impl Nas {
@@ -281,7 +291,8 @@ impl Nas {
     }
 
     fn place(&self) -> TrueNas {
-        let soon = Duration::from_millis(40);
+        // (Long enough for a busy computer. Only what never answers takes all of it.)
+        let soon = Duration::from_millis(400);
         let patience = Patience { first: soon, update: soon, pause: Duration::from_micros(50), beat: soon * 1000 };
         TrueNas { known: Known::default(), way: Box::new(self.clone()), patience, key: None }
     }
@@ -303,6 +314,10 @@ impl Nas {
         let inside = hold(&self.0);
         let image = inside.apps.get("crumpet-jellyfin")?.1["services"]["main"]["image"].as_str()?.to_string();
         Some(image.split("@sha256:").nth(1)?[..1].to_string())
+    }
+
+    fn is_up(&self) -> bool {
+        hold(&self.0).apps.get("crumpet-jellyfin").is_some_and(|(state, _)| state == "RUNNING")
     }
 
     fn snapshots(&self) -> usize {
@@ -410,7 +425,7 @@ fn an_update_keeps_the_data_and_the_way_back() {
     hold(&nas.0).datasets.get_mut(JELLYFIN).unwrap().snapshots.insert(0, ("auto-daily".into(), Data::new()));
     place.update(&jellyfin('3'), &mut yes).unwrap();
     assert_eq!((nas.images(), nas.snapshots()), (2, 2));
-    place.go_back("jellyfin", &mut yes).unwrap();
+    place.go_back("jellyfin", "2.0", &mut yes).unwrap();
     assert_eq!(nas.kept(), ("2".into(), "mine".into()));
     let found = place.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.before, found.state), ("2.0", None, State::Running));
@@ -456,7 +471,7 @@ fn a_version_that_never_answers_can_be_left() {
     assert_eq!(hold(&nas.0).starts, before, "it is not disturbed");
     let wrong = place.turn("jellyfin", false, &mut yes).unwrap_err();
     assert!(wrong.to_string().contains("still starting"), "{wrong}");
-    place.go_back("jellyfin", &mut yes).unwrap();
+    place.go_back("jellyfin", "1.0", &mut yes).unwrap();
     assert_eq!(nas.kept(), ("1".into(), "mine".into()));
     let found = place.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.state, found.unfinished), ("1.0", State::Running, false));
@@ -472,7 +487,7 @@ fn an_update_that_fails_leaves_the_older_way_back() {
     assert_eq!(nas.kept(), ("2".into(), "mine".into()));
     assert_eq!(place.find("jellyfin").unwrap().unwrap().before.as_deref(), Some("1.0"));
     assert_eq!((nas.images(), nas.snapshots()), (2, 1));
-    place.go_back("jellyfin", &mut yes).unwrap();
+    place.go_back("jellyfin", "1.0", &mut yes).unwrap();
     assert_eq!(nas.kept(), ("1".into(), "mine".into()));
 }
 
@@ -556,7 +571,7 @@ fn what_may_have_been_in_use_since_is_never_undone_by_itself() {
     assert!(matches!(place.mend("jellyfin", &mut yes).unwrap(), Mended::Stuck(_)));
     assert_eq!(nas.kept().0, "9", "all of it is there");
     assert_eq!(place.find("jellyfin").unwrap().unwrap().before.as_deref(), Some("1.0"));
-    place.go_back("jellyfin", &mut yes).unwrap();
+    place.go_back("jellyfin", "1.0", &mut yes).unwrap();
     assert_eq!(nas.kept(), ("1".into(), "mine".into()));
 }
 
@@ -568,12 +583,12 @@ fn going_back_to_before_it_had_its_owner_hides_it_again() {
     let place = nas.place();
     place.update(&jellyfin('2'), &mut yes).unwrap();
     place.move_in(&place.find("jellyfin").unwrap().unwrap().installed).unwrap();
-    let old = place.go_back("jellyfin", &mut yes).unwrap();
+    let old = place.go_back("jellyfin", "1.0", &mut yes).unwrap();
     assert!(!old.shared && old.port >= 20_000, "{}", old.port);
     assert!(place.share("jellyfin", true, &mut yes).is_err());
     place.move_in(&old).unwrap();
     place.update(&jellyfin('2'), &mut yes).unwrap();
-    assert!(place.go_back("jellyfin", &mut yes).unwrap().shared, "it had one then");
+    assert!(place.go_back("jellyfin", "1.0", &mut yes).unwrap().shared, "it had one then");
 }
 
 /// Two devices look after it: the second waits its turn.
@@ -616,7 +631,7 @@ fn everything_can_be_cut_off_anywhere() {
         ("again", |p| p.install(&jellyfin('2'), &Folders::new(), &mut yes).map(drop)),
         ("update", |p| p.update(&jellyfin('2'), &mut yes).map(drop)),
         ("spoils", |p| p.update(&jellyfin('9'), &mut yes).map(drop)),
-        ("go-back", |p| p.go_back("jellyfin", &mut yes).map(drop)),
+        ("go-back", |p| p.go_back("jellyfin", "1.0", &mut yes).map(drop)),
         ("off", |p| p.turn("jellyfin", false, &mut yes).map(drop)),
         ("remove", |p| p.remove("jellyfin", false)),
         ("delete", |p| p.remove("jellyfin", true)),
@@ -634,9 +649,15 @@ fn everything_can_be_cut_off_anywhere() {
             nas.cut_after(Some(cuts), heard);
             let whole = change(&place).is_ok();
             nas.cut_after(None, false);
+            // (In use for a while before anybody looks. What going back lets go of is not that.)
+            let mut library = "mine";
+            if !whole && nas.is_up() && name != "delete" && !(name == "go-back" && nas.runs().as_deref() == Some("2")) {
+                library = "more";
+                hold(&nas.0).datasets.get_mut(JELLYFIN).unwrap().data.insert("library".into(), library.into());
+            }
             place.mend("jellyfin", &mut yes).unwrap();
             let at = format!("{name}, cut after {cuts}, heard: {heard}");
-            let mine = nas.kept().1 == "mine";
+            let mine = nas.kept().1 == library;
             match place.find("jellyfin").unwrap() {
                 Some(found) => {
                     let version = &found.installed.app.version[..1];
@@ -666,6 +687,43 @@ fn everything_can_be_cut_off_anywhere() {
             assert!(cuts < 300, "it never ends");
         }
         assert!(cuts > 5, "{name}: {cuts}");
+    }
+}
+
+/// Cut off, and the person goes back or removes it at once: to the version that was shown, and
+/// with the data of one that ran.
+#[test]
+fn what_a_cut_off_update_leaves_is_never_lost() {
+    for (way, to) in [("back", '3'), ("back", '9'), ("removed", '3'), ("removed", '9')] {
+        for cuts in 1.. {
+            let nas = Nas::with('1');
+            let place = nas.place();
+            place.update(&jellyfin('2'), &mut yes).unwrap();
+            hold(&nas.0).datasets.get_mut(JELLYFIN).unwrap().data.insert("library".into(), "second".into());
+            nas.cut_after(Some(cuts), false);
+            let whole = place.update(&jellyfin(to), &mut yes).is_ok();
+            nas.cut_after(None, false);
+            let at = format!("{way}, to {to}, cut after {cuts}");
+            if way == "back" {
+                let shown = place.find("jellyfin").unwrap().unwrap().before.unwrap();
+                // (Another device may have finished it between the look and the press.)
+                if cuts % 2 == 0 {
+                    place.mend("jellyfin", &mut yes).unwrap();
+                }
+                let went = place.go_back("jellyfin", &shown, &mut yes).unwrap();
+                assert_eq!(went.app.version, shown, "{at}");
+                let library = if shown == "1.0" { "mine" } else { "second" };
+                assert_eq!(nas.kept(), (shown[..1].into(), library.into()), "{at}");
+            } else {
+                place.remove("jellyfin", false).unwrap();
+                assert!(nas.kept().0 != "9" && nas.kept().1 == "second", "{at}: {:?}", nas.kept());
+                assert!(place.kept("jellyfin").unwrap() && nas.runs().is_none(), "{at}");
+            }
+            if whole {
+                break;
+            }
+            assert!(cuts < 300, "it never ends");
+        }
     }
 }
 
@@ -699,6 +757,9 @@ fn a_download_can_be_called_off() {
                 "core.job_abort" => Ok(json!(null)),
                 _ => self.0.ask(what, with),
             }
+        }
+        fn beside(&self, what: &str, with: Value) -> Result<Value> {
+            self.0.beside(what, with)
         }
         fn log(&self, _: &str, _: &str) -> Vec<String> {
             Vec::new()

@@ -31,6 +31,10 @@ pub(super) fn hold<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
 pub(super) trait Asked: Send + Sync {
     /// Ask one thing and wait for the answer.
     fn ask(&self, what: &str, with: Value) -> Result<Value>;
+    /// The same, not waiting for the answer to anything that was asked otherwise.
+    fn beside(&self, what: &str, with: Value) -> Result<Value> {
+        self.ask(what, with)
+    }
     /// The last lines a container wrote.
     fn log(&self, app: &str, container: &str) -> Vec<String>;
     /// Its host, as it stands in a web address.
@@ -242,13 +246,15 @@ pub(super) struct Wire {
     user: String,
     key: String,
     talk: Mutex<Option<Talk>>,
+    /// A second one, for `beside`.
+    other: Mutex<Option<Talk>>,
 }
 
 impl Wire {
     pub(super) fn new(address: &str, certificate: &str, user: &str, key: &str) -> Wire {
         let (host, port) = place(address);
         let (certificate, user, key) = (certificate.into(), user.into(), key.into());
-        Wire { host, port, certificate, user, key, talk: Mutex::default() }
+        Wire { host, port, certificate, user, key, talk: Mutex::default(), other: Mutex::default() }
     }
 
     /// (What goes wrong on the way says nothing of the apps there: a TrueNAS that is still
@@ -273,8 +279,8 @@ impl Wire {
         }
     }
 
-    fn with<T>(&self, mut what: impl FnMut(&mut Talk) -> Result<T>) -> Result<T> {
-        let mut talk = hold(&self.talk);
+    fn with<T>(&self, talk: &Mutex<Option<Talk>>, mut what: impl FnMut(&mut Talk) -> Result<T>) -> Result<T> {
+        let mut talk = hold(talk);
         // (One that was left alone for a while may be gone, without a word about it.)
         let gone = |talk: &mut Talk| {
             talk.last.elapsed() > Duration::from_secs(10) && talk.ask("core.ping", json!([])).is_err()
@@ -297,7 +303,11 @@ impl Wire {
 
 impl Asked for Wire {
     fn ask(&self, what: &str, with: Value) -> Result<Value> {
-        self.with(|talk| talk.ask(what, with.clone()))
+        self.with(&self.talk, |talk| talk.ask(what, with.clone()))
+    }
+
+    fn beside(&self, what: &str, with: Value) -> Result<Value> {
+        self.with(&self.other, |talk| talk.ask(what, with.clone()))
     }
 
     /// (It only offers to follow what is written, so it is followed for a moment, over a

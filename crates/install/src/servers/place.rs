@@ -22,7 +22,7 @@ pub trait Place: Send + Sync {
     fn find(&self, id: &str) -> Result<Option<Found>>;
     fn install(&self, app: &Server, folders: &Folders, tell: Tell) -> Result<Installed>;
     fn update(&self, app: &Server, tell: Tell) -> Result<Updated>;
-    fn go_back(&self, id: &str, tell: Tell) -> Result<Installed>;
+    fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed>;
     fn mend(&self, id: &str, tell: Tell) -> Result<Mended>;
     fn share(&self, id: &str, shared: bool, tell: Tell) -> Result<Installed>;
     fn give_folders(&self, id: &str, folders: &Folders, tell: Tell) -> Result<Installed>;
@@ -106,8 +106,8 @@ impl Place for Computer {
     fn update(&self, app: &Server, tell: Tell) -> Result<Updated> {
         self.podman()?.update(app, tell)
     }
-    fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        self.podman()?.go_back(id, tell)
+    fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
+        self.podman()?.go_back(id, to, tell)
     }
     fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {
         self.podman()?.mend(id, tell)
@@ -287,8 +287,9 @@ impl Place for Pretend {
         self.made().before.insert(app.id.clone(), old);
         Ok(Updated::Yes)
     }
-    fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        let old = self.made().before.remove(id).ok_or_else(|| Error::NotFound(id.into()))?;
+    fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
+        let old = self.made().before.remove(id).filter(|old| old.app.version == to);
+        let old = old.ok_or_else(|| Error::NotFound(id.into()))?;
         tell(Step::GoingBack);
         self.change(id, |found| {
             found.installed.app = old.app;

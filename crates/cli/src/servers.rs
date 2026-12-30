@@ -180,7 +180,12 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
         }
         ["start", _] => (journal::keep(|| place.turn(id, true, &mut tell).map(drop)), "It runs."),
         ["stop", _] => (journal::keep(|| place.turn(id, false, &mut tell).map(drop)), "It is stopped."),
-        ["back", _] => (journal::keep(|| place.go_back(id, &mut tell).map(drop)), "It is as it was before the update."),
+        ["back", _] => {
+            let found = place.find(id).map_err(|e| said(e, &name))?.ok_or(format!("{name} is not set up here."))?;
+            let before = found.before.ok_or("There is no earlier version to go back to.")?;
+            let back = journal::keep(|| place.go_back(id, &before, &mut tell).map(drop));
+            (back, "It is as it was before the update.")
+        }
         ["mend", _] => {
             let mut what = "Nothing is left unfinished.";
             let done = journal::keep(|| {
@@ -197,7 +202,7 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
                     Err(Error::Unsupported(format!("It did not start, so it was taken off again. {why}")))
                 }
                 Mended::Stuck(why) => Err(Error::Unsupported(format!(
-                    "It does not run. \"server back {id}\" goes back to the version before, \"server remove {id}\" removes it and keeps its data. {why}"
+                    "It does not run. \"server back {id}\" goes back to the version before, \"server remove {id}\" removes it. {why}"
                 ))),
             }
             });

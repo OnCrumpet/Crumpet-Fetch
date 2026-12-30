@@ -34,6 +34,9 @@ pub(super) struct Doing {
     /// Removing: its data goes too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub data_too: bool,
+    /// Going back: its data is as it was already, and may have been in use again since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rolled: bool,
     /// When this began, in seconds, by the clock of whoever began it.
     #[serde(default)]
     pub since: u64,
@@ -41,7 +44,7 @@ pub(super) struct Doing {
 
 impl Doing {
     pub fn new(stage: Stage, target: &Installed, snapshot: &str) -> Doing {
-        Doing { stage, target: slim(target), snapshot: snapshot.into(), data_too: false, since: now() }
+        Doing { stage, target: slim(target), snapshot: snapshot.into(), data_too: false, rolled: false, since: now() }
     }
 }
 

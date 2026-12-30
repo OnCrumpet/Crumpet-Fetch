@@ -143,11 +143,14 @@ rm -rf before.new"#; // (not shown)
 /// is not done yet.
 const KEEP: &str = r#"set -e
 cd "$1"
-if [ -e kept ] && [ ! -d data.kept ]; then
-  rm -rf data.kept.new
-  cp -a --reflink=auto data data.kept.new
-  sync -f data.kept.new
-  mv data.kept.new data.kept
+if [ -e kept ]; then
+  if [ -d data.kept ] && [ ! -d data ]; then mv data.kept data; fi
+  if [ ! -d data.kept ]; then
+    rm -rf data.kept.new
+    cp -a --reflink=auto data data.kept.new
+    sync -f data.kept.new
+    mv data.kept.new data.kept
+  fi
 fi"#; // (not shown)
 
 /// Put the data of `before` in `$1` back in its place. Each step is one that can be cut off
@@ -163,21 +166,23 @@ fi
 rm -rf again
 sync -f data"#; // (not shown)
 
+/// An app in `$1` runs: let go of what was kept from before it was installed.
+const LET_GO: &str = r#"cd "$1" && rm -rf data.kept data.kept.new data.failed && rm -f kept"#; // (not shown)
+
 /// Take away what an app in `$1` had, all but `doing.json`. Its data is `$2`: gone, kept for
-/// another time, or as it was before an install that failed.
+/// another time, or as it was before an install that failed. (Data that goes is out of its
+/// place first, whole: an app must never start on half of it, or on none while there is some.)
 const TAKE_AWAY: &str = r#"set -e
 cd "$1"
 if [ ! -d data ]; then
   for one in before/data data.failed; do if [ -d "$one" ]; then mv "$one" data; break; fi; done
 fi
 rm -rf again before before.new before.old data.failed data.kept.new folders app.json
-if [ "$2" = "restore" ] && [ -e kept ]; then
-  if [ -d data.kept ]; then rm -rf data; mv data.kept data; fi
-elif [ "$2" = kept ]; then
-  : > kept
-else
-  rm -rf data data.kept secrets kept
-fi"#; // (not shown)
+if [ "$2" = kept ]; then : > kept; exit 0; fi
+if [ "$2" = restore ] && [ -e kept ] && [ ! -d data.kept ]; then exit 0; fi
+if [ -d data ]; then mv data data.failed; fi
+if [ "$2" = restore ] && [ -e kept ]; then mv data.kept data; else rm -rf data.kept secrets kept; fi
+rm -rf data.failed"#; // (not shown)
 
 /// Where it is written who changes an app.
 struct Held<'a> {
@@ -196,8 +201,31 @@ mkdir -p "$(dirname "$1")" && printf %s "$2" > "$1.${2%% *}" && mv -f "$1.${2%% 
     }
 }
 
+/// Did this fail because the disk is full?
+fn no_room(e: &Error) -> bool {
+    let said = e.to_string();
+    let full = ["No space left", "quota exceeded"]; // (not shown)
+    full.iter().any(|words| said.contains(words))
+}
+
+/// An app whose data is to stay cannot go in the middle of an update: what the new version
+/// made of its data may be of use to no version, or may have a lot of the person's in it.
+pub(super) fn not_in_the_middle(mended: Mended) -> Result<()> {
+    if !matches!(mended, Mended::Starting | Mended::Stuck(_)) {
+        return Ok(());
+    }
+    Err(Told::new(format!("{NAME} is in the middle of an update."))
+        .plain("The app is in the middle of an update.")
+        .detail("Go back to the version before first. Then it can be removed, and its data stays.")
+        .into())
+}
+
 fn not_there() -> Error {
     Error::NotFound("This app is not installed there.".into())
+}
+
+pub(super) fn no_earlier() -> Error {
+    Error::NotFound("There is no earlier version to go back to.".into())
 }
 
 pub(super) fn not_running(why: String) -> Error {
@@ -344,7 +372,11 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             (None, Some(doing)) => doing.target.clone(),
             (None, None) => return Ok(None),
         };
-        let before = self.read_installed(&format!("{}/before/app.json", self.home(id)))?;
+        let mut before = self.read_installed(&format!("{}/before/app.json", self.home(id)))?;
+        // (Where the power went right after it went back: see `go_back_now`.)
+        if before.is_none() && doing.is_none() {
+            before = self.read_installed(&format!("{}/before.old/app.json", self.home(id)))?;
+        }
         let before = before.filter(|before| !before.app.same_images(&installed.app)).map(|before| before.app.version);
         let state = self.state(&installed)?;
         Ok(Some(Found { installed, state, before, unfinished: doing.is_some() }))
@@ -418,8 +450,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     fn set_up_well(&self, doing: &Doing) -> Result<()> {
         self.done(doing)?;
         let home = self.home(&doing.target.app.id);
-        self.inside(r#"cd "$1" && rm -rf data.kept data.kept.new && rm -f kept"#, &[&home]).map(drop)
-        // (not shown)
+        self.inside(LET_GO, &[&home]).map(drop)
     }
 
     /// The first start. Data kept from an earlier time is copied before this version may
@@ -453,21 +484,27 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         let oldest = self.read_installed(&format!("{home}/before/app.json")).ok().flatten();
         self.set_doing(&Doing::new(Stage::Copying, &target, None))?;
         tell(Step::Copying);
-        if let Err(e) = self.stop(&now).and_then(|()| self.inside(COPY, &[&home])) {
-            if away(&e) {
-                return Err(e);
+        let copied = self.stop(&now).and_then(|()| self.inside(COPY, &[&home])).and_then(|_| {
+            // (With the power gone from here on, the old version must not start with the
+            // computer: what is put into it then is not in the copy.)
+            self.never_starts(&now)?;
+            let doing = Doing::new(Stage::Switching, &target, Some(&now));
+            let doing = doing.letting_go(oldest.as_ref(), &[&target, &now]);
+            self.set_doing(&doing).map(|()| doing)
+        });
+        match copied {
+            Ok(doing) => self.switch(&doing, tell),
+            Err(e) if away(&e) => Err(e),
+            Err(e) => {
+                // Nothing of it has changed: as it was, and running again.
+                self.undo_copying(&now, tell)?;
+                Err(Told::new(format!("{NAME} wasn't updated: its data couldn't be copied first."))
+                    .plain("The app wasn't updated: its data couldn't be copied first.")
+                    .detail(format!("It runs as before. The computer said: {e}"))
+                    .action(Action::TryAgain)
+                    .into())
             }
-            // Nothing of it has changed: as it was, and running again.
-            self.undo_copying(&now, tell)?;
-            return Err(Told::new(format!("{NAME} wasn't updated: its data couldn't be copied first."))
-                .plain("The app wasn't updated: its data couldn't be copied first.")
-                .detail(format!("It runs as before. The computer said: {e}"))
-                .action(Action::TryAgain)
-                .into());
         }
-        let doing = Doing::new(Stage::Switching, &target, Some(&now)).letting_go(oldest.as_ref(), &[&target, &now]);
-        self.set_doing(&doing)?;
-        self.switch(&doing, tell)
     }
 
     /// Put the new version in place of the one before, whose data is safe in `before`.
@@ -550,25 +587,32 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         Ok(true)
     }
 
-    /// Go back to the version before the last update, and its data as it was then.
-    pub fn go_back(&self, id: &str, tell: Tell) -> Result<Installed> {
-        self.alone(id, || self.go_back_now(id, tell))
+    /// Go back to the version before the last update, and its data as it was then. `to` is the
+    /// version the person was shown: never further back, whatever happened meanwhile.
+    pub fn go_back(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
+        self.alone(id, || self.go_back_now(id, to, tell))
     }
 
-    fn go_back_now(&self, id: &str, tell: Tell) -> Result<Installed> {
+    fn go_back_now(&self, id: &str, to: &str, tell: Tell) -> Result<Installed> {
         // (Straight from an update that is not finished: it is what the person has enough of.)
         if let Some(doing) = self.doing(id)?.filter(|doing| doing.stage == Stage::Switching) {
-            return self.put_before_back(&doing.target, tell);
+            if self.before(id)?.app.version == to {
+                return self.put_before_back(&doing.target, tell);
+            }
         }
-        self.mend_now(id, tell)?;
+        let mended = self.mend_now(id, tell)?;
         // (Where the power went right after the last time it went back.)
         self.inside(
             r#"cd "$1" && { [ -d before ] || [ ! -d before.old ] || mv before.old before; }"#,
             &[&self.home(id)],
         )?; // (not shown)
         let now = self.installed(id)?;
-        let old = self.before(id)?;
-        self.fetch(&old.app, tell)?;
+        let old = self.before(id).ok().filter(|old| old.app.version == to);
+        // (It was on its way there already, or another device was quicker.)
+        if now.app.version == to && (old.is_none() || mended != Mended::Nothing) {
+            return Ok(now);
+        }
+        self.fetch(&old.ok_or_else(no_earlier)?.app, tell)?;
         self.put_before_back(&now, tell)
     }
 
@@ -597,8 +641,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
             true
         };
         let home = self.home(&target.app.id);
-        self.stop(from.unwrap_or(target))?;
-        self.inside(PUT_BACK, &[&home])?;
+        self.data_goes_back(doing)?;
         self.put(target, from)?;
         if !target.off {
             self.start(target, self.patience.update, tell).map_err(|why| match away(&why) {
@@ -611,6 +654,16 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         self.done(doing)?;
         // (After that: done again with the older copy in its place, it would be put back too.)
         self.inside(OLDER, &[&home]).map(drop)
+    }
+
+    /// The data of the version before is in its place again. (That may be cut off: until the
+    /// files of that version are there, none may start with the computer, or a newer one would
+    /// write into it.)
+    fn data_goes_back(&self, doing: &Doing) -> Result<()> {
+        let from = doing.from.as_ref().unwrap_or(&doing.target);
+        self.stop(from)?;
+        self.never_starts(from)?;
+        self.inside(PUT_BACK, &[&self.home(&doing.target.app.id)]).map(drop)
     }
 
     /// Finish, or take back, what was cut off: the power went, the store was closed, the
@@ -648,7 +701,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
                 let now = self.installed(id)?;
                 self.undo_copying(&now, tell)
             }
-            Stage::Changing => self.finish_changing(&doing, tell),
+            Stage::Changing => self.finish_changing(&doing, tell).inspect_err(|_| self.wall_as_it_is(target)),
             // (The new version may have been running for days, with nobody to say it had
             // come up: it is asked again, and kept if it does.)
             Stage::Switching => return self.switch_again(&doing, tell),
@@ -660,6 +713,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
 
     fn undo_copying(&self, now: &Installed, tell: Tell) -> Result<()> {
         self.inside(OLDER, &[&self.home(&now.app.id)])?;
+        self.put(now, None)?;
         if !now.off {
             self.start(now, self.patience.first, &mut |step| {
                 tell(step);
@@ -679,16 +733,28 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
         if shared {
             self.open_wall(&was, true)?;
         }
-        let changed = self.change(id, &|one| one.shared = shared, tell).inspect_err(|e| {
-            // (It is as it was, and so is the firewall. Out of reach, `mend` may still share it.)
-            if shared && !was.shared && !away(e) {
-                let _ = self.open_wall(&was, false);
+        let changed = self.change(id, &|one| one.shared = shared, tell).inspect_err(|_| {
+            if shared && !was.shared {
+                self.wall_as_it_is(&was);
             }
         })?;
         if !shared {
             self.open_wall(&changed, false)?;
         }
         Ok(changed)
+    }
+
+    /// The firewall was opened for it and something went wrong: closed again, unless the app is
+    /// shared all the same, or still may be, or cannot be asked.
+    fn wall_as_it_is(&self, one: &Installed) {
+        let id = &one.app.id;
+        let shared = self.doing(id).and_then(|doing| match doing {
+            Some(doing) => Ok(doing.target.shared || doing.from.is_some_and(|from| from.shared)),
+            None => self.installed(id).map(|now| now.shared),
+        });
+        if matches!(shared, Ok(false)) {
+            let _ = self.open_wall(one, false);
+        }
     }
 
     /// Give it other folders of the person's.
@@ -760,10 +826,34 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     /// Take an app away. Its data stays for when it is installed again, unless it is to go;
     /// what stayed of one removed earlier can still be made to go.
     pub fn remove(&self, id: &str, data_too: bool) -> Result<()> {
+        let done = self.alone(id, || self.remove_now(id, data_too));
+        if !done.as_ref().is_err_and(no_room) {
+            return done;
+        }
+        // (Often the very reason to remove something. What was set aside is enough to note it.)
+        self.machine.script(r#"rm -f "$1/.aside""#, &[&self.apps])?; // (not shown)
         self.alone(id, || self.remove_now(id, data_too))
     }
 
+    /// Before the app goes and its data stays: where something was cut off, that is to be the
+    /// data of a version that ran, and not what one that does not run made of it.
+    fn data_to_keep(&self, id: &str) -> Result<()> {
+        let home = self.home(id);
+        // (What a power cut left of an earlier time is not to be put back any more.)
+        let Some(doing) = self.doing(id)? else { return self.inside(LET_GO, &[&home]).map(drop) };
+        let copied = || self.machine.script(r#"[ ! -d "$1/data.kept" ] || echo yes"#, &[&home]); // (not shown)
+        match doing.stage {
+            Stage::GoingBack => self.data_goes_back(&doing),
+            Stage::Switching => not_in_the_middle(self.mend_now(id, &mut |_| true)?),
+            Stage::Installing if !copied()?.trim().is_empty() => self.mend_now(id, &mut |_| true).map(drop),
+            _ => Ok(()),
+        }
+    }
+
     fn remove_now(&self, id: &str, data_too: bool) -> Result<()> {
+        if !data_too && self.find(id)?.is_some() {
+            self.data_to_keep(id)?;
+        }
         let Some(found) = self.find(id)? else {
             let home = if data_too && key_ok(id) { self.kept_at(id)? } else { String::new() };
             if !home.is_empty() {
@@ -790,13 +880,10 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     /// along, but for what was there from an earlier time, which is put back as it was.
     fn take_away(&self, doing: &Doing) -> Result<()> {
         let home = self.home(&doing.target.app.id);
-        let mut names = Vec::new();
         for one in [Some(&doing.target), doing.from.as_ref()].into_iter().flatten() {
             self.stop(one)?;
-            names.extend(quadlet::files(one, &home)?.into_iter().map(|(name, _)| name));
+            self.never_starts(one)?;
         }
-        self.take_files(&names)?;
-        self.said_well(&["systemctl", "--user", "daemon-reload"])?;
         let data = match (doing.stage, doing.data_too) {
             (Stage::Installing, _) => "restore", // (not shown)
             (_, true) => "gone",
@@ -832,8 +919,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
     }
 
     fn before(&self, id: &str) -> Result<Installed> {
-        self.read_installed(&format!("{}/before/app.json", self.home(id)))?
-            .ok_or_else(|| Error::NotFound("There is no earlier version to go back to.".into()))
+        self.read_installed(&format!("{}/before/app.json", self.home(id)))?.ok_or_else(no_earlier)
     }
 
     fn read(&self, file: &str) -> Result<Option<String>> {
@@ -942,6 +1028,13 @@ if [ -n "$2" ]; then ln -s "$2" "$1"; fi"#, // (not shown)
         }
         let text = serde_json::to_string(installed).map_err(|e| Error::Parse(e.to_string()))?;
         self.write(&format!("{home}/app.json"), &text)?;
+        self.said_well(&["systemctl", "--user", "daemon-reload"])
+    }
+
+    /// It is not started any more, with the computer or otherwise, until it is `put` again.
+    fn never_starts(&self, installed: &Installed) -> Result<()> {
+        let files = quadlet::files(installed, &self.home(&installed.app.id))?;
+        self.take_files(&files.into_iter().map(|(name, _)| name).collect::<Vec<_>>())?;
         self.said_well(&["systemctl", "--user", "daemon-reload"])
     }
 
@@ -1115,7 +1208,10 @@ sync ."#, // (not shown)
     fn room_for(&self, app: &Server, now: Option<&Installed>) -> Result<()> {
         let home = self.home(&app.id);
         let said = self.inside(
+            // (A little is set aside, so that an app can still be removed once the disk is full.)
             r#"mkdir -p "$1"
+aside="${1%/*}/.aside"
+[ -s "$aside" ] || head -c 65536 /dev/urandom > "$aside" || true
 df -Pk "$1" | tail -n 1 | awk '{print $6, $4}'
 store=$(podman info --format '{{.Store.GraphRoot}}' 2>/dev/null)
 df -Pk "${store:-$1}" | tail -n 1 | awk '{print $6, $4}'

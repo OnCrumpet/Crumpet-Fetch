@@ -55,6 +55,10 @@ case "$1" in
     new=$(sed -n 's/^Image=.*@sha256:\(.\).*/\1/p' "$file")
     old=$(cat "$data/version" 2>/dev/null || echo 0)
     if [ ! -d "$data" ] || [ "$old" -gt "$new" ]; then echo failed > "$STATE/$unit"; exit 0; fi
+    # 6 stands for one that starts with no data and cannot read an older one's.
+    if [ "$new" = 6 ] && [ "$old" != 0 ] && [ "$old" != 6 ]; then echo failed > "$STATE/$unit"; exit 0; fi
+    # Something else has its port on the home's own address.
+    if [ -f "$STATE/taken" ] && ! grep -q 'PublishPort=127' "$file"; then echo failed > "$STATE/$unit"; exit 0; fi
     echo "$new" > "$data/version"
     rm -f "$STATE/$unit.count"
     # 7 stands for one that falls over again and again, and is started again each time.
@@ -67,11 +71,19 @@ esac
 const OTHERS: &str = "#!/bin/sh\necho \"$0 $*\" >> \"$STATE/log\"\n";
 
 /// `mv`, `rm` and `cp`, in the middle of which the power can go too: the script they are in
-/// stops there, before this one does anything.
+/// stops there, before this one does anything, or with only part of a folder taken away.
 const CUT: &str = r#"#!/bin/sh
 if [ -f "$STATE/left" ]; then
   read -r left < "$STATE/left"
-  if [ "$left" -le 0 ]; then : > "$STATE/cut"; kill -9 "$PPID"; exit 1; fi
+  if [ "$left" -le 0 ]; then
+    # (`rm` got as far as the library.)
+    if [ "${0##*/}" = rm ]; then
+      for one; do for lib in "$one"/main/config/library "$one"/data/main/config/library; do
+        if [ -f "$lib" ]; then PATH="${PATH#*:}" rm -f "$lib"; fi
+      done; done
+    fi
+    : > "$STATE/cut"; kill -9 "$PPID"; exit 1
+  fi
   echo $((left - 1)) > "$STATE/left"
 fi
 PATH="${PATH#*:}"; exec "${0##*/}" "$@"
@@ -85,6 +97,10 @@ struct Box_ {
     drops: Mutex<Option<usize>>,
     /// The person closes the question for their password.
     no_password: std::sync::atomic::AtomicBool,
+    /// There is no room to write anything with this in it, once.
+    no_room: Mutex<Option<&'static str>>,
+    /// The disk is full but for what was set aside.
+    full: std::sync::atomic::AtomicBool,
 }
 
 impl Box_ {
@@ -104,7 +120,8 @@ impl Box_ {
             a_program(&root.join("bin").join(name), CUT);
         }
         a_program(&root.join("bin/journalctl"), "#!/bin/sh\necho '[ERR] Error: the library could not be opened'\n");
-        Box_ { root, left: Mutex::new(None), drops: Mutex::new(None), no_password: Default::default() }
+        let (left, drops, no_room) = (Mutex::new(None), Mutex::new(None), Mutex::new(None));
+        Box_ { root, left, drops, no_password: Default::default(), no_room, full: Default::default() }
     }
 
     /// The power goes in the middle of a script, after so many times that something was moved,
@@ -118,6 +135,22 @@ impl Box_ {
         for file in ["state/left", "state/cut"] {
             let _ = std::fs::remove_file(self.root.join(file));
         }
+    }
+
+    /// The computer is started again, and with it what systemd finds to start; the person uses
+    /// what is running then. What their library is after that.
+    fn starts_again(&self) -> &'static str {
+        let state = self.root.join("state/crumpet-jellyfin.service");
+        std::fs::write(&state, "inactive").unwrap();
+        if self.unit().contains("WantedBy") {
+            let start = ["systemctl", "--user", "restart", "crumpet-jellyfin.service"];
+            assert!(self.command(&start).status().unwrap().success());
+        }
+        if std::fs::read_to_string(&state).unwrap().trim() == "active" {
+            std::fs::write(self.home().join("data/main/config/library"), "more").unwrap();
+            return "more";
+        }
+        "mine"
     }
 
     /// Nothing answers any more after `commands` of them; with none given, all goes well.
@@ -197,6 +230,16 @@ impl Machine for Box_ {
         }
         *drops = drops.map(|left| left - 1);
         std::mem::drop(drops);
+        let mut no_room = self.no_room.lock().unwrap();
+        let writes = !input.is_empty() || words.iter().any(|word| word.contains("printf %s"));
+        let full = self.full.load(std::sync::atomic::Ordering::Relaxed);
+        let full = full && writes && self.root.join("data/crumpet/servers/.aside").exists();
+        if full || no_room.is_some_and(|with| input.contains(with)) {
+            *no_room = None;
+            let stderr = "sh: 1: cannot create it: No space left on device".into();
+            return Ok(Output { code: 2, stdout: String::new(), stderr });
+        }
+        std::mem::drop(no_room);
         let said = super::machine::run(self.command(words), input, going);
         if self.root.join("state/cut").exists() {
             self.cut_after(Some(0));
@@ -313,7 +356,7 @@ fn an_update_keeps_the_data_and_the_way_back() {
     // The version before the one before is let go, its image with it.
     podman.update(&jellyfin('3'), &mut |_| true).unwrap();
     assert_eq!(here.images(), 2);
-    podman.go_back("jellyfin", &mut |_| true).unwrap();
+    podman.go_back("jellyfin", "2.0", &mut |_| true).unwrap();
     assert_eq!(here.kept(), ("2".into(), "mine".into()));
     let found = podman.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.before, found.state), ("2.0", None, State::Running));
@@ -347,7 +390,7 @@ fn an_update_that_fails_leaves_the_older_way_back() {
     assert_eq!(here.kept(), ("2".into(), "more".into()));
     assert_eq!(podman.find("jellyfin").unwrap().unwrap().before.as_deref(), Some("1.0"));
     assert_eq!(here.images(), 2, "what it goes back to is still there");
-    podman.go_back("jellyfin", &mut |_| true).unwrap();
+    podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap();
     assert_eq!(here.kept(), ("1".into(), "mine".into()));
     assert!(!exists(&here.home().join("before")) && !exists(&here.home().join("before.old")));
     assert!(!exists(&here.root.join("data/crumpet/servers/.held/jellyfin")), "nobody is at it any more");
@@ -418,7 +461,7 @@ fn what_may_have_been_in_use_since_is_never_undone_by_itself() {
     assert_eq!((found.state, found.unfinished, found.before.as_deref()), (State::Failed, true, Some("1.0")));
     let wrong = podman.turn("jellyfin", true, &mut |_| true).unwrap_err();
     assert!(wrong.to_string().contains("isn't running"), "{wrong}");
-    podman.go_back("jellyfin", &mut |_| true).unwrap();
+    podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap();
     assert_eq!(here.kept(), ("1".into(), "mine".into()));
 }
 
@@ -467,10 +510,20 @@ fn a_version_that_never_answers_can_be_left() {
     assert!(podman.find("jellyfin").unwrap().unwrap().unfinished);
     let wrong = podman.share("jellyfin", true, &mut |_| true).unwrap_err();
     assert!(wrong.to_string().contains("still starting"), "{wrong}");
-    podman.go_back("jellyfin", &mut |_| true).unwrap();
+    podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap();
     assert_eq!(here.kept(), ("1".into(), "mine".into()));
     let found = podman.find("jellyfin").unwrap().unwrap();
     assert_eq!((found.installed.app.version.as_str(), found.state, found.unfinished), ("1.0", State::Running, false));
+}
+
+/// How far apart the moments are at which the power goes. All of them take five minutes: with
+/// `CRUMPET_EVERY_CUT=1`, after a change to how an app is set up, updated or put back.
+fn step() -> usize {
+    if std::env::var_os("CRUMPET_EVERY_CUT").is_some() {
+        1
+    } else {
+        3
+    }
 }
 
 /// Each on a computer of its own, so side by side.
@@ -516,9 +569,10 @@ fn an_update_can_be_cut_off_anywhere() {
                 }
                 // And the next one goes as if nothing had been: back, or on.
                 if cuts % 2 == 0 {
-                    let old = podman.go_back("jellyfin", &mut |_| true).unwrap().app.version;
-                    assert_eq!(old, if version == "3" { "2.0" } else { "1.0" }, "{at}");
-                    assert_eq!(here.kept(), (old[..1].into(), "mine".into()), "{at}");
+                    let shown = found.before.unwrap();
+                    assert_eq!(shown, if version == "3" { "2.0" } else { "1.0" }, "{at}");
+                    podman.go_back("jellyfin", &shown, &mut |_| true).unwrap();
+                    assert_eq!(here.kept(), (shown[..1].into(), "mine".into()), "{at}");
                 } else {
                     assert_eq!(podman.update(&jellyfin('4'), &mut |_| true).unwrap(), Updated::Yes, "{at}");
                     assert_eq!(here.kept(), ("4".into(), "mine".into()), "{at}");
@@ -526,7 +580,7 @@ fn an_update_can_be_cut_off_anywhere() {
                 if whole {
                     break;
                 }
-                cuts += 1;
+                cuts += step();
                 assert!(cuts < 200, "it never ends");
             }
             assert!(cuts > if inside { 8 } else { 15 }, "{name}: {cuts}");
@@ -538,11 +592,12 @@ fn an_update_can_be_cut_off_anywhere() {
 fn everything_else_can_be_cut_off_anywhere_too() {
     type Change = fn(&Podman) -> Result<()>;
     let install: Change = |p| p.install(&jellyfin('2'), &Default::default(), &mut |_| true).map(drop);
-    let changes: [(&str, Change); 7] = [
+    let changes: [(&str, Change); 8] = [
         ("install", install),
         ("again", install),
         ("again-bad", |p| p.install(&jellyfin('9'), &Default::default(), &mut |_| true).map(drop)),
-        ("go-back", |p| p.go_back("jellyfin", &mut |_| true).map(drop)),
+        ("again-picky", |p| p.install(&jellyfin('6'), &Default::default(), &mut |_| true).map(drop)),
+        ("go-back", |p| p.go_back("jellyfin", "1.0", &mut |_| true).map(drop)),
         ("share", |p| p.share("jellyfin", true, &mut |_| true).map(drop)),
         ("off", |p| p.turn("jellyfin", false, &mut |_| true).map(drop)),
         ("remove", |p| p.remove("jellyfin", false)),
@@ -569,6 +624,12 @@ fn everything_else_can_be_cut_off_anywhere_too() {
             let said = change(&podman);
             let whole = said.is_ok() || matches!(&said, Err(e) if e.to_string().contains("taken off again"));
             here.power_back();
+            let mut library = "mine";
+            // (Going back lets go of what was put in since, so what counts is what the old one
+            // is given.)
+            if !whole && !(name == "go-back" && here.unit().contains("@sha256:2")) {
+                library = here.starts_again();
+            }
             podman.mend("jellyfin", &mut |_| true).unwrap();
             let at = format!("{name}, cut after {cuts}, inside: {inside}");
             match podman.find("jellyfin").unwrap() {
@@ -579,22 +640,134 @@ fn everything_else_can_be_cut_off_anywhere_too() {
                     assert!(here.unit().contains(&format!("@sha256:{version}{version}")), "{at}");
                     assert_eq!(here.unit().contains("127.0.0.1"), !found.installed.shared, "{at}");
                     assert_eq!(found.state, if found.installed.off { State::Off } else { State::Running }, "{at}");
-                    assert!(name == "install" || here.kept().1 == "mine", "{at}");
+                    assert!(name == "install" || here.kept().1 == library, "{at}");
                 }
                 None => {
                     assert!(name == "install" || name == "remove" || name.starts_with("again"), "{at}");
                     assert!(here.unit().is_empty(), "{at}");
-                    assert!(name == "install" || here.kept().1 == "mine", "the data stays: {at}");
+                    assert!(name == "install" || here.kept().1 == library, "the data stays: {at}");
+                    let rests = ["data.kept", "data.failed", "before"].map(|rest| exists(&here.home().join(rest)));
+                    assert_eq!(rests, [false; 3], "{at}");
                 }
             }
             if whole {
                 break;
             }
-            cuts += 1;
+            cuts += step();
             assert!(cuts < 200, "it never ends");
         }
         assert!(cuts > if inside { 2 } else { 5 }, "{name}: {cuts}");
     });
+}
+
+/// The same for an update, and then the computer is started again and the app is used for a
+/// while before anybody looks, or the person goes back or removes it at once.
+#[test]
+fn what_a_cut_off_update_leaves_is_never_lost() {
+    let ways = ["used", "back", "removed"].into_iter().flat_map(|way| [(way, '3'), (way, '9')]);
+    let all = ways.flat_map(|(way, to)| [(way, to, false), (way, to, true)]);
+    all_at_once(all, |(way, to, inside)| {
+        for cuts in (0..).step_by(step()) {
+            let here = Box_::with(&format!("cut-{way}-{to}-{inside}"), '1');
+            let podman = here.podman();
+            podman.update(&jellyfin('2'), &mut |_| true).unwrap();
+            std::fs::write(here.home().join("data/main/config/library"), "second").unwrap();
+            if inside {
+                here.cut_inside(cuts);
+            } else {
+                here.cut_after(Some(cuts));
+            }
+            let whole = podman.update(&jellyfin(to), &mut |_| true).is_ok();
+            here.power_back();
+            let at = format!("{way}, to {to}, cut after {cuts}, inside: {inside}");
+            let found = podman.find("jellyfin").unwrap().unwrap();
+            match way {
+                "used" => {
+                    // (Where nothing is started, the way back is the copy.)
+                    let library = here.starts_again();
+                    podman.mend("jellyfin", &mut |_| true).unwrap();
+                    let wanted = if library == "more" { "more" } else { "second" };
+                    assert_eq!(here.kept().1, wanted, "{at}");
+                    assert_eq!(podman.find("jellyfin").unwrap().unwrap().state, State::Running, "{at}");
+                }
+                "back" => {
+                    let Some(shown) = found.before else { continue };
+                    // (Another device may have finished it between the look and the press.)
+                    if cuts % 2 == 0 {
+                        podman.mend("jellyfin", &mut |_| true).unwrap();
+                    }
+                    let went = podman.go_back("jellyfin", &shown, &mut |_| true).unwrap();
+                    assert_eq!(went.app.version, shown, "{at}");
+                    let library = if shown == "1.0" { "mine" } else { "second" };
+                    assert_eq!(here.kept(), (shown[..1].into(), library.into()), "{at}");
+                }
+                _ => {
+                    podman.remove("jellyfin", false).unwrap();
+                    assert!(podman.find("jellyfin").unwrap().is_none() && here.unit().is_empty(), "{at}");
+                    assert!(here.kept().0 != "9" && here.kept().1 == "second", "{at}: {:?}", here.kept());
+                }
+            }
+            if whole {
+                break;
+            }
+            assert!(cuts < 200, "it never ends");
+        }
+    });
+}
+
+/// What was kept once is not put back over what came after it.
+#[test]
+fn an_old_copy_never_takes_the_place_of_newer_data() {
+    let here = Box_::with("stale", '1');
+    let podman = here.podman();
+    // (As the power leaves it that goes right after an app was set up again.)
+    std::fs::write(here.home().join("kept"), "").unwrap();
+    let old = here.home().join("data.kept/main/config");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("library"), "long ago").unwrap();
+    podman.remove("jellyfin", false).unwrap();
+    assert!(podman.install(&jellyfin('9'), &Default::default(), &mut |_| true).is_err());
+    assert_eq!(here.kept(), ("1".into(), "mine".into()));
+}
+
+/// Its data can't stay as it is while nobody knows whether the new version works.
+#[test]
+fn an_app_in_the_middle_of_an_update_is_not_removed_with_spoiled_data() {
+    let here = Box_::with("middle", '1');
+    let podman = here.podman();
+    let cut_off = (1..200).find(|cuts| {
+        here.cut_after(Some(*cuts));
+        let _ = podman.update(&jellyfin('8'), &mut |_| true);
+        here.cut_after(None);
+        podman.find("jellyfin").unwrap().unwrap().state == State::Starting
+    });
+    assert!(cut_off.is_some());
+    let wrong = podman.remove("jellyfin", false).unwrap_err();
+    assert!(wrong.to_string().contains("in the middle of an update"), "{wrong}");
+    podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap();
+    podman.remove("jellyfin", false).unwrap();
+    assert_eq!(here.kept(), ("1".into(), "mine".into()));
+    podman.install(&jellyfin('1'), &Default::default(), &mut |_| true).unwrap();
+    assert!(podman.go_back("jellyfin", "0.9", &mut |_| true).unwrap_err().to_string().contains("no earlier"));
+}
+
+#[test]
+fn with_the_disk_full_it_goes_on_as_it_was_and_can_be_removed() {
+    let here = Box_::with("full", '1');
+    let podman = here.podman();
+    *here.no_room.lock().unwrap() = Some("Switching");
+    let wrong = podman.update(&jellyfin('2'), &mut |_| true).unwrap_err();
+    assert!(wrong.to_string().contains("wasn't updated"), "{wrong}");
+    let found = podman.find("jellyfin").unwrap().unwrap();
+    assert_eq!((found.state, found.unfinished, found.before), (State::Running, false, None));
+    assert_eq!(here.kept(), ("1".into(), "mine".into()));
+    for data_too in [false, true] {
+        podman.install(&jellyfin('1'), &Default::default(), &mut |_| true).unwrap();
+        here.full.store(true, std::sync::atomic::Ordering::Relaxed);
+        podman.remove("jellyfin", data_too).unwrap();
+        assert!(podman.find("jellyfin").unwrap().is_none() && podman.kept("jellyfin").unwrap() != data_too);
+        here.full.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[test]
@@ -633,8 +806,13 @@ fn what_is_not_shared_is_not_let_through() {
     assert!(podman.share("jellyfin", true, &mut |_| true).is_err());
     assert!(!podman.find("jellyfin").unwrap().unwrap().installed.shared && here.unit().contains("127.0.0.1"));
     here.no_password.store(false, std::sync::atomic::Ordering::Relaxed);
-    std::fs::write(here.home().join("data/main/config/version"), "5").unwrap();
-    assert!(podman.share("jellyfin", true, &mut |_| true).is_err(), "it can't read that any more");
+    // Something else has that port at the home's address: the app runs on as before, and that
+    // is not let through in its place.
+    std::fs::write(here.root.join("state/taken"), "").unwrap();
+    let wrong = podman.share("jellyfin", true, &mut |_| true).unwrap_err();
+    assert!(wrong.to_string().contains("nothing was changed"), "{wrong}");
+    let found = podman.find("jellyfin").unwrap().unwrap();
+    assert!(found.state == State::Running && !found.installed.shared);
     assert!(wall("delete allow") || wall("--remove-port"));
 }
 
@@ -645,10 +823,10 @@ fn going_back_to_before_it_was_shared_shares_nothing() {
     let podman = here.podman();
     podman.update(&jellyfin('2'), &mut |_| true).unwrap();
     podman.share("jellyfin", true, &mut |_| true).unwrap();
-    assert!(!podman.go_back("jellyfin", &mut |_| true).unwrap().shared && here.unit().contains("127.0.0.1"));
+    assert!(!podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap().shared && here.unit().contains("127.0.0.1"));
     podman.share("jellyfin", true, &mut |_| true).unwrap();
     podman.update(&jellyfin('2'), &mut |_| true).unwrap();
-    assert!(podman.go_back("jellyfin", &mut |_| true).unwrap().shared, "it was then, too");
+    assert!(podman.go_back("jellyfin", "1.0", &mut |_| true).unwrap().shared, "it was then, too");
 }
 
 #[test]

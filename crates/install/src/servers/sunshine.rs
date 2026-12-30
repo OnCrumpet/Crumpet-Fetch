@@ -236,7 +236,8 @@ impl Host for Sunshine {
                 let (tcp, udp) = (these(&[-5, 0, 21]), these(&[9, 10, 11]));
                 well(machine.as_administrator(&["sh", "-c", ALLOW, "sh", parts, &tcp, &udp])?)?;
             }
-            self.turn(true)?;
+            // (See below: part of it may have been done, such as having it start at each sign-in.)
+            self.turn(true).inspect_err(|_| drop(self.turn(false)))?;
         }
         let start = Instant::now();
         loop {
@@ -659,6 +660,17 @@ mod tests {
             "{}",
             there.log()
         );
+        // (Set to start at each sign-in, and then the start itself goes wrong.)
+        let there = InAFolder::new("half");
+        let file = there.root.join("bin/systemctl");
+        let does = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("*is-active*) false;;", "*is-active*) false;; *' start '*) false;;");
+        std::fs::write(&file, does).unwrap();
+        let (off, _) = sunshine("half-up", 0);
+        assert!(Sunshine { machine: there.clone(), ..off }.set_up().is_err());
+        assert!(there.log().contains("disable --now"), "{}", there.log());
+        assert!(!there.root.join("config/autostart/crumpet-sunshine.desktop").exists());
         let there = InAFolder::new("no-password");
         *there.asked.lock().unwrap() = None;
         let (off, _) = sunshine("no-password-up", 0);
