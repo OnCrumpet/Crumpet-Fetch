@@ -376,11 +376,15 @@ impl Known {
     }
 
     /// How many say it works, where enough do. Which version is offered is not known here, so
-    /// three who name one that nobody else has must not have most people against them.
+    /// three who name one that nobody else has do not speak for everyone: neither for an app
+    /// that most say does not work, nor against one that all of them together say does.
     fn works(&self, id: &AppId, control: Control, platform: &Platform) -> Option<u32> {
-        let said = self.said(id, control, None, platform).filter(|said| said.verdict == Verdict::Works)?;
         let mut all = Count::default();
         self.rows(id, control, &device_of(platform)?).into_iter().for_each(|row| all.add(row));
+        if let Some((Verdict::Works, so)) = all.verdict() {
+            return Some(so);
+        }
+        let said = self.said(id, control, None, platform).filter(|said| said.verdict == Verdict::Works)?;
         (all.no <= all.yes.saturating_add(all.partly)).then_some(said.so)
     }
 
@@ -480,6 +484,8 @@ pub fn send(http: &dyn Http, token: &str, known: &Known, answer: &Answer, opened
     loop {
         let known = [listed, opened].into_iter().flatten().find(|issue| !tried.contains(issue));
         let next = match known {
+            // (Whoever opened several and wants this person on none: not each is tried.)
+            None if tried.len() >= 3 => None,
             None => newest(http, token, &answer.app, &tried)?,
             issue => issue,
         };
@@ -513,12 +519,16 @@ fn newest(http: &dyn Http, token: &str, app: &AppId, tried: &[u64]) -> Result<Op
         title: String,
         #[serde(default)]
         locked: bool,
+        /// GitHub lists pull requests among them.
+        pull_request: Option<serde_json::Value>,
     }
-    let url = format!("{ISSUES}?state=all&sort=created&direction=desc&per_page=100");
+    // (Not as many as it gives at once: each comes with its whole text.)
+    let url = format!("{ISSUES}?state=all&sort=created&direction=desc&per_page=30");
     let said = http.get_signed(&url, &format!("Bearer {}", token.trim()))?; // (not shown)
     let issues: Vec<Issue> = serde_json::from_str(&said)?;
     let named = |issue: &Issue| issue.title.trim().eq_ignore_ascii_case(&app.to_string());
-    let free = issues.iter().filter(|issue| named(issue) && !issue.locked && !tried.contains(&issue.number));
+    let is_free = |issue: &Issue| !issue.locked && issue.pull_request.is_none() && !tried.contains(&issue.number);
+    let free = issues.iter().filter(|issue| named(issue) && is_free(issue));
     Ok(free.map(|issue| issue.number).min())
 }
 

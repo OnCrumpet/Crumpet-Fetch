@@ -90,6 +90,9 @@ fn a_version_nobody_else_has_overrules_nobody() {
     // Nor does it get an app that does not work onto everyone's Home.
     let bad = known_of(APP, &[(TV, REMOTE, "1.2", 0, 0, 40), (TV, REMOTE, "999", 3, 0, 0)]);
     assert!(!bad.suits(&app(), &on(TV)) && bad.suited(&on(TV)).is_empty());
+    // Nor take one that works off it.
+    let good = known_of(APP, &[many, three]);
+    assert!(good.suits(&app(), &on(TV)) && good.suited(&on(TV)) == [app()]);
     // One that a few could not use before, and can now, does get there.
     let mended = known_of(APP, &[(TV, REMOTE, "1.2", 0, 0, 3), (TV, REMOTE, "2.0", 4, 0, 0)]);
     assert!(mended.suits(&app(), &on(TV)));
@@ -265,7 +268,8 @@ fn an_answer_goes_to_the_apps_issue_or_opens_one() {
     FOR_THIS_TEST.set(Some(Arc::new(Known::default())));
     let newest = r#"[{"number": 53, "title": "flathub:org.example.kestrel"}, {"number": 52, "title": "other"},
         {"number": 51, "title": "flathub:org.example.Kestrel"},
-        {"number": 50, "title": "flathub:org.example.Kestrel", "locked": true}]"#;
+        {"number": 50, "title": "flathub:org.example.Kestrel", "locked": true},
+        {"number": 49, "title": "flathub:org.example.Kestrel", "pull_request": {"url": "x"}}]"#;
     let since = |gone| GitHub { newest, ..GitHub::with(gone, 403) };
     assert_eq!(send(&since(0), "t", &known(), &answer(), None).unwrap(), 51);
     // Not taken there: the next, and each is tried once.
