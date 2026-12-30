@@ -203,7 +203,7 @@ fn asked(host: &dyn Host, args: &[&str]) -> Vec<Told> {
 }
 
 /// Does `name` fit `pattern`, as pacman's settings write it ("linux*")? A set of letters
-/// ("linux[56]") is not read: it is taken to fit whatever the rest of it does.
+/// ("linux\[56\]") is not read: it is taken to fit whatever the rest of it does.
 fn fits(pattern: &[u8], name: &[u8]) -> bool {
     match (pattern.first(), name.first()) {
         (None, None) => true,
@@ -248,7 +248,7 @@ pub struct InTheWay {
 
 /// Which of `others`, installed packages of the same app, make way for the AUR's `name`?
 /// For a page to say before a long build, from what the AUR says of the package. None where
-/// it does not answer: what is built is looked at again (see [`in_place_of`]).
+/// it does not answer: what is built is looked at again (see `in_place_of`).
 pub fn in_the_way(host: &dyn Host, http: &dyn Http, name: &str, others: &[String]) -> InTheWay {
     if others.is_empty() {
         return InTheWay::default();
@@ -378,7 +378,7 @@ impl<'a> Build<'a> {
     }
 
     /// The same for a package the person chose on an app's page, which may take the place
-    /// of another package of that app (see [`in_place_of`]). Says which it did.
+    /// of another package of that app (see `in_place_of`). Says which it did.
     pub fn chosen(&self, name: &str, keep_going: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<Vec<String>> {
         let mut replaced = Vec::new();
         self.asked_for(name, Some(&mut replaced), keep_going)?;
