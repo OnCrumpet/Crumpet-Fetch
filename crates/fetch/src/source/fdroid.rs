@@ -28,6 +28,7 @@ use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Os, Platform};
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, RwLock};
 
 pub const FDROID_SEARCH: &str = "https://search.f-droid.org/api";
@@ -174,6 +175,19 @@ impl FDroid {
         let repo = self.index.as_ref().filter(|repo| repo.kept())?;
         let row = repo.listing().get(key).cloned()?;
         Some((repo, row, repo.app(key)?))
+    }
+
+    /// The apps in any of these categories of F-Droid's, by what is kept of the index: the
+    /// one that changed last comes first. None where the index is not here.
+    pub(crate) fn kept_under(&self, names: &[&str]) -> Vec<AppSummary> {
+        let Some(repo) = &self.index else { return Vec::new() };
+        let listing = repo.listing();
+        let within = |said: &String| names.iter().any(|name| name.eq_ignore_ascii_case(said));
+        let mut rows: Vec<_> = listing.rows.iter().filter(|row| row.categories.iter().any(within)).collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.updated));
+        rows.into_iter()
+            .map(|row| crate::fdroid::summary_of_row(repo, AppId::new(SourceKind::FDroid, row.id.as_str()), row, None))
+            .collect()
     }
 
     /// Every game on its website, from the lists of its game categories: about 35 pages
@@ -530,9 +544,21 @@ impl Source for FDroid {
         }
         let names = crate::categories::map::fdroid_names();
         let names = crate::categories::map::names_under(&names, crate::categories::map::fdroid, key, game);
+        // Its website is down now and then (on 2026-12-29 these pages answered 502, or not at
+        // all, while its repository was well). What is kept of the index does then, and the
+        // pages that are left are not waited for.
+        let kept = self.index.as_ref().is_some_and(|repo| repo.kept());
+        let down = std::sync::atomic::AtomicBool::new(false);
         let lists = super::read_lists(&names, |name| {
+            if kept && down.load(Relaxed) {
+                return Vec::new();
+            }
             let url = format!("{}/en/categories/{}/", self.site, category_page(name));
-            let mut listed = self.http.get(&url).map(|html| listed_on(&html)).unwrap_or_default();
+            let page = self.http.get(&url);
+            if matches!(&page, Err(e) if !matches!(e, Error::NotFound(_))) {
+                down.store(true, Relaxed);
+            }
+            let mut listed = page.map(|html| listed_on(&html)).unwrap_or_default();
             for app in &mut listed {
                 crate::categories::map::file(app, [crate::categories::map::fdroid(name)]);
             }
@@ -544,9 +570,14 @@ impl Source for FDroid {
                 apps.push(app);
             }
         }
+        let mut order = "As F-Droid's website lists them";
+        if kept && (down.into_inner() || apps.is_empty()) {
+            order = "Recently updated on F-Droid";
+            apps = self.kept_under(&names);
+        }
         let mut apps = self.listed(apps);
         apps.truncate(limit);
-        (!apps.is_empty()).then(|| super::Browsed { order: "As F-Droid's website lists them".to_string(), apps })
+        (!apps.is_empty()).then(|| super::Browsed { order: order.to_string(), apps })
     }
 
     /// What it added lately: five or six megabytes to learn, so only when the person
