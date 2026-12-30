@@ -95,11 +95,7 @@ impl OnItch {
     }
 
     fn cut(&self) -> u64 {
-        if self.usual == 0 {
-            0
-        } else {
-            (self.usual - self.now) * 100 / self.usual
-        }
+        ((self.usual - self.now) * 100).checked_div(self.usual).unwrap_or(0)
     }
 
     /// As a feed has it.
@@ -148,64 +144,67 @@ impl OnItch {
     }
 }
 
-/// Games on FreeToGame: number, name, a word for its page, what it is, its genre, who made it,
-/// where it is played and since when.
-const FREE: [(u64, &str, &str, &str, &str, &str, &str, &str); 4] = [
-    (
-        91_001,
-        "Harbour of Many",
-        "harbour-of-many",
-        "Forty players run one busy harbour, and nobody is in charge. (Fictional game.)",
-        "Strategy",
-        "Low Tide Games",
-        "PC (Windows), Web Browser",
-        "2026-11-20",
-    ),
-    (
-        91_002,
-        "Kitebound",
-        "kitebound",
-        "Races between kites over a town that moves its washing lines. (Fictional game.)",
-        "Racing",
-        "Wren & Ash",
-        "Web Browser",
-        "2026-10-02",
-    ),
-    (
-        91_003,
-        "Mossfall Online",
-        "mossfall-online",
-        "A slow world to explore with friends, one valley a season. (Fictional game.)",
-        "MMORPG",
-        "Quince",
-        "PC (Windows)",
-        "2026-08-14",
-    ),
-    (
-        91_004,
-        "Thimble Cards",
-        "thimble-cards",
-        "A card game played in the time it takes to boil water. (Fictional game.)",
-        "Card Game",
-        "Tarn Studio",
-        "Web Browser",
-        "2025-12-09",
-    ),
+/// A game on FreeToGame, as its list says it.
+struct Free {
+    id: u64,
+    name: &'static str,
+    /// What its page's address ends in.
+    word: &'static str,
+    about: &'static str,
+    genre: &'static str,
+    maker: &'static str,
+    platform: &'static str,
+    released: &'static str,
+}
+
+const FREE: [Free; 4] = [
+    Free {
+        id: 91_001,
+        name: "Harbour of Many",
+        word: "harbour-of-many",
+        about: "Forty players run one busy harbour, and nobody is in charge. (Fictional game.)",
+        genre: "Strategy",
+        maker: "Low Tide Games",
+        platform: "PC (Windows), Web Browser",
+        released: "2026-11-20",
+    },
+    Free {
+        id: 91_002,
+        name: "Kitebound",
+        word: "kitebound",
+        about: "Races between kites over a town that moves its washing lines. (Fictional game.)",
+        genre: "Racing",
+        maker: "Wren & Ash",
+        platform: "Web Browser",
+        released: "2026-10-02",
+    },
+    Free {
+        id: 91_003,
+        name: "Mossfall Online",
+        word: "mossfall-online",
+        about: "A slow world to explore with friends, one valley a season. (Fictional game.)",
+        genre: "MMORPG",
+        maker: "Quince",
+        platform: "PC (Windows)",
+        released: "2026-08-14",
+    },
+    Free {
+        id: 91_004,
+        name: "Thimble Cards",
+        word: "thimble-cards",
+        about: "A card game played in the time it takes to boil water. (Fictional game.)",
+        genre: "Card Game",
+        maker: "Tarn Studio",
+        platform: "Web Browser",
+        released: "2025-12-09",
+    },
 ];
 
 /// What the made-up itch.io and FreeToGame answer. `None` for any other address.
 pub(super) fn get(url: &str) -> Option<String> {
     if url == "https://www.freetogame.com/api/games" {
-        let one = |&(id, name, word, about, genre, maker, platform, released): &(
-            u64,
-            &str,
-            &str,
-            &str,
-            &str,
-            &str,
-            &str,
-            &str,
-        )| {
+        let one = |game: &Free| {
+            let Free { id, name, word, about, genre, maker, platform, released } = game;
             json!({ "id": id, "title": name, "short_description": about, "genre": genre, "platform": platform,
                 "publisher": maker, "developer": maker, "release_date": released,
                 "thumbnail": format!("https://www.freetogame.com/g/{id}/docs/screenshot-1.png"),
