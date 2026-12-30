@@ -501,6 +501,42 @@ fn a_chosen_folder_of_several_games_is_not_taken_for_one() {
 }
 
 #[test]
+fn a_folder_of_several_games_in_a_chosen_one_is_not_taken_for_one() {
+    let folder = Folder::new("several-inner");
+    for (file, holds) in [
+        ("scummvm/English/Moss Row/MOSS.000", b"".as_slice()),
+        ("scummvm/English/Salt/SALT.DAT", b""),
+        ("scummvm/English/desktop.ini", b""),
+        ("scummvm/Other/Orbit/orbit.scummvm", b"orbit"),
+        ("scummvm/Other/LIST.000", b""),
+        // One game, whose files are in folders beside its own.
+        ("scummvm/Tidewater/TIDE.000", b""),
+        ("scummvm/Tidewater/VIDEO/ONE.SMK", b""),
+        ("scummvm/Tidewater/SOUND/ONE.WAV", b""),
+        ("pc/Old/MENU.BAT", b""),
+        ("pc/Old/Ember/EMBER.EXE", b""),
+        ("pc/Two/GO.BAT", b""),
+        ("pc/Two/Kite/PLAY.EXE", b""),
+        ("pc/Two/Drift/PLAY.EXE", b""),
+        // And one here, by its name, or because its folder's program is not called as that is.
+        ("pc/Lantern/LANTERN.EXE", b""),
+        ("pc/Lantern/EDITOR/EDITOR.EXE", b""),
+        ("pc/Marble/GO.EXE", b""),
+        ("pc/Marble/DATA/MORE.EXE", b""),
+        ("pc/Marble/SETUP/SETUP.EXE", b""),
+    ] {
+        folder.put(file, holds);
+    }
+    let names =
+        |of: &str| -> Vec<String> { look_at_all(&[folder.at(of)]).games.into_iter().map(|game| game.name).collect() };
+    assert_eq!(names("scummvm"), ["Moss Row", "Orbit", "Salt", "Tidewater"]);
+    // (The menu too, which is a program as good as another.)
+    assert_eq!(names("pc"), ["Drift", "Ember", "GO", "Kite", "Lantern", "Marble", "MENU"]);
+    // From above, all the same.
+    assert_eq!(names("").len(), 11);
+}
+
+#[test]
 fn what_starts_a_game_for_ms_dos_is_told_by_its_name_or_asked() {
     let folder = Folder::new("dos");
     for file in [

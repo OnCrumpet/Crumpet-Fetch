@@ -17,7 +17,8 @@ pub(super) struct Whole {
     pub name: String,
 }
 
-/// Is this folder a game? `holder` is the system the folder it lies in is for.
+/// Is this folder a game? `holder` is the system the folder it lies in is for. One that holds
+/// several, with something beside them, is none: a menu, or what a desktop leaves everywhere.
 pub(super) fn whole(folder: &Path, holder: Option<&'static System>) -> Option<Whole> {
     let found = |key: &str, path: &Path, said: Option<String>| {
         let called = || read_name(&folder.file_name().unwrap_or_default().to_string_lossy()).0;
@@ -38,11 +39,47 @@ pub(super) fn whole(folder: &Path, holder: Option<&'static System>) -> Option<Wh
             let files = files(folder);
             let named = files.iter().find(|file| system("scummvm").is_some_and(|system| system.takes(&ending(file))));
             let path = named.map_or(folder, PathBuf::as_path);
-            (!files.is_empty()).then(|| found("scummvm", path, None)).flatten()
+            let one = !files.is_empty() && (named.is_some() || !several_scummvm(folder, &files));
+            one.then(|| found("scummvm", path, None)).flatten()
         }
-        "dos" => (!programs(folder).is_empty()).then(|| found("dos", folder, None)).flatten(),
+        "dos" => {
+            let one = !programs(folder).is_empty() && !several_dos(folder);
+            one.then(|| found("dos", folder, None)).flatten()
+        }
         _ => None,
     }
+}
+
+/// How many folders in one are looked into, for whether each is a game by itself.
+const INNER: usize = 200;
+
+/// Do the folders in this one hold games of their own, for all that there are programs beside
+/// them? Not where one of those is called as the folder is, which makes it the game. Else one
+/// inner folder with a program of its own name says so, or two with a plain one: a game too
+/// has folders with a program in them.
+fn several_dos(folder: &Path) -> bool {
+    if starts_dos(folder).is_some_and(|program| is_called_as(&program, folder)) {
+        return false;
+    }
+    let inner = super::folders_in(folder);
+    let mut plain = inner.iter().take(INNER).filter_map(|inner| Some((inner, starts_dos(inner)?)));
+    let mut before = false;
+    plain.any(|(inner, program)| std::mem::replace(&mut before, true) || is_called_as(&program, inner))
+}
+
+/// The same for ScummVM, of whose games nothing but their files is known. One that has its
+/// short word written in it is a game by itself. Else there are two folders with files, and
+/// nothing beside them (`files`) that a game could be made of.
+fn several_scummvm(folder: &Path, files: &[PathBuf]) -> bool {
+    /// What lies about in any folder.
+    const NO_GAMES: [&str; 14] =
+        ["ini", "txt", "nfo", "diz", "md", "pdf", "htm", "html", "url", "jpg", "jpeg", "png", "db", "ico"]; // (not shown)
+    let inner = super::folders_in(folder);
+    let inner: Vec<Vec<PathBuf>> = inner.iter().take(INNER).map(|inner| self::files(inner)).collect();
+    let word = |file: &PathBuf| system("scummvm").is_some_and(|system| system.takes(&ending(file)));
+    inner.iter().any(|files| files.iter().any(word))
+        || inner.iter().filter(|files| !files.is_empty()).count() > 1
+            && files.iter().all(|file| NO_GAMES.contains(&ending(file).as_str()))
 }
 
 /// The files in a folder, by name, but those the system hides.
@@ -87,6 +124,18 @@ pub(super) fn for_windows(file: &Path) -> bool {
     read().is_ok_and(|kind| kind == *b"PE" || kind == *b"NE")
 }
 
+fn word(file: &Path) -> String {
+    plain(&file.file_stem().unwrap_or_default().to_string_lossy())
+}
+
+/// Is a program called as its folder is? (A file's name had eight letters then: "lanternk" for
+/// Lantern Keeper.)
+fn is_called_as(program: &Path, folder: &Path) -> bool {
+    let word = word(program);
+    let called = plain(&read_name(&folder.file_name().unwrap_or_default().to_string_lossy()).0);
+    word == called || (word.chars().count() == 8 && called.starts_with(&word))
+}
+
 /// The one of them that does: named as the folder is, or the only one that sets nothing
 /// up. `None` where that is not plain, and the person has to say.
 pub(super) fn starts_dos(folder: &Path) -> Option<PathBuf> {
@@ -95,15 +144,9 @@ pub(super) fn starts_dos(folder: &Path) -> Option<PathBuf> {
         "setup", "install", "instal", "uninstal", "config", "setsound", "sound", "sndsetup", "readme", "help",
         "dos4gw", "cwsdpmi", "univbe", "uninst", "catalog", "order", "register", "vesa",
     ]; // (not shown)
-    let word = |path: &Path| plain(&path.file_stem().unwrap_or_default().to_string_lossy());
     let programs = programs(folder);
-    let called = plain(&read_name(&folder.file_name().unwrap_or_default().to_string_lossy()).0);
     let games: Vec<&PathBuf> = programs.iter().filter(|file| !OTHERS.contains(&word(file).as_str())).collect();
-    // (A file's name had eight letters then: "lanternk" for Lantern Keeper.)
-    let same = |file: &&&PathBuf| {
-        let word = word(file);
-        word == called || (word.chars().count() == 8 && called.starts_with(&word))
-    };
+    let same = |file: &&&PathBuf| is_called_as(file, folder);
     // Of GAME.BAT and GAME.EXE the first is what its makers meant to be typed.
     let by_kind = |file: &&&PathBuf| PROGRAMS.iter().rev().position(|kind| *kind == ending(file));
     let stems: std::collections::BTreeSet<String> = games.iter().map(|file| word(file)).collect();
