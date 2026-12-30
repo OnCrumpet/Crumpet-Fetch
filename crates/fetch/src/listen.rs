@@ -162,8 +162,9 @@ pub fn fetch_picture(http: &dyn Http, ask: &Ask, address: &str) -> Option<PathBu
     crate::icons::fetch_picture(http, &ask.cache.join("pictures"), &key, address, PICTURE).ok().flatten()
 }
 
-/// Words from outside, in one line, and no more than so many letters.
-fn line(words: &str, most: usize) -> String {
+/// Words from outside, in one line, and no more than so many letters. What a show says of an
+/// episode often comes in many short paragraphs: in a list it is told like this.
+pub fn line(words: &str, most: usize) -> String {
     crate::stores::in_a_line(words, most)
 }
 

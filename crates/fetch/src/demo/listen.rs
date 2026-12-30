@@ -96,7 +96,7 @@ pub(super) fn said(url: &str) -> Option<String> {
             let minutes = 18 + number * 7 % 40;
             format!(
                 "<item><title>{number}. {}</title><guid>{number}</guid><pubDate>{day} {month} {year} 06:00:00 +0000</pubDate>\
-                 <description>{} (Made up for the demo.)</description><itunes:duration>{}</itunes:duration>\
+                 <description>{}\n\n(Made up for the demo.)\n\nMusic by nobody.</description><itunes:duration>{}</itunes:duration>\
                  <enclosure url=\"{host}/{number}-{minutes}.mp3\" type=\"audio/mpeg\"/></item>",
                 escaped(title), escaped(about), minutes * 60
             )
