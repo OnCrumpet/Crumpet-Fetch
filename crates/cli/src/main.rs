@@ -12,6 +12,7 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod copies;
 mod listen;
 mod mcp;
 mod meta;
@@ -121,6 +122,9 @@ COMMANDS:
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
+    copies <game|film|album> <name>
+                           Physical copies for sale that can be sent to your country, with
+                           their prices (an album: <name> by <artist>)
     listen radio [here] [kind <kind>] [words]
                            Radio stations: the most played, those of your country
                            (here), of a kind (jazz), or by name
@@ -155,6 +159,7 @@ ENVIRONMENT:
     GITHUB_TOKEN           Raises GitHub's API limit from 60 to 5,000 requests per hour
     STEAMGRIDDB_KEY        Your own SteamGridDB key, for `meta` to ask it for pictures
     ITAD_KEY               Your own IsThereAnyDeal key, for `meta` to ask it for prices
+    CRUMPET_SERVER         The server `copies` asks, such as http://127.0.0.1:8787 (see server/)
 ";
 
 /// The command's own settings (`fetch/settings.json` in Crumpet's settings folder):
@@ -479,6 +484,9 @@ fn main() -> ExitCode {
         Some("listen") if !demo => {
             listen::run(&catalog.http(), &dirs.cache, &country, catalog_language, family, &args[1..])
         }
+        // (What a shop writes nobody has looked at.)
+        Some("copies") if family.family_mode => Err("Copies for sale are not looked for in Family mode.".into()),
+        Some("copies") if args.len() >= 3 => copies::run(&catalog, &state_path.library, &country, &args[1..]),
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),

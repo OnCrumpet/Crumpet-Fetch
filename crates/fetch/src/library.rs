@@ -449,7 +449,7 @@ pub enum Opened {
     Unreadable(String),
 }
 
-fn corrupt_path(path: &Path, now: u64) -> PathBuf {
+pub(crate) fn corrupt_path(path: &Path, now: u64) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(format!(".corrupt-{now}"));
     path.with_file_name(name)
