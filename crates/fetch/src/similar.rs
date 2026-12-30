@@ -130,7 +130,8 @@ impl Catalog {
             .map(|name| AppId::new(SourceKind::Flathub, name))
             .filter(|id| crate::model::valid_key(id.source, &id.key) && id.source != app.id.source);
         let ids: Vec<&AppId> = std::iter::once(&app.id).chain(also).chain(by_desktop_name.iter()).collect();
-        let active = self.active_sources();
+        // (Lists put forward what is made for this system: no Android app on a Linux.)
+        let active = self.to_pick_from();
         // The same app under a packager's name for it ("kestrel-git", "kestrel-bin")
         // is a choice of source too, not another app.
         let bare = |name: &str| -> String {

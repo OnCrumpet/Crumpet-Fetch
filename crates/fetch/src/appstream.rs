@@ -256,7 +256,8 @@ impl Components {
 
     /// DEP-11 YAML: documents separated by `---`, with `ID:`, `Package:` and a `Url:` block.
     pub fn add_yaml(&mut self, text: &str) {
-        for document in text.split("\n---") {
+        // (Cut as `entry_of_package` cuts them.)
+        for document in text.split("\n---\n") {
             let value = |key: &str| document.lines().find_map(|line| line.strip_prefix(key)).map(plain).unwrap_or("");
             if !value("Type:").contains("application") {
                 continue;
@@ -306,20 +307,27 @@ fn names_the_project(kind: &str) -> bool {
 /// Everything the catalog in these folders says of a package's app, in `language` (a
 /// client's code). Its files are read for it: a tenth of a second or two, for one page.
 /// Of several apps in the package it is the one the package is about, with the highest age
-/// any of them is for; of two lists that have it (Ubuntu's and that of its updates), the
-/// one that knows the newer version.
+/// any of them is for: the same one as `Components` takes. Of two lists that have that app
+/// (Ubuntu's and that of its updates), the one that knows the newer version is read.
 pub fn entry_of_package(dirs: &[PathBuf], package: &str, language: &str) -> Option<component::Component> {
-    let mut best: Option<((u8, bool, String, u32), component::Component)> = None;
+    let mut best: Option<(Suits, String)> = None;
+    // Each app of the package, as the list that knows its newest version has it.
+    let mut apps: Vec<((String, usize), component::Component)> = Vec::new();
     let mut age = None;
     let mut found = |entry: &str, read: &dyn Fn(&str) -> Option<component::Component>| {
         // (A package is called after the name in English, not after a translation.)
         let (Some(app), Some(english)) = (read(language), read("")) else { return };
         age = age.max(app.min_age);
-        let (called, rated, length) = suits(package, &app.id, &english.name, app.min_age.is_some(), entry.len());
-        let date = app.versions.iter().map(|version| version.date.as_str()).max().unwrap_or("").to_string();
-        let suited = (called, rated, date, length);
+        let suited = suits(package, &app.id, &english.name, app.min_age.is_some(), entry.len());
         if best.as_ref().is_none_or(|(before, _)| suited > *before) {
-            best = Some((suited, app));
+            best = Some((suited, app.id.clone()));
+        }
+        let date = app.versions.iter().map(|version| version.date.as_str()).max().unwrap_or("").to_string();
+        let newness = (date, entry.len());
+        match apps.iter_mut().find(|(_, known)| known.id == app.id) {
+            None => apps.push((newness, app)),
+            Some(known) if newness > known.0 => *known = (newness, app),
+            Some(_) => {}
         }
     };
     for (name, text) in catalogs(dirs) {
@@ -346,7 +354,8 @@ pub fn entry_of_package(dirs: &[PathBuf], package: &str, language: &str) -> Opti
             }
         }
     }
-    let (_, mut app) = best?;
+    let (_, id) = best?;
+    let (_, mut app) = apps.into_iter().find(|(_, app)| app.id == id)?;
     app.min_age = age;
     Some(app)
 }
@@ -624,6 +633,7 @@ mod tests {
         };
         let rated = "<content_rating type=\"oars-1.1\"><content_attribute id=\"violence-fantasy\">intense</content_attribute></content_rating>";
         let calm = "<content_rating type=\"oars-1.1\"/><developer id=\"x\"><name>Beside Ltd</name></developer>";
+        let released = "<releases><release version=\"9\" timestamp=\"1758736000\"/></releases>";
         let xml = [
             one(
                 "org.office.Base",
@@ -639,8 +649,10 @@ mod tests {
             one("shelf-gui", "shelf", "shelf", "Keeps books", ""),
             one("org.pair.one", "pair", "Helper", "Little", ""),
             one("org.pair.two", "pair", "Studio", &"Much to say of itself. ".repeat(40), ""),
-            one("org.even.one", "even", "Red", "As long as that", ""),
-            one("org.even.two", "even", "Tan", "As long as this", ""),
+            one("org.even.one", "even", "Red", "About as long", ""),
+            one("org.even.two", "even", "Tan", "About as long as that", ""),
+            one("org.dated.one", "dated", "Showcase", &"Much to say of itself. ".repeat(40), ""),
+            one("org.dated.two", "dated", "Printer", "Little, but new", released),
             one("org.calm.Calm", "calm", "Calm", "For everyone", calm),
             one("org.calm.wild", "calm", "Beside it", "For adults", rated),
         ];
@@ -651,13 +663,15 @@ mod tests {
             ("office-fresh", "org.office.Office", "All of it"),
             ("civ", "org.civ.Game", "Build a world"),
             ("shelf", "shelf-gui", "Keeps books"),
-            ("even", "org.even.one", "As long as that"),
+            ("even", "org.even.one", "About as long"),
         ] {
             assert_eq!((read(package).id.as_str(), read(package).description.as_str()), (id, words), "{package}");
             assert_eq!(all.id_of_package(package), Some(id), "{package}: the list and the page agree");
         }
         // Neither is called as the package is: the one that says far more of itself.
         assert_eq!((read("pair").id.as_str(), all.id_of_package("pair")), ("org.pair.two", Some("org.pair.two")));
+        // Nor does a newer version make another app of it the package's.
+        assert_eq!((read("dated").id.as_str(), all.id_of_package("dated")), ("org.dated.one", Some("org.dated.one")));
         // Whichever of them it is, the page and the lists go by the highest age in it.
         let age = read("civ").min_age;
         assert!(age.is_some_and(|age| age > 0), "{age:?}");
@@ -677,6 +691,26 @@ mod tests {
             std::fs::write(dir.join("a.yml"), first).unwrap();
             std::fs::write(dir.join("b.yml"), second).unwrap();
             assert_eq!(read("kettle").versions[0].version, "2.1");
+        }
+        // And lists as Debian writes them: the same app on the page as in `Components`, that
+        // the package is named after, or that says far more of itself.
+        let entry = |id: &str, package: &str, name: &str, more: &str| {
+            format!("Type: desktop-application\nID: {id}\nPackage: {package}\nName:\n  C: {name}\nSummary:\n  C: Does it\n{more}")
+        };
+        let much = format!("Description:\n  C: <p>{}</p>\n", "Much to say of itself. ".repeat(40));
+        let dated = "Releases:\n- version: '9'\n  unix-timestamp: 1758736000\n";
+        let start = "---\nFile: DEP-11\nVersion: '1.0'".to_string();
+        let list = [
+            start,
+            entry("org.pots.Helper", "teapot", "Pot helper", &much),
+            entry("org.pots.Main", "teapot", "Teapot", ""),
+            entry("org.cups.Printer", "cups-demo", "Printer", dated),
+            entry("org.cups.Showcase", "cups-demo", "Showcase", &much),
+        ];
+        std::fs::write(dir.join("c.yml"), list.join("\n---\n")).unwrap();
+        let all = Components::load(std::slice::from_ref(&dir));
+        for (package, id) in [("teapot", "org.pots.Main"), ("cups-demo", "org.cups.Showcase")] {
+            assert_eq!((read(package).id.as_str(), all.id_of_package(package)), (id, Some(id)), "{package}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

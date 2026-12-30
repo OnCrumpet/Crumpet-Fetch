@@ -961,7 +961,7 @@ impl Catalog {
     }
 
     /// Those that the lists of well-known apps may pick from (see `essentials`).
-    fn to_pick_from(&self) -> Vec<SourceKind> {
+    pub(crate) fn to_pick_from(&self) -> Vec<SourceKind> {
         crate::essentials::to_pick_from(&self.active_sources(), &self.platform)
     }
 
@@ -4390,6 +4390,13 @@ mod tests {
         let game = AppSummary::new(id("fdroid:org.example.mines"), "Example Mines");
         assert!(catalog.active_sources().contains(&SourceKind::FDroid) && !catalog.left_out(&game));
         assert!(!catalog.to_pick_from().contains(&SourceKind::FDroid));
+        // Nor beside an app: by the groups of apps alike, or by the lists of alternatives.
+        for (app, name) in [("web:web.whatsapp.com", "WhatsApp"), ("web:youtube.com", "YouTube")] {
+            let beside = catalog.similar(&AppSummary::new(id(app), name), &[], 12).apps;
+            assert!(!beside.is_empty(), "{name}");
+            let android = |app: &&AppSummary| matches!(app.id.source, SourceKind::FDroid | SourceKind::Repo);
+            assert_eq!(beside.iter().find(android).map(|app| app.id.to_string()), None, "{name}");
+        }
         let izzy = AppSummary::new(id("repo:izzyondroid/org.example.mines"), "Example Mines");
         assert!(!catalog.left_out(&izzy));
         assert!(demo("android-arm64").to_pick_from().contains(&SourceKind::FDroid), "a phone's lists name it");
