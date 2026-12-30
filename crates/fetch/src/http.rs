@@ -9,6 +9,11 @@ use crate::error::{Error, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+#[cfg(feature = "net")]
+use ureq::unversioned::{
+    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
+    transport::DefaultConnector,
+};
 
 /// How much of a source's request allowance is left, as the source last reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +81,26 @@ pub trait Http: Send + Sync {
     fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
         let _ = max;
         Ok(self.get_only(url, fits)?.0.into_bytes())
+    }
+
+    /// GET something to be read as it comes, for as long as that takes: a radio station, which
+    /// has no end, or an episode, from byte `from` on where the server gives parts. For an
+    /// address a stranger wrote down: each on the way is shown to `fits` first, as in
+    /// [`Http::get_only`]. `plain`: the person has agreed to plain http for this.
+    fn listen(
+        &self,
+        url: &str,
+        _fits: &dyn Fn(&str) -> bool,
+        _from: u64,
+        _plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        Err(Error::Unsupported(format!("cannot listen to {url}"))) // (not shown)
+    }
+
+    /// Does anything answer at this address, without asking it for something? Where a stranger's
+    /// address has no https, that tells one that only has plain http from no connection at all.
+    fn is_there(&self, _url: &str) -> bool {
+        true
     }
 
     /// Stream a file to `dest`, reporting `(bytes so far, total if known)`. The callback
@@ -241,7 +266,7 @@ pub trait Http: Send + Sync {
 }
 
 /// An address that is asked only if it fits (see [`Http::get_only`]).
-fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
+pub(crate) fn fitting(url: &str, fits: &dyn Fn(&str) -> bool) -> Result<()> {
     match fits(url) {
         true => Ok(()),
         false => {
@@ -313,6 +338,76 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => {
+            let first = v6.segments()[0];
+            // Unique local (fc00::/7) and link-local (fe80::/10).
+            v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Does a name that leads here lead to the person's own device or network, or to nowhere on
+/// the internet? The same as [`is_local_ip`], and what no website has: "this device"
+/// (`0.0.0.0`), many at once, and what a provider or a private network such as Tailscale
+/// gives to those within it (100.64.0.0/10).
+#[cfg(feature = "net")]
+fn is_at_home(ip: std::net::IpAddr) -> bool {
+    let ip = match ip.to_canonical() {
+        // (An address of the old kind may be written within one of the new: as it is, or for
+        // a router that takes it out again, 64:ff9b::/96 and 2002::/16.)
+        std::net::IpAddr::V6(v6) => match v6.segments() {
+            [0x64, 0xff9b, 0, 0, 0, 0, a, b] | [0x2002, a, b, ..] => v4_of(a, b),
+            [0, 0, 0, 0, 0, 0, a, b] if a != 0 => v4_of(a, b),
+            _ => std::net::IpAddr::V6(v6),
+        },
+        v4 => v4,
+    };
+    let within = match ip {
+        std::net::IpAddr::V4(v4) => v4.is_broadcast() || (v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64),
+        // (fec0::/10, which was once for within a house.)
+        std::net::IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfec0,
+    };
+    is_local_ip(ip) || ip.is_unspecified() || ip.is_multicast() || within
+}
+
+#[cfg(feature = "net")]
+fn v4_of(high: u16, low: u16) -> std::net::IpAddr {
+    let ([a, b], [c, d]) = (high.to_be_bytes(), low.to_be_bytes());
+    std::net::Ipv4Addr::new(a, b, c, d).into()
+}
+
+/// Looks up names, and passes over the addresses that are on the person's own network: a
+/// stranger's name may lead there, where being asked is enough to change something. (What is
+/// written as a number has been looked at before it is asked.)
+#[cfg(feature = "net")]
+#[derive(Debug, Default)]
+struct Outside(DefaultResolver);
+
+#[cfg(feature = "net")]
+impl Resolver for Outside {
+    fn resolve(
+        &self,
+        url: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        let found = self.0.resolve(url, config, timeout)?;
+        let host = url.host().unwrap_or_default().trim_matches(['[', ']']);
+        if host.parse::<std::net::IpAddr>().is_ok() {
+            return Ok(found);
+        }
+        let mut outside = self.empty();
+        found.iter().filter(|at| !is_at_home(at.ip())).for_each(|at| outside.push(*at));
+        match outside.is_empty() {
+            true => Err(ureq::Error::HostNotFound),
+            false => Ok(outside),
+        }
+    }
+}
+
 /// Whether an address is on the person's own device or network: `localhost`, a
 /// private or link-local IP address, a name with no dot (`nas`), or one under
 /// `.local`, `.lan`, `.internal` or `.home.arpa`. Only such addresses are asked over
@@ -332,14 +427,7 @@ pub fn is_local(url: &str) -> bool {
         return false;
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        return match ip {
-            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-            std::net::IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                // Unique local (fc00::/7) and link-local (fe80::/10).
-                v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-            }
-        };
+        return is_local_ip(ip);
     }
     host == "localhost"
         || !host.contains('.')
@@ -415,6 +503,12 @@ pub struct NetHttp {
     /// http (see `allow_plain_http`): through the proxy, if there is one.
     plain: ureq::Agent,
     plain_stopping: ureq::Agent,
+    /// For a stranger's address that is asked over plain http (see [`Http::listen`]): never
+    /// one on the person's own network, whatever its name leads to.
+    outside: ureq::Agent,
+    outside_direct: ureq::Agent,
+    /// The environment names a proxy.
+    has_proxy: bool,
     /// What `NO_PROXY` says not to send through the proxy, as it was at start.
     no_proxy: Vec<String>,
     github_token: Option<String>,
@@ -516,7 +610,7 @@ impl NetHttp {
     pub fn with_options(github_token: Option<String>, github_api: &str, proxy_from_env: bool) -> NetHttp {
         // Each agent: whether through the proxy the environment names, whether only
         // https, and whether redirects are followed.
-        let make = |proxy: bool, https_only: bool, follow: bool| -> ureq::Agent {
+        let config = |proxy: bool, https_only: bool, follow: bool| {
             ureq::Agent::config_builder()
                 .timeout_connect(Some(Duration::from_secs(15)))
                 // A server that goes quiet for this long, mid-answer or mid-download,
@@ -530,7 +624,15 @@ impl NetHttp {
                 // comes back as an answer, and `status_of` sorts them.
                 .http_status_as_error(false)
                 .build()
-                .new_agent()
+        };
+        let make = |proxy, https_only, follow| config(proxy, https_only, follow).new_agent();
+        let outside = |proxy: bool| {
+            let config = config(proxy, false, false);
+            match config.proxy() {
+                // (The one address looked up is then the proxy's own.)
+                Some(_) => config.new_agent(),
+                None => ureq::Agent::with_parts(config, DefaultConnector::default(), Outside::default()),
+            }
         };
         // The person's own devices are never reached through a proxy: it is out on
         // the internet, and they are not.
@@ -545,6 +647,9 @@ impl NetHttp {
             direct_stopping: make(false, true, false),
             plain: make(true, false, true),
             plain_stopping: make(true, false, false),
+            outside: outside(true),
+            outside_direct: outside(false),
+            has_proxy: proxy_from_env && ureq::Proxy::try_from_env().is_some(),
             no_proxy: no_proxy_from_env(),
             github_token: github_token.filter(|t| !t.trim().is_empty()),
             github_api: format!("{}/", github_api.trim_end_matches('/')),
@@ -670,6 +775,74 @@ impl NetHttp {
             here = address_from(&here, &next)
                 .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
             // (not shown)
+        }
+        Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
+    }
+
+    /// The way to something to listen to: like [`NetHttp::follow`], but with no limit on how
+    /// long the answer may take to be read, and over plain http where the person agreed.
+    fn reach(&self, url: &str, fits: &dyn Fn(&str) -> bool, from: u64, plain: bool) -> Result<(Answer, String)> {
+        let mut here = url.to_string();
+        // Where the last one led on to plain http: over https it is asked first, and where
+        // that comes to nothing, the person is.
+        let mut only_plain: Option<String> = None;
+        for _ in 0..8 {
+            fitting(&here, fits)?;
+            let agent = match plain && !bypasses_proxy(&self.no_proxy, &here) {
+                true => &self.outside,
+                false if plain => &self.outside_direct,
+                false => self.stopping_for(&here),
+            };
+            let ask = || {
+                // (Only the way there is timed; each read has the agent's own limit.)
+                let mut request = agent
+                    .get(&here)
+                    .config()
+                    .timeout_recv_response(Some(Duration::from_secs(15)))
+                    .build()
+                    .header("Accept-Encoding", "identity")
+                    // A station says what it is playing only to those who ask.
+                    .header("Icy-MetaData", "1");
+                if from > 0 {
+                    request = request.header("Range", &format!("bytes={from}-"));
+                }
+                request.call()
+            };
+            let asked = match ask() {
+                Err(ureq::Error::Io(lost)) if hung_up(&lost) => ask(),
+                other => other,
+            };
+            let ask_first = |url: String| {
+                let host = host_of(&url);
+                Error::PlainHttp { url, host }
+            };
+            let answer = match asked {
+                Ok(answer) if answer.status().as_u16() < 400 => answer,
+                // (No connection at all is no reason to ask for a plain one.)
+                Err(e) if only_plain.as_deref().is_some_and(|url| !self.is_there(url)) => {
+                    return Err(Error::Network(describe_transport_error(&here, &e)))
+                }
+                _ if only_plain.is_some() => return Err(ask_first(only_plain.unwrap_or_default())),
+                Ok(answer) => answer,
+                Err(e) => return Err(Error::Network(describe_transport_error(&here, &e))),
+            };
+            let code = answer.status().as_u16();
+            if code == 404 {
+                return Err(Error::NotFound(format!("Nothing was found at {here}")));
+            }
+            if code >= 400 {
+                return Err(Error::Status { code, url: here });
+            }
+            match header(&answer, "location") {
+                Some(next) if answer.status().is_redirection() => {
+                    here = address_from(&here, next)
+                        .ok_or_else(|| Error::Parse(format!("{here} redirects to something that is not an address")))?;
+                    // (not shown)
+                    let secure = crate::listen::over_https(&here);
+                    only_plain = (!plain && secure != here).then(|| std::mem::replace(&mut here, secure));
+                }
+                _ => return Ok((answer, here)),
+            }
         }
         Err(Error::Network(format!("{url} redirects too many times"))) // (not shown)
     }
@@ -977,6 +1150,44 @@ impl Http for NetHttp {
         let bytes =
             answer.body_mut().with_config().limit(max).read_to_vec().map_err(|e| Error::Network(e.to_string()))?;
         Ok(Some(Changed { bytes, etag, modified }))
+    }
+
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        let (answer, landed) = self.reach(url, fits, from, plain)?;
+        let number = |name: &str| header(&answer, name).and_then(|said| said.trim().parse::<u64>().ok());
+        // (Asked for a part, some servers send the whole.)
+        let begins = format!("bytes {from}-"); // (not shown)
+        let in_parts = answer.status().as_u16() == 206
+            && header(&answer, "content-range").is_some_and(|said| said.starts_with(&begins));
+        let kind = header(&answer, "content-type").unwrap_or_default().split(';').next().unwrap_or_default();
+        Ok(crate::listen::stream::Heard {
+            landed,
+            content_type: kind.trim().to_ascii_lowercase(),
+            // (Some stations give a length of nought, or of a day.)
+            length: number("content-length").filter(|length| *length > 0 && header(&answer, "icy-metaint").is_none()),
+            from: if in_parts { from } else { 0 },
+            names_every: number("icy-metaint").and_then(|every| usize::try_from(every).ok()).filter(|every| *every > 0),
+            body: Box::new(answer.into_body().into_reader()),
+        })
+    }
+
+    fn is_there(&self, url: &str) -> bool {
+        if self.has_proxy && !bypasses_proxy(&self.no_proxy, url) {
+            return true;
+        }
+        let Ok(url) = url.parse::<ureq::http::Uri>() else { return false };
+        let port = url.port_u16().unwrap_or(if url.scheme_str() == Some("https") { 443 } else { 80 });
+        let Some(host) = url.host().map(|host| host.trim_matches(['[', ']'])) else { return false };
+        let Ok(found) = std::net::ToSocketAddrs::to_socket_addrs(&(host, port)) else { return false };
+        let as_written = host.parse::<std::net::IpAddr>().is_ok();
+        let mut found = found.filter(|at| as_written || !is_at_home(at.ip())).take(3);
+        found.any(|at| std::net::TcpStream::connect_timeout(&at, Duration::from_secs(5)).is_ok())
     }
 
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
@@ -1308,8 +1519,7 @@ pub fn being_fetched(dest: &Path) -> bool {
 
 /// The address `next`, given by a redirect from `here`, stands for: a whole one, or one
 /// written relative to `here`. `None` where it is no address of a page or file.
-#[cfg(feature = "net")]
-fn address_from(here: &str, next: &str) -> Option<String> {
+pub(crate) fn address_from(here: &str, next: &str) -> Option<String> {
     let next = next.trim();
     let whole = |scheme: &str| next.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme));
     if whole("https://") || whole("http://") {
@@ -1709,6 +1919,20 @@ impl<H: Http> Http for CachedHttp<H> {
         self.inner.get_range(url, from, length)
     }
 
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        self.inner.listen(url, fits, from, plain)
+    }
+
+    fn is_there(&self, url: &str) -> bool {
+        self.inner.is_there(url)
+    }
+
     fn get(&self, url: &str) -> Result<String> {
         self.cached(url, || self.inner.get(url))
     }
@@ -1862,6 +2086,20 @@ impl<H: Http + ?Sized> Http for std::sync::Arc<H> {
     ) -> Result<String> {
         (**self).download_for_cache(url, dest, progress)
     }
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        (**self).listen(url, fits, from, plain)
+    }
+
+    fn is_there(&self, url: &str) -> bool {
+        (**self).is_there(url)
+    }
+
     fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
         (**self).get_range(url, from, length)
     }
@@ -1983,6 +2221,29 @@ mod tests {
     use super::*;
 
     #[cfg(feature = "net")]
+    /// Whichever way an address at home is written.
+    #[cfg(feature = "net")]
+    #[test]
+    fn an_address_at_home_is_known_for_one() {
+        for home in [
+            "192.168.1.1",
+            "100.64.0.9",
+            "0.0.0.0",
+            "::ffff:10.0.0.1",
+            "::192.168.1.1",
+            "64:ff9b::c0a8:101",
+            "2002:c0a8:101::1",
+            "fec0::1",
+            "fd00::1",
+            "::1",
+        ] {
+            assert!(super::is_at_home(home.parse().unwrap()), "{home}");
+        }
+        for out in ["8.8.8.8", "64:ff9b::808:808", "2002:808:808::1", "2606:4700::1111"] {
+            assert!(!super::is_at_home(out.parse().unwrap()), "{out}");
+        }
+    }
+
     #[test]
     fn a_redirect_is_followed_however_it_is_written() {
         let here = "https://site.example/dl/latest?os=linux#top";

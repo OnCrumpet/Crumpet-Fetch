@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod listen;
+
 struct DemoApp {
     owner: &'static str,
     repo: &'static str,
@@ -1270,6 +1272,9 @@ fn meadow_says(question: &str) -> Option<String> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(said) = listen::said(url) {
+            return Ok(said);
+        }
         // Harbor Linux's folder of torrents, and its checksum list of them.
         if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
             return Ok(match rest {
@@ -2079,7 +2084,23 @@ impl Http for DemoHttp {
         Err(Error::NotFound(url.to_string()))
     }
 
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        crate::http::fitting(url, fits)?;
+        listen::listen(url, from, plain)
+    }
+
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        // The list of podcasts.
+        if url == crate::listen::podcasts::ADDRESS {
+            std::fs::write(dest, listen::list()?)?;
+            return Ok(String::new());
+        }
         // One of Harbor Linux's torrent files.
         if let Some(name) = url.strip_prefix(&format!("{HARBOR}amd64/")).and_then(|rest| rest.strip_suffix(".torrent"))
         {

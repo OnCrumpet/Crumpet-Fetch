@@ -1423,7 +1423,9 @@ pub fn decode_entities(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let end = rest[1..].find(';').map(|i| i + 1).filter(|&i| i <= 10);
+        // (Looked for only as far as a name is long: a text of nothing but `&` would be
+        // gone through again for each.)
+        let end = rest.bytes().skip(1).take(10).position(|byte| byte == b';').map(|i| i + 1);
         let decoded = end.and_then(|end| {
             let name = &rest[1..end];
             let character = match name {

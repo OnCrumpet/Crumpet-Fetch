@@ -12,6 +12,7 @@ use crumpet_fetch_install::install::{self, Dirs};
 use std::path::Path;
 use std::process::ExitCode;
 
+mod listen;
 mod mcp;
 mod meta;
 mod plugins;
@@ -98,6 +99,15 @@ COMMANDS:
                            ProtonDB, SteamGridDB, IsThereAnyDeal), with sources
     meta <id> choose <Q…|none|forget>
                            Say which of the offered candidates an app is
+    listen radio [here] [kind <kind>] [words]
+                           Radio stations: the most played, those of your country
+                           (here), of a kind (jazz), or by name
+    listen podcasts [in <language>] [kind <kind>] [words]
+                           Podcasts, by title or who makes them
+    listen show <feed>     One podcast and its newest episodes
+    listen open <address> [plain] [file]
+                           Read a few seconds of a station or episode, and say what it
+                           is (plain: also without an encrypted connection)
     scan [folder]...       Find AppImages already on this computer and where each
                            says its updates come from
 
@@ -326,7 +336,8 @@ fn main() -> ExitCode {
     // The language texts are wanted in where a source has several: the system's.
     let language = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| std::env::var(name).ok());
     let language = language.as_deref().and_then(|said| said.split(['.', '@']).next()).unwrap_or("en");
-    catalog.set_language(if matches!(language, "C" | "POSIX" | "") { "en" } else { language });
+    let catalog_language = if matches!(language, "C" | "POSIX" | "") { "en" } else { language };
+    catalog.set_language(catalog_language);
     let mut repositories = own.repositories.settings();
     if for_an_assistant {
         repositories.added.clear();
@@ -443,6 +454,9 @@ fn main() -> ExitCode {
         Some("tested") if args.len() >= 3 && args[1] == "check" => tested_check(&args[2..]),
         Some("tested") if (3..=4).contains(&args.len()) && args[1] == "index" => tested_index(&args[2], args.get(3)),
         Some("meta") if args.len() >= 2 => meta::run(&catalog, &dirs.cache, &dirs.config, &switches, &args[1..]),
+        Some("listen") if !demo => {
+            listen::run(&catalog.http(), &dirs.cache, &country, catalog_language, family, &args[1..])
+        }
         Some("repos") if !demo => repos(&mut catalog, &own.repositories, &state_path.settings, &args[1..]),
         Some("makers") => makers(&catalog, &args[1..]),
         Some("store") if !demo => stores::run(&catalog, &own.stores, &dirs, &keeper, &state_path.settings, &args[1..]),
