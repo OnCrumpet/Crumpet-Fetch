@@ -245,6 +245,21 @@ mod started {
             "not Snes9x, whose licence is not free"
         );
         assert!(why.in_retroarch && why.core == "bsnes");
+        let fetch = why.fetch.unwrap();
+        assert!(
+            fetch.from.starts_with("https://buildbot.libretro.com/nightly/linux/") && fetch.from.ends_with("/latest/")
+        );
+        assert_eq!(fetch.file, "bsnes_libretro.so");
+        assert!(fetch.into.ends_with("home/cores"), "where its settings say: {fetch:?}");
+    }
+
+    #[test]
+    fn a_core_that_may_not_be_used_to_earn_is_never_fetched_for_somebody() {
+        let games = Folder::new("free-games");
+        games.put("megacd/Harbor.chd", b"");
+        let folder = Folder::new("free");
+        let why = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&game(&games), false).unwrap_err();
+        assert_eq!((why.core, why.fetch), ("genesis_plus_gx", None));
     }
 
     #[test]
@@ -271,7 +286,7 @@ mod started {
         let program = folder.put("bin/retroarch", b"");
         folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
         let why = find(&folder).unwrap().start(&game(&games), false).unwrap_err();
-        assert!(!why.in_retroarch);
+        assert!(!why.in_retroarch && why.fetch.is_none(), "its cores are the system's packages");
         assert_eq!(why.get, "bsnes", "nothing here says what it is listed as");
         // (Without a note of what it plays, a core is known by its name.)
         folder.put("root/usr/lib/libretro/snes9x_libretro.so", b"");

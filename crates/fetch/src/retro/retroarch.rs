@@ -5,7 +5,8 @@
 //! <https://docs.libretro.com/guides/cli-intro>). Which core plays what is said by the
 //! notes it keeps beside its cores (`*.info`); which folders it uses, by its settings
 //! (`retroarch.cfg`) where they say, else as its own code has them
-//! (`frontend/drivers/platform_unix.c`). All of it is only read, never written.
+//! (`frontend/drivers/platform_unix.c`). All of it is only read, never written; a core that
+//! is not here is said with where to fetch it ([`CoreToFetch`]).
 //!
 //! On Linux it is looked for from Flathub and the system's packages, on Windows where its
 //! installer puts it and on the PATH, on a Mac in the Applications folders. Android is
@@ -48,6 +49,20 @@ impl On {
             On::Windows => "_libretro.dll", // (not shown)
             On::Mac => "_libretro.dylib",   // (not shown)
         }
+    }
+
+    /// Where RetroArch's makers keep the newest cores for this kind of computer: the folder
+    /// its own menu fetches them from.
+    fn cores_at(self) -> Option<String> {
+        let path = match (self, std::env::consts::ARCH) {
+            (On::Linux, "x86_64") => "linux/x86_64",
+            (On::Linux, "aarch64") => "linux/aarch64",
+            (On::Windows, "x86_64") => "windows/x86_64", // (not shown)
+            (On::Mac, "x86_64") => "apple/osx/x86_64",
+            (On::Mac, "aarch64") => "apple/osx/arm64",
+            _ => return None,
+        };
+        Some(format!("https://buildbot.libretro.com/nightly/{path}/latest/"))
     }
 }
 
@@ -121,6 +136,7 @@ pub struct Places<'a> {
 /// RetroArch, as it is installed here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RetroArch {
+    on: On,
     program: PathBuf,
     before: Vec<String>,
     /// The cores that are here, each with its file.
@@ -131,6 +147,9 @@ pub struct RetroArch {
     pictures: PathBuf,
     logs: PathBuf,
     fetches_cores: bool,
+    /// Where a core for it is fetched from, and where it keeps those it fetched.
+    cores_at: Option<String>,
+    cores_in: PathBuf,
 }
 
 /// Why a game cannot be started.
@@ -144,6 +163,20 @@ pub struct NoCore {
     /// RetroArch can download it itself, from its menu. (Some systems switch that off
     /// and have packages for the cores.)
     pub in_retroarch: bool,
+    /// It can be fetched for the person, who then need not look for it in that menu. Only one
+    /// under a free licence, and only where RetroArch would fetch it too.
+    pub fetch: Option<Box<CoreToFetch>>,
+}
+
+/// A core to fetch, as RetroArch's own menu does it (`crumpet_fetch_install::cores`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreToFetch {
+    /// The folder on the web it is in, with the list of what is there.
+    pub from: String,
+    /// `mesen_libretro.so`; there it is packed, as `mesen_libretro.so.zip`.
+    pub file: String,
+    /// The folder RetroArch keeps its cores in.
+    pub into: PathBuf,
 }
 
 /// What starts a game.
@@ -309,6 +342,7 @@ impl RetroArch {
         }
         let theirs = |name: &str, usual: &str| folder(name).unwrap_or_else(|| papers.join(usual));
         RetroArch {
+            on,
             program: PathBuf::new(),
             before: Vec::new(),
             cores: here,
@@ -318,6 +352,8 @@ impl RetroArch {
             logs: folder("runtime_log_directory")
                 .unwrap_or_else(|| theirs("playlist_directory", "playlists").join("logs")),
             fetches_cores: said.get("menu_show_core_updater").is_none_or(|on| on == "true"),
+            cores_at: on.cores_at(),
+            cores_in: cores,
         }
     }
 
@@ -366,11 +402,17 @@ impl RetroArch {
             let first = known().filter(free).find(easy).or_else(|| known().next()).or(keys.first().copied());
             let first = first.copied().unwrap_or_default();
             let noted = noted(&first).map(|core| core.title.clone());
+            let ending = self.on.core();
+            let may = self.fetches_cores && !first.is_empty() && systems::is_free(first);
+            let fetch = self.cores_at.clone().filter(|_| may);
             return Err(NoCore {
                 system: game.system,
                 core: first,
                 get: noted.filter(|title| !title.is_empty()).unwrap_or_else(|| first.to_string()),
                 in_retroarch: self.fetches_cores,
+                fetch: fetch.map(|from| {
+                    Box::new(CoreToFetch { from, file: format!("{first}{ending}"), into: self.cores_in.clone() })
+                }),
             });
         };
         let mut args = self.before.clone();

@@ -7,6 +7,7 @@
 pub mod addons;
 pub mod carry;
 pub mod community;
+pub mod cores;
 pub mod extensions;
 pub mod first;
 pub mod galaxy;
