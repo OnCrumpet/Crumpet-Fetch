@@ -12,7 +12,7 @@ use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
 use crate::http::{url_encode, Http};
-use crate::model::{AppId, AppSummary, Asset, Beside, Controls, Discount, Rating, Release, SourceKind, Video};
+use crate::model::{AddsTo, AppId, AppSummary, Asset, Beside, Controls, Discount, Rating, Release, SourceKind, Video};
 use crate::platform::{FormFactor, Os, Platform};
 use serde::Deserialize;
 use serde_json::Value;
@@ -243,21 +243,20 @@ pub fn is_installed(libraries: &[PathBuf], id: &str) -> bool {
     manifest_state(libraries, id).is_some_and(|state| state.installed)
 }
 
-/// The folder a game Steam has wholly installed is in, with the game's own files and
-/// nothing else: `steamapps/common/<its name>`, by the name in Steam's manifest. `None`
-/// where Steam has not installed it, or the folder is not there.
-pub fn installed_folder(libraries: &[PathBuf], id: &str) -> Option<PathBuf> {
+/// Where Steam has put game `id`, wholly installed, and its name: the folder its manifest
+/// names under `common`, beside that manifest. Only a plain name is followed: one that
+/// led out of the library would be somebody else's writing.
+pub fn installed_folder(libraries: &[PathBuf], id: &str) -> Option<(PathBuf, String)> {
     if !crate::model::valid_key(SourceKind::Steam, id) {
         return None;
     }
     libraries.iter().find_map(|library| {
         let text = std::fs::read_to_string(library.join(format!("appmanifest_{id}.acf"))).ok()?;
-        let named = manifest_value(&text, "installdir").filter(|_| ManifestState::read(&text).installed)?;
-        let named = PathBuf::from(named.replace("\\\\", "\\"));
-        // A name that leads out of the folder games are in is nothing Steam writes.
-        let inside = named.components().all(|part| matches!(part, std::path::Component::Normal(_)));
-        let folder = library.join("common").join(&named); // (not shown)
-        (inside && !named.as_os_str().is_empty() && folder.is_dir()).then_some(folder)
+        let named = manifest_value(&text, "installdir")?;
+        let plain = !matches!(named.as_str(), "" | "." | "..") && !named.contains(['/', '\\', ':']);
+        let folder = library.join("common").join(&named);
+        (plain && ManifestState::read(&text).installed && folder.is_dir())
+            .then(|| (folder, manifest_value(&text, "name").unwrap_or(named)))
     })
 }
 
@@ -444,11 +443,14 @@ impl Steam {
             /// What it is, as a number (see [`beside`]).
             #[serde(rename = "type")]
             kind: Option<serde_json::Value>,
+            name: String,
+            release: Out,
+            related_items: Related,
             content_descriptorids: Vec<u32>,
             game_rating: Option<GameRating>,
             assets: Option<Assets>,
             categories: Categories,
-            platforms: Platforms,
+            platforms: On,
             basic_info: BasicInfo,
             reviews: Reviews,
             is_free: bool,
@@ -493,8 +495,27 @@ impl Steam {
         }
         #[derive(Deserialize, Default)]
         #[serde(default)]
-        struct Platforms {
+        struct On {
             steam_deck_compat_category: u8,
+            windows: bool,
+            mac: bool,
+            steamos_linux: bool,
+        }
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Out {
+            steam_release_date: Option<serde_json::Value>,
+            is_coming_soon: Option<serde_json::Value>,
+            /// How exactly it says when: `date_full` is a day, the rest a month, a
+            /// quarter, a year or nothing.
+            coming_soon_display: Option<serde_json::Value>,
+        }
+        /// The game an add-on or a soundtrack is sold beside. [Seen on 2026-12-29 for
+        /// Cyberpunk 2077's three add-ons, which all say 1091500.]
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Related {
+            parent_appid: Option<serde_json::Value>,
         }
         // (Each field on its own: one odd value must not lose the rating beside it.)
         #[derive(Deserialize, Default)]
@@ -512,7 +533,7 @@ impl Steam {
         // (In the person's language: the one-line description is shown on tiles.)
         let language = *LANGUAGE.read().unwrap();
         let input = format!(
-            "{{\"ids\":[{}],\"context\":{{\"language\":\"{language}\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true,\"include_all_purchase_options\":true}}}}",
+            "{{\"ids\":[{}],\"context\":{{\"language\":\"{language}\",\"country_code\":\"{}\"}},\"data_request\":{{\"include_basic_info\":true,\"include_ratings\":true,\"include_assets\":true,\"include_platforms\":true,\"include_reviews\":true,\"include_release\":true,\"include_all_purchase_options\":true}}}}",
             wanted.join(","),
             country.to_ascii_uppercase()
         );
@@ -556,9 +577,29 @@ impl Steam {
                         ),
                         _ => None,
                     };
+                    let to_come =
+                        item.release.is_coming_soon.as_ref().and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    let to_the_day = item.release.coming_soon_display.as_ref().and_then(serde_json::Value::as_str)
+                        == Some("date_full"); // (not shown)
+                    let released = item
+                        .release
+                        .steam_release_date
+                        .as_ref()
+                        .and_then(serde_json::Value::as_i64)
+                        .filter(|at| *at > 0 && (!to_come || to_the_day))
+                        .map(crate::model::date_from_unix);
                     (
                         item.appid,
                         Rated {
+                            name: super::flathub::strip_html(&item.name).trim().to_string(),
+                            released,
+                            to_come,
+                            parent: number(&item.related_items.parent_appid).filter(|game| *game != item.appid),
+                            platforms: Platforms {
+                                windows: item.platforms.windows,
+                                mac: item.platforms.mac,
+                                linux: item.platforms.steamos_linux,
+                            },
                             beside: number(&item.kind).and_then(beside),
                             adult: adult_only(&item.content_descriptorids),
                             age: rated.max(required),
@@ -601,6 +642,8 @@ impl Steam {
     fn mark_rated(app: &mut AppSummary, id: u64, rated: &std::collections::HashMap<u64, Rated>) {
         if let Some(rated) = rated.get(&id) {
             app.beside = rated.beside;
+            app.released.clone_from(&rated.released);
+            app.to_come = rated.to_come;
             app.adult = rated.adult;
             app.min_age = rated.age;
             // How it is played, so that a tile in a list says what its page will.
@@ -626,6 +669,87 @@ impl Steam {
                 }
             }
         }
+    }
+
+    /// An entry as the answer about many at once has it. `None` where that says too
+    /// little of it to be listed.
+    fn listed(&self, id: u64, rated: &std::collections::HashMap<u64, Rated>) -> Option<AppSummary> {
+        let said = rated.get(&id).filter(|said| !said.name.is_empty())?;
+        let mut app = AppSummary::new(AppId::new(SourceKind::Steam, id.to_string()), said.name.clone());
+        app.homepage = format!("https://store.steampowered.com/app/{id}");
+        app.categories = vec!["games"];
+        Self::mark_rated(&mut app, id, rated);
+        app.icon_url = art_or(rated, id, None);
+        app.through_proton = self.runs_here(&said.platforms) == Some(false);
+        Some(app)
+    }
+
+    /// An add-on as its own page has it.
+    fn add_on_by_itself(&self, id: u64, rated: &std::collections::HashMap<u64, Rated>) -> Option<AppSummary> {
+        let d = self.details(&id.to_string()).ok()?;
+        let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name);
+        app.summary = in_a_line(d.short_description.as_deref().unwrap_or(""));
+        app.price = price_text(d.price_overview.as_ref(), d.is_free);
+        app.discount = discount_of(d.price_overview.as_ref());
+        app.icon_url = own_picture(d.header_image);
+        app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
+        app.categories = vec!["games"];
+        app.beside = beside_named(&d.kind);
+        app.adult = adult_only(&d.content_descriptors.ids);
+        if let Some(out) = &d.release_date {
+            // (In words of the person's language: a day only where it can be read.)
+            app.released = Some(day_of(&out.date)).filter(|day| !day.is_empty());
+            app.to_come = out.coming_soon;
+        }
+        if let Some(rated) = rated.get(&id) {
+            app.adult |= rated.adult;
+            app.min_age = rated.age;
+        }
+        Some(app)
+    }
+
+    /// Say of each add-on and soundtrack among a search's hits which game it is for,
+    /// and have that game among them, just before the first of its own: "blood and
+    /// wine" finds The Witcher 3's soundtrack and not The Witcher 3. One request more,
+    /// and only where a game is missing.
+    fn with_their_games(
+        &self,
+        apps: Vec<AppSummary>,
+        rated: &std::collections::HashMap<u64, Rated>,
+    ) -> Vec<AppSummary> {
+        let game_of = |app: &AppSummary| -> Option<u64> {
+            let added = matches!(app.beside, Some(Beside::AddOn | Beside::Soundtrack));
+            rated.get(&app.id.key.parse::<u64>().ok()?)?.parent.filter(|_| added)
+        };
+        let found = |id: u64| apps.iter().find(|app| app.id.key == id.to_string());
+        let mut missing: Vec<u64> = Vec::new();
+        for game in apps.iter().filter_map(game_of) {
+            if found(game).is_none() && !missing.contains(&game) {
+                missing.push(game);
+            }
+        }
+        let asked = self.rated_among(&missing);
+        // (Not one that this system has no version of, as with any other hit.)
+        let mut games: Vec<AppSummary> = missing
+            .iter()
+            .filter(|id| asked.get(id).is_some_and(|said| self.runs_here(&said.platforms).is_some()))
+            .filter_map(|id| Some(self.mark_installed(self.listed(*id, &asked)?)))
+            .collect();
+        let names: std::collections::HashMap<String, String> =
+            apps.iter().chain(&games).map(|app| (app.id.key.clone(), app.name.clone())).collect();
+        let mut all = Vec::with_capacity(apps.len() + games.len());
+        for mut app in apps.iter().cloned() {
+            if let Some(game) = game_of(&app).map(|game| game.to_string()) {
+                if let Some(at) = games.iter().position(|one| one.id.key == game) {
+                    all.push(games.remove(at));
+                }
+                app.adds_to = names
+                    .get(&game)
+                    .map(|name| AddsTo { id: AppId::new(SourceKind::Steam, game.clone()), name: name.clone() });
+            }
+            all.push(app);
+        }
+        all
     }
 
     fn details(&self, key: &str) -> Result<Details> {
@@ -1046,7 +1170,7 @@ fn text_or_number<'de, D: serde::Deserializer<'de>>(to: D) -> std::result::Resul
     })
 }
 
-#[derive(Deserialize, Default, Clone, Copy)]
+#[derive(Debug, Deserialize, Default, Clone, Copy)]
 struct Platforms {
     #[serde(default)]
     windows: bool,
@@ -1415,6 +1539,13 @@ const FALLBACK_RATINGS: &str = "DE"; // (not shown)
 /// Whether a game is for adults only, and the youngest age its rating is for.
 #[derive(Debug, Clone, Default)]
 struct Rated {
+    name: String,
+    /// The day it came out, or is to: only where Steam says a day.
+    released: Option<String>,
+    to_come: bool,
+    /// The number of the game it is sold beside.
+    parent: Option<u64>,
+    platforms: Platforms,
     /// What it is, where it is not a game (see [`beside`]).
     beside: Option<Beside>,
     adult: bool,
@@ -1782,7 +1913,7 @@ impl Source for Steam {
             .and_then(|text| serde_json::from_str::<Page>(&text).ok())
             .map(|page| reviewed(&page.results_html))
             .unwrap_or_default();
-        Ok(hits
+        let apps = hits
             .into_iter()
             .map(|hit| {
                 let mut app = AppSummary::new(AppId::new(SourceKind::Steam, hit.id.to_string()), hit.name);
@@ -1833,32 +1964,28 @@ impl Source for Steam {
                 app.author = "Steam".to_string();
                 self.mark_installed(app)
             })
-            .collect())
+            .collect();
+        Ok(self.with_their_games(apps, &rated))
     }
 
     /// [Run against store.steampowered.com for Cyberpunk 2077, whose three add-ons
-    /// it lists, and for Phantom Liberty, which names the game it is for.]
+    /// it lists, and for Phantom Liberty, which names the game it is for. That one
+    /// request says all this of all three was seen on 2026-12-29.]
     fn add_ons(&self, key: &str) -> Vec<AppSummary> {
         let Ok(game) = self.details(key) else { return Vec::new() };
         let ids: Vec<u64> = game.dlc.iter().take(ADD_ONS).copied().collect();
-        // Which are for adults, and the age each is for: all in one request.
+        // What each is, costs and looks like, when it came out, what players think of it
+        // and whether it is for adults: all in one request.
         let rated = self.rated_among(&ids);
-        // The rest is asked of each by itself: Steam answers for one game at a time.
+        let of = AddsTo { id: AppId::new(SourceKind::Steam, key), name: game.name.trim().to_string() };
         ids.iter()
             .filter_map(|id| {
-                let d = self.details(&id.to_string()).ok()?;
-                let mut app = AppSummary::new(AppId::new(SourceKind::Steam, d.steam_appid.to_string()), d.name);
-                app.summary = in_a_line(d.short_description.as_deref().unwrap_or(""));
-                app.price = price_text(d.price_overview.as_ref(), d.is_free);
-                app.discount = discount_of(d.price_overview.as_ref());
-                app.icon_url = own_picture(d.header_image);
-                app.homepage = format!("https://store.steampowered.com/app/{}", d.steam_appid);
-                app.categories = vec!["games"];
-                app.adult = adult_only(&d.content_descriptors.ids);
-                if let Some(rated) = rated.get(id) {
-                    app.adult |= rated.adult;
-                    app.min_age = rated.age;
-                }
+                let mut app = match self.listed(*id, &rated) {
+                    Some(app) => app,
+                    // One that answer leaves out is asked for by itself.
+                    None => self.add_on_by_itself(*id, &rated)?,
+                };
+                app.adds_to = Some(of.clone());
                 Some(self.mark_installed(app))
             })
             .collect()
@@ -3247,6 +3374,98 @@ mod tests {
         assert_eq!(listed(family), ["Cafe Music"]);
     }
 
+    /// One answer says all of a game's add-ons: nothing is asked of each by itself.
+    /// [As Steam answered for Cyberpunk 2077's on 2026-12-29, shortened, with one made
+    /// up that is to come.]
+    #[test]
+    fn a_games_add_ons_say_what_they_are_when_they_came_out_and_what_they_cost() {
+        let steam = steam_that_says(&[
+            (
+                "appids=1091500&",
+                r#"{"1091500":{"success":true,"data":{"name":"Cyberpunk 2077","steam_appid":1091500,"dlc":[2138330,9,10]}}}"#,
+            ),
+            (
+                "include_release\":true",
+                r#"{"response":{"store_items":[
+                    {"appid":2138330,"name":"Cyberpunk 2077: Phantom Liberty","type":4,"related_items":{"parent_appid":1091500},
+                     "platforms":{"windows":true},
+                     "release":{"steam_release_date":1695683076},
+                     "assets":{"asset_url_format":"steam/apps/2138330/${FILENAME}?t=1","main_capsule":"ab/capsule_616x353.jpg","header":"cd/header.jpg"},
+                     "basic_info":{"short_description":"A spy-thriller\r\nexpansion."},
+                     "reviews":{"summary_filtered":{"review_count":23132,"percent_positive":89}},
+                     "best_purchase_option":{"formatted_final_price":"$17.99","formatted_original_price":"$29.99","discount_pct":40,"final_price_in_cents":"1799","original_price_in_cents":"2999"}},
+                    {"appid":9,"name":"Soon","type":11,"platforms":{"windows":true,"steamos_linux":true},"release":{"steam_release_date":1798704000,"is_coming_soon":true,"coming_soon_display":"date_year"}},
+                    {"appid":10,"name":"Sooner","type":4,"release":{"steam_release_date":1798549200,"is_coming_soon":true,"coming_soon_display":"date_full"}}
+                ]}}"#,
+            ),
+        ]);
+        let add_ons = steam.add_ons("1091500");
+        let [liberty, soon, sooner] = add_ons.as_slice() else { panic!("{add_ons:?}") };
+        assert_eq!(liberty.summary, "A spy-thriller expansion.");
+        assert_eq!((liberty.released.as_deref(), liberty.to_come), (Some("2023-09-25"), false));
+        assert_eq!(liberty.price.as_deref(), Some("$17.99"));
+        assert_eq!(liberty.discount, Some(Discount { percent: 40, was: "$29.99".into() }));
+        assert_eq!(liberty.rating.map(|rating| rating.count), Some(23_132));
+        assert!(
+            liberty.icon_url.as_deref().is_some_and(|url| url.contains("capsule_616x353")),
+            "{:?}",
+            liberty.icon_url
+        );
+        assert!(liberty.through_proton && !soon.through_proton, "as its game: for Windows alone, or for Linux too");
+        let of = liberty.adds_to.as_ref().map(|to| (to.id.to_string(), to.name.as_str()));
+        assert_eq!(of, Some(("steam:1091500".to_string(), "Cyberpunk 2077")));
+        // A year is not a day: only that it is to come is said.
+        assert_eq!((soon.released.as_deref(), soon.to_come, soon.beside), (None, true, Some(Beside::Soundtrack)));
+        assert_eq!((sooner.released.as_deref(), sooner.to_come), (Some("2026-12-29"), true));
+    }
+
+    /// Steam's search finds a game's soundtrack by its name and not the game. [It did for
+    /// "blood and wine" on 2026-12-29.]
+    #[test]
+    fn a_search_that_finds_an_add_on_has_its_game_before_it() {
+        let steam = steam_that_says(&[
+            (
+                "storesearch",
+                r#"{"total":3,"items":[
+                    {"id":7,"type":"app","name":"Wine Maker","platforms":{"windows":true}},
+                    {"id":21,"type":"app","name":"Blood and Wine Soundtrack","platforms":{"windows":true}},
+                    {"id":22,"type":"app","name":"Blood and Wine","platforms":{"windows":true}}]}"#,
+            ),
+            (
+                "\"appid\":7}",
+                r#"{"response":{"store_items":[{"appid":7,"name":"Wine Maker","type":0},
+                    {"appid":21,"name":"Blood and Wine Soundtrack","type":11,"related_items":{"parent_appid":20}},
+                    {"appid":22,"name":"Blood and Wine","type":4,"related_items":{"parent_appid":20}}]}}"#,
+            ),
+            (
+                "\"appid\":20}",
+                r#"{"response":{"store_items":[{"appid":20,"name":"The Hunt","type":0,"platforms":{"windows":true},
+                    "basic_info":{"short_description":"Hunt monsters."}}]}}"#,
+            ),
+        ]);
+        let found = steam.search("blood and wine", 10).unwrap();
+        let named: Vec<(&str, Option<&str>)> =
+            found.iter().map(|app| (app.name.as_str(), app.adds_to.as_ref().map(|to| to.name.as_str()))).collect();
+        assert_eq!(
+            named,
+            [
+                ("Wine Maker", None),
+                ("The Hunt", None),
+                ("Blood and Wine Soundtrack", Some("The Hunt")),
+                ("Blood and Wine", Some("The Hunt")),
+            ]
+        );
+        assert_eq!(found[1].summary, "Hunt monsters.");
+        // The game is one more than was asked for, and pushes nothing off the list.
+        let http: Arc<dyn Http> = Arc::new(Answers(&[]));
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let mut catalog = crate::catalog::Catalog::with_sources(linux, http, vec![Arc::new(steam)], Default::default());
+        catalog.check_limit = 3;
+        let mut listed: Vec<String> = catalog.search("blood and wine").apps.into_iter().map(|app| app.name).collect();
+        listed.sort();
+        assert_eq!(listed, ["Blood and Wine", "Blood and Wine Soundtrack", "The Hunt", "Wine Maker"]);
+    }
+
     /// No price in a search says nothing by itself: a game that is not out has none.
     #[test]
     fn a_hit_without_a_price_is_free_only_where_steam_says_so() {
@@ -3955,7 +4174,7 @@ mod tests {
         put(0, manifest(4, "Portal 2"));
         put(1, manifest(4, "Portal 2"));
         let folder = libraries[1].join("common").join("Portal 2");
-        assert_eq!(installed_folder(&libraries, "620"), Some(folder.clone()));
+        assert_eq!(installed_folder(&libraries, "620"), Some((folder.clone(), "Portal 2".to_string())));
         assert_eq!(installed_folder(&libraries, "400"), None);
         std::fs::write(libraries[1].join("appmanifest_x.acf"), manifest(4, "Portal 2")).unwrap();
         assert_eq!(installed_folder(&libraries, "x"), None, "only numbers are looked up");

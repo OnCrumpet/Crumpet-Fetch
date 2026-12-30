@@ -264,7 +264,8 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         // [A guess at what enough is: its well-known apps have tens of thousands.]
         SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
-        SourceKind::Own | SourceKind::Retro => false,
+        // (Many an add-on is called by an everyday word: Cell, Details, Quartz.)
+        SourceKind::Own | SourceKind::Retro | SourceKind::AddOns | SourceKind::Extensions => false,
         // A test version is not the app someone typed the name of.
         SourceKind::Winget => crate::cautions::finished_of(&app.id).is_none(),
         _ => true,
@@ -449,12 +450,16 @@ fn liked(app: &AppSummary) -> f32 {
         // Installs in the last month.
         SourceKind::Flathub => 100_000.0,
         SourceKind::Aur => 1_500.0,
+        // Stars on GitHub, likes on Thunderstore. [The most of either is about 1,500, of
+        // 2026-12-29.]
+        SourceKind::AddOns => 1_500.0,
         // People who have the whole of a torrent.
         SourceKind::Torrent => 2_000.0,
         // Epic, Amazon, makers' launchers and distribution repositories publish no such number.
         SourceKind::Epic
         | SourceKind::Amazon
         | SourceKind::Launchers
+        | SourceKind::Extensions
         | SourceKind::Pacman
         | SourceKind::Apt
         | SourceKind::Dnf
@@ -641,6 +646,21 @@ mod tests {
             cloud_saves: false,
             through_proton: false,
             beside: None,
+            released: None,
+            to_come: false,
+            adds_to: None,
+        }
+    }
+
+    #[test]
+    fn an_add_on_does_not_lead_by_its_name_alone() {
+        let add_ons = ["addon:github/world-of-warcraft/enderneko/Cell", "ext:open-vsx/someone/cell"];
+        for add_on in add_ons {
+            let add_on = app(add_on, "Cell", "Frames.", Some(900_000));
+            assert!(!can_be_taken_at_its_name(&add_on), "{}", add_on.id);
+            let mut apps = vec![add_on, app("flathub:org.example.Cell", "Cell", "Spreadsheets.", None)];
+            assert_eq!(named_first("cell", &mut apps, false, &|_| false), 1);
+            assert_eq!(apps[0].id.to_string(), "flathub:org.example.Cell");
         }
     }
 

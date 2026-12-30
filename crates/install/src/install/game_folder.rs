@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub fn game_folder(dirs: &Dirs, libraries: &[PathBuf], id: &AppId, program: Option<&Path>) -> Option<PathBuf> {
     let set_up = |program| winrun::folder_of(dirs, program);
     let folder = match id.source {
-        SourceKind::Steam => crumpet_fetch::source::steam::installed_folder(libraries, &id.key)?,
+        SourceKind::Steam => crumpet_fetch::source::steam::installed_folder(libraries, &id.key)?.0,
         SourceKind::Gog => {
             let program = program?;
             match set_up(program) {

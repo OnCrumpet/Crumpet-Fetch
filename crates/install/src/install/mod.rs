@@ -419,6 +419,13 @@ fn execute_step(
     if plan.action == Action::EpicGame {
         return epic::carry_out(http, dirs, asset, progress);
     }
+    // (It takes the game's folder and the add-ons it needs, which no asset says.)
+    if plan.action == Action::AddOn {
+        return Err(Error::Unsupported("An add-on is installed from its page, into the game it is for.".to_string()));
+    }
+    if plan.action == Action::Extension {
+        return Err(Error::Unsupported("An add-on is installed from its page, into the app it is for.".to_string()));
+    }
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
@@ -886,6 +893,8 @@ fn execute_step(
         | Action::EpicGame
         | Action::AmazonGame
         | Action::OpenLauncher
+        | Action::AddOn
+        | Action::Extension
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }
@@ -1032,7 +1041,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// The SHA-256 of a file on the disk, as a download's is given.
-fn sha256_of(file: &Path) -> Result<String> {
+pub(crate) fn sha256_of(file: &Path) -> Result<String> {
     digest_of::<sha2::Sha256>(file)
 }
 

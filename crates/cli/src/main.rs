@@ -1402,8 +1402,11 @@ fn doctor(catalog: &Catalog, demo: bool) -> Result<(), String> {
 fn made_with(catalog: &Catalog, game: &str) -> Result<(), String> {
     use crumpet_fetch::source::steam;
     let folder = match game.strip_prefix("steam:") {
-        Some(id) => steam::installed_folder(&steam::default_libraries(catalog.platform.os), id)
-            .ok_or_else(|| format!("Steam has no installed game {id} here."))?,
+        Some(id) => {
+            steam::installed_folder(&steam::default_libraries(catalog.platform.os), id)
+                .ok_or_else(|| format!("Steam has no installed game {id} here."))?
+                .0
+        }
         None => std::path::PathBuf::from(game),
     };
     let made = crumpet_fetch::made::of_folder(&folder);

@@ -1001,6 +1001,28 @@ const STEAM_GIVEN: (u64, &str, &str, &str, u64, u64, bool) = (
     true,
 );
 
+/// What is sold to add to one of them: its number, its name, what it is, and the game's.
+const STEAM_ADD_ON: (u64, &str, &str, u64) =
+    (4_100_041, "Lantern Season", "Night work among the apple trees, by lamplight. (Fictional add-on.)", 4_100_040);
+
+/// The add-on and its game as Steam lists several things at once, where that is asked about
+/// the add-on or about nothing but the game. `None`: neither.
+fn steam_add_on(asked: &str) -> Option<Value> {
+    let (id, name, summary, of) = STEAM_ADD_ON;
+    let has = |id: u64| asked.contains(&format!("\"appid\":{id}}}"));
+    let everywhere = json!({ "windows": true, "mac": true, "steamos_linux": true });
+    let add_on = json!({ "appid": id, "name": name, "type": 4, "platforms": everywhere,
+        "related_items": { "parent_appid": of }, "basic_info": { "short_description": summary },
+        "best_purchase_option": { "formatted_final_price": "$4.99" }, "release": { "steam_release_date": 1_796_000_000i64 },
+        "reviews": { "summary_filtered": { "review_count": 812, "percent_positive": 94 } } });
+    let game = json!({ "appid": of, "name": "Small Orchard", "type": 0, "platforms": everywhere,
+        "best_purchase_option": { "formatted_final_price": "$9.99" } });
+    let items: Vec<Value> =
+        [(id, add_on), (of, game)].into_iter().filter(|(id, _)| has(*id)).map(|one| one.1).collect();
+    (has(id) || has(of) && asked.matches("\"appid\":").count() == 1)
+        .then(|| json!({ "response": { "store_items": items } }))
+}
+
 /// A made-up game as Steam's front page lists it.
 fn steam_special(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
     let (id, name, _, _, usual, now, linux) = *game;
@@ -1046,6 +1068,7 @@ fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
             "initial": usual, "initial_formatted": money(usual), "discount_percent": ((usual - now) * 100 + usual / 2) / usual },
         "release_date": { "coming_soon": false, "date": "3 Oct, 2026" },
         "header_image": steam_picture(id),
+        "dlc": if id == STEAM_ADD_ON.3 { vec![STEAM_ADD_ON.0] } else { Vec::new() },
         "recommendations": { "total": id % 9_000 + 400 },
         // Steam's screenshots are JPEGs by name; the demo's are drawn as PNGs, which
         // the picture fetcher tells by their first bytes.
@@ -1683,7 +1706,7 @@ impl Http for DemoHttp {
         }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/storesearch/?term=") {
             let q = url_decode(rest.split('&').next().unwrap_or(""));
-            let items: Vec<Value> = STEAM_GAMES
+            let mut items: Vec<Value> = STEAM_GAMES
                 .iter()
                 .chain([&STEAM_GIVEN])
                 .filter(|game| matches(&q, &[game.1, game.3]))
@@ -1694,7 +1717,16 @@ impl Http for DemoHttp {
                         "tiny_image": steam_picture(id) })
                 })
                 .collect();
+            if matches(&q, &[STEAM_ADD_ON.1, STEAM_ADD_ON.2]) {
+                items.push(json!({ "type": "app", "name": STEAM_ADD_ON.1, "id": STEAM_ADD_ON.0,
+                    "platforms": { "windows": true, "mac": true, "linux": true } }));
+            }
             return Ok(json!({ "total": items.len(), "items": items }).to_string());
+        }
+        if url.contains("/IStoreBrowseService/GetItems/v1?") && url.contains("include_ratings") {
+            if let Some(answer) = steam_add_on(&url_decode(url)) {
+                return Ok(answer.to_string());
+            }
         }
         // Where the made-up games' pictures are, asked for many at once. (Only
         // that: their ages are not answered here, as they never were.)
@@ -1743,6 +1775,14 @@ impl Http for DemoHttp {
             let key = rest.split('&').next().unwrap_or("");
             if let Some(game) = STEAM_GAMES.iter().chain([&STEAM_GIVEN]).find(|game| game.0.to_string() == key) {
                 return Ok(steam_details(game).to_string());
+            }
+            let (id, name, summary, of) = STEAM_ADD_ON;
+            if key == id.to_string() {
+                return Ok(json!({ key: { "success": true, "data": { "type": "dlc", "name": name, "steam_appid": id,
+                    "short_description": summary, "about_the_game": summary, "developers": ["Quince"],
+                    "platforms": { "windows": true, "mac": true, "linux": true },
+                    "fullgame": { "appid": of.to_string(), "name": "Small Orchard" } } } })
+                .to_string());
             }
         }
         Err(not_found())

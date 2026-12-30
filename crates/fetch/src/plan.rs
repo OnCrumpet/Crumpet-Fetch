@@ -52,6 +52,12 @@ pub enum Action {
     AmazonGame,
     /// Open the launcher of the game's maker on it, which installs and runs it.
     OpenLauncher,
+    /// Put a community add-on into the game it is for. Which files go where is said by
+    /// `Catalog::add_on_package`, not by this plan: nothing else carries it out.
+    AddOn,
+    /// Hand an add-on to the app it is for, which puts it in. What to hand over is said by
+    /// `Catalog::extension`, not by this plan: nothing else carries it out.
+    Extension,
     /// Hand a downloaded package file (`.deb`, `.rpm`, pacman's) to the system's own
     /// package manager, which installs it with what it needs, through the password
     /// prompt. From then on it is that manager's package: see [`PackageTool`].
@@ -399,6 +405,25 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                     "Each piece is checked against what Epic says it should be".to_string(),
                     last.to_string(),
                 ],
+                command: None,
+            };
+        }
+        Format::AddOn => {
+            return InstallPlan {
+                action: Action::AddOn,
+                verb: "Add to the game".to_string(),
+                steps: vec![
+                    "Crumpet Market downloads the add-on and what it needs".to_string(),
+                    "They are put into the game's own folder, so the game has to be installed first".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::Extension => {
+            return InstallPlan {
+                action: Action::Extension,
+                verb: "Add to the app".to_string(),
+                steps: vec!["The app has to be installed first. It puts the add-on in itself.".to_string()],
                 command: None,
             };
         }
