@@ -376,7 +376,7 @@ mod tests {
         std::fs::copy("/bin/sh", &program).unwrap();
         let waits = std::process::Stdio::piped();
         let mut game = std::process::Command::new(&program).args(["-c", "read _"]).stdin(waits).spawn().unwrap();
-        remove(&dirs);
+        remove(&dirs, true);
         assert!(here(&dirs).is_some(), "a game still runs on it");
         game.kill().unwrap();
         game.wait().unwrap();
