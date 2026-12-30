@@ -19,7 +19,7 @@
 //! ```
 //!
 //! The games stay, start and can be removed as before. All else of Nile's goes with the
-//! sign-in, and Amazon's own parts go with the last of the games ([`game_removed`]).
+//! sign-in, and Amazon's own parts go with the last of the games (`game_removed`).
 //!
 //! **While Amazon is asked**, Nile has a folder of its own with the sign-in in it. On Linux
 //! that is in the session's own place in memory (`$XDG_RUNTIME_DIR`), never on a disk;
