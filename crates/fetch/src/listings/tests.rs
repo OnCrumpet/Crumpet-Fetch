@@ -156,6 +156,7 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest II中文版 - Nintendo Switch",
         "Example Quest ナイトフォール通常版 PS5",
         "Example Quest PS5 体験版",
+        "Example Quest 2版 PS5",
         "Super Example Quest PS4",
         "Ultra Example Quest PS4",
         "Beyond Example Quest PS5",
@@ -204,6 +205,12 @@ fn another_thing_of_the_same_name_is_left_out() {
         "Example Quest - PS4 - Rated 12 - UK Seller",
         "Example Quest PS4 Open Box",
         "Example Quest 中文版 PS5",
+        "Example Quest PS5版",
+        "Example Quest PS5中文版",
+        "Example Quest Nintendo Switch版",
+        "Example Quest PS5 標準版",
+        "Platinum Hits Example Quest Xbox 360",
+        "Nintendo Selects: Example Quest - Wii",
         "Example Quest - Limited Run #23 - PS4",
         "Example Quest - PS4 - Fast Shipping - In Stock",
         "Example Quest PS5 Asia English",
@@ -224,6 +231,8 @@ fn another_thing_of_the_same_name_is_left_out() {
         assert!(!kept(not, &film("Example Night")), "{not}");
     }
     assert!(kept("Example Quest: Nightfall Edition - PS5", &wanted));
+    // (A name all in capitals does not tell a shop's "NEW" from one of its own.)
+    assert!(kept("NEW EXAMPLE 24 PS5", &game("EXAMPLE 24")));
     for not in [
         "Red Example Night 4K Ultra-HD",
         "Only Example Night Blu-ray",
@@ -569,10 +578,23 @@ fn a_copy_is_new_only_where_its_shop_says_so() {
         assert_eq!(state(title, ""), Condition::Used, "{title}");
         assert_eq!(state(title, "new"), Condition::Used, "{title}");
     }
+    // Nor is one called used for saying that it is not, or for its maker's name.
+    for title in ["Example Quest PS5 (Brand New, Never Opened)", "Example Quest PS5 (Un-Opened)"] {
+        assert_eq!(state(title, "new"), Condition::New, "{title}");
+    }
+    let by = |title: &str| {
+        let new = with(one(title, 4000), "condition", json!("new"));
+        sorted(vec![new], &album("Example Songs", "Loose Test"))[0].condition
+    };
+    assert_eq!(by("Loose Test - Example Songs (180g Vinyl)"), Condition::New);
+    assert_eq!(by("Loose Test - Example Songs LP - Loose"), Condition::Used);
     // Told of as one is that was handled, "new" is not believed.
-    for title in
-        ["Example Quest PS5 Tested", "Example Quest PS5 - Very Good Condition", "Example Quest PS5 Tested Working"]
-    {
+    for title in [
+        "Example Quest PS5 Tested",
+        "Example Quest PS5 Game Only",
+        "Example Quest PS5 - Very Good Condition",
+        "Example Quest PS5 Tested Working",
+    ] {
         assert_eq!(state(title, "new"), Condition::Unsaid, "{title}");
     }
 }
