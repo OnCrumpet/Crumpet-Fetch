@@ -446,8 +446,7 @@ pub(super) struct Carried {
 /// Move everything of the person's from the `old` version's folder into the `new` one's, which
 /// is in its place. Links are moved as links, never followed.
 pub(super) fn carry_over(old: &Path, new: &Path) -> Carried {
-    let mut moving =
-        Moving { was: Version::of(old), is: Version::of(new), moved: HashSet::new(), done: Carried::default() };
+    let mut moving = Moving { was: Version::of(old), is: Version::of(new), done: Carried::default() };
     moving.half_copied();
     moving.folder(Path::new(""));
     moving.done
@@ -456,8 +455,6 @@ pub(super) fn carry_over(old: &Path, new: &Path) -> Carried {
 struct Moving<'a> {
     was: Version<'a>,
     is: Version<'a>,
-    /// What was moved into the new version, by its place there: no part of it.
-    moved: HashSet<PathBuf>,
     done: Carried,
 }
 
@@ -540,7 +537,7 @@ impl Moving<'_> {
         if was == Whose::Perhaps && here == Path::new(GAME_INFO) {
             return;
         }
-        let brought = !self.moved.contains(here) && self.is.whose(here) == Whose::TheGames;
+        let brought = self.is.whose(here) == Whose::TheGames;
         let is_the_one = match (nothing_in_it, nothing_in_new) {
             _ if is_the_new_ones => false,
             (true, false) => false,
@@ -637,7 +634,6 @@ impl Moving<'_> {
 
     fn put(&mut self, here: &Path, to: &Path) {
         self.done.left |= !move_over(&self.was.folder.join(here), &self.is.folder.join(to));
-        self.moved.insert(to.to_path_buf());
     }
 }
 

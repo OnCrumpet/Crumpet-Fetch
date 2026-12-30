@@ -2517,6 +2517,7 @@ mod gog_games {
             let file = std::fs::File::options().write(true).open(into.join(name)).unwrap();
             file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
         }
+        std::fs::remove_file(kept.join("g_1.sh")).unwrap();
         let done = gog::unpack(&kept.join("g_2.sh"), &into, &mut |_, _| true).unwrap().kept;
         assert!(done.beside.is_empty() && done.used.is_empty() && done.parts.is_empty(), "{done:?}");
         assert_eq!(std::fs::read(into.join("save.dat")).unwrap(), b"new one");
