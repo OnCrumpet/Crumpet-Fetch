@@ -170,8 +170,9 @@ struct Doing {
     moves: Vec<(String, String)>,
     /// The folders it makes in the game's.
     folders: Vec<String>,
-    /// The new files, as they were when they were unpacked. (An older version of Crumpet wrote
-    /// none down.)
+    /// What it puts into the game's own places, as that is before it is moved there: new files,
+    /// and those of the game's that go back. (An older version of Crumpet wrote down only the
+    /// new ones, or none.)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     new: Vec<Put>,
 }
@@ -181,8 +182,9 @@ impl Doing {
     /// not be put back: what was there is then still in the staging folder, which stays.
     ///
     /// Somebody may have put another there since, as Steam does when it checks the game's
-    /// files or updates them: that one stays, also where a new file of the add-on's was already, and what was there before goes to the folder for what was
-    /// replaced.
+    /// files or updates them: that one stays, also where what
+    /// was put there by this change was already, and what was there before goes to the folder for
+    /// what was replaced.
     fn undo(&self, dirs: &Dirs) -> bool {
         let there = |path: &Path| std::fs::symlink_metadata(path).is_ok();
         let aside = Aside::new(dirs, &self.game.file_name().unwrap_or_default().to_string_lossy());
@@ -214,6 +216,17 @@ impl Doing {
         still_used(&self.game, &self.folders);
         whole
     }
+}
+
+/// Files that are to be moved into the game's own places, as they are now where they are moved
+/// from.
+fn as_they_are<'a>(root: &Path, moves: impl IntoIterator<Item = &'a (String, String)>) -> Result<Vec<Put>> {
+    let as_it_is = |(from, to): &(String, String)| -> Result<Put> {
+        let from = root.join(from);
+        let size = std::fs::metadata(&from)?.len();
+        Ok(Put { path: to.clone(), size, sha256: sha256_of(&from)?, settings: false })
+    };
+    moves.into_iter().map(as_it_is).collect()
 }
 
 /// What is kept, in one file, so that one writing of it is what makes a change count.
@@ -782,22 +795,34 @@ pub fn install(
     take_over: Option<&str>,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Installed> {
-    Ok(install_with(http, dirs, package, folder, &mut Yes::to(take_over), progress)?.add_on)
+    Ok(install_with(http, dirs, package, folder, None, &mut Yes::to(take_over), progress)?.add_on)
 }
 
 /// An add-on that was put in just now.
 pub(crate) struct Done {
     pub add_on: Installed,
+    /// The version that was in this game until then, if one was.
+    pub was: Option<String>,
     /// Where what it took the place of this time is kept.
     pub aside: Option<PathBuf>,
 }
 
-/// [`install`], for one of several that are put in with one yes.
+/// How an add-on comes into a game together with others.
+pub(crate) struct Coming {
+    /// Nobody asked for it: another needs it.
+    pub needed: bool,
+    /// Which come after it. All else that it needs was seen to be there, or was put in first.
+    pub later: Vec<AppId>,
+}
+
+/// [`install`], for one of several that are put in with one yes. Without `coming` it was
+/// asked for by itself, and what it needs is not looked at.
 pub(crate) fn install_with(
     http: &dyn Http,
     dirs: &Dirs,
     package: &Package,
     folder: &GameFolder,
+    coming: Option<&Coming>,
     yes: &mut Yes,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Done> {
@@ -818,7 +843,7 @@ pub(crate) fn install_with(
     let file = dirs.cache.join("addons").join(format!("{}.zip", new_name()));
     let done = fetch(http, package, &file, progress).and_then(|()| {
         let packed = unpack::packed(&file, &package.file_name)?;
-        let done = put_in(dirs, package, folder, yes, packed.as_ref().unwrap_or(&file), progress);
+        let done = put_in(dirs, package, folder, coming, yes, packed.as_ref().unwrap_or(&file), progress);
         let _ = packed.map(std::fs::remove_file);
         done
     });
@@ -881,12 +906,14 @@ struct Laid {
     folders: BTreeSet<String>,
     moves: Vec<(String, String)>,
     originals: Vec<String>,
+    /// The files of the game's own that go back into their places.
+    back: Vec<Put>,
 }
 
 impl Laid {
     fn doing(&self, game: &Path, staging: String) -> Doing {
         let (moves, folders) = (self.moves.clone(), self.folders.iter().cloned().collect());
-        Doing { game: game.to_path_buf(), staging, moves, folders, new: self.files.clone() }
+        Doing { game: game.to_path_buf(), staging, moves, folders, new: [&self.files[..], &self.back].concat() }
     }
 }
 
@@ -894,6 +921,7 @@ fn put_in(
     dirs: &Dirs,
     package: &Package,
     folder: &GameFolder,
+    coming: Option<&Coming>,
     yes: &mut Yes,
     file: &Path,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
@@ -912,6 +940,9 @@ fn put_in(
         return Err(not_mended());
     }
     against(&kept, package, &root)?;
+    if let Some(coming) = coming {
+        still_has_its_needs(&kept, package, folder, &coming.later)?;
+    }
     let mut sorted = match &package.place {
         Place::Warcraft(_) => unpack::for_warcraft(&entries, &versions)?,
         Place::BepInEx(_) => unpack::for_bepinex(&entries, &full_name(&package.id)?)?,
@@ -941,7 +972,8 @@ fn put_in(
     let own: Vec<String> = own.into_iter().map(|(_, spelled)| spelled).collect();
 
     let versions = folders_of(&versions);
-    let (before, others) = parted(&kept.installed, &package.id, &root, &versions);
+    let (was, brought) = wanted_by_nobody(&kept, package, folder, coming.is_some_and(|coming| coming.needed));
+    let (before, mut others) = parted(&kept.installed, &package.id, &root, &versions);
     let staging = format!("{STAGING}{}", new_name());
     let (first, aside) = Aside::beside(dirs, &package.name, &before);
     let work = root.join(&staging);
@@ -957,6 +989,7 @@ fn put_in(
         let code = originals.iter().find(|path| path.ends_with(games::CODE) && stay.contains(*path));
         let code = code.filter(|code| games::code_holds(&root.join(code), "ModHooks")); // (not shown)
         moves.extend(leaving(&root, &before, &staging, &aside, &stay)?);
+        let going_back = as_they_are(&root, &back)?;
         moves.extend(back);
         let mut away: HashSet<String> = moves.iter().map(|(from, _)| from.to_lowercase()).collect();
         let in_way = standing_there(&root, &own, &sorted.files, &before, &others, &away)?;
@@ -999,7 +1032,7 @@ fn put_in(
         let stores: Vec<String> = originals.iter().map(|path| store(path)).collect();
         let paths = files.iter().map(|put| put.path.as_str()).chain(stores.iter().map(String::as_str));
         let folders = missing_folders(&root, paths, &in_way);
-        Ok(Laid { files, folders, moves, originals })
+        Ok(Laid { files, folders, moves, originals, back: going_back })
     })();
     let laid = match laid {
         Ok(laid) => laid,
@@ -1034,8 +1067,10 @@ fn put_in(
         needs_launch_option: None,
         replaced: first.or_else(|| aside.made()),
         needs: what_meets(&others, package, folder),
-        brought: before.iter().any(|one| one.brought),
+        brought,
     };
+    // (It can be in another version of World of Warcraft, too.)
+    others.iter_mut().filter(|one| is_in(one, &package.id, folder)).for_each(|one| one.brought = brought);
     let mut result = done.clone();
     let carried = carry_out(dirs, &mut kept, doing, |kept| {
         // (Which script there is to start it with is known once it is there.)
@@ -1051,7 +1086,38 @@ fn put_in(
         aside.forget();
         return Err(e);
     }
-    Ok(Done { add_on: result, aside: aside.made() })
+    Ok(Done { add_on: result, was, aside: aside.made() })
+}
+
+/// Is this that add-on, in the game in `folder`?
+fn is_in(one: &Installed, id: &AppId, folder: &GameFolder) -> bool {
+    one.id == id.to_string() && same_folder(&one.game, &folder.path)
+}
+
+/// What an add-on needs was seen to before its file was fetched, which can take minutes. One
+/// that is gone since, as another window may have taken it out, is not gone without.
+fn still_has_its_needs(kept: &Kept, package: &Package, folder: &GameFolder, later: &[AppId]) -> Result<()> {
+    let is_gone = |id: &AppId| !later.contains(id) && !kept.installed.iter().any(|one| is_in(one, id, folder));
+    match missing_of(kept, package, folder).iter().any(|(id, _)| is_gone(id)) {
+        false => Ok(()),
+        true => {
+            Err(Told::new("Something this add-on needs was taken out of the game meanwhile, so it was not installed.")
+                .action(Action::TryAgain)
+                .into())
+        }
+    }
+}
+
+/// The version of an add-on that is in the game now, and whether nobody will have asked for it
+/// once this one is in.
+///
+/// One that is there as somebody asked for it stays that, whatever needs it now. Asked for by
+/// itself, one that only came with another is the person's from then on; not with an update,
+/// which is offered for all that is there, whoever wanted it.
+fn wanted_by_nobody(kept: &Kept, package: &Package, folder: &GameFolder, needed: bool) -> (Option<String>, bool) {
+    let its: Vec<&Installed> = kept.installed.iter().filter(|one| is_in(one, &package.id, folder)).collect();
+    let is_update = its.iter().any(|one| older(&package.place, &one.version, &package.version));
+    (its.first().map(|one| one.version.clone()), (needed || is_update) && its.iter().all(|one| one.brought))
 }
 
 /// See what was unpacked onto the disk before it takes the place of what was there: all at
@@ -1333,16 +1399,6 @@ pub fn installed(dirs: &Dirs) -> Result<Vec<Installed>> {
     Ok(Kept::open(dirs)?.installed)
 }
 
-/// Write down of these add-ons in this game whether they only came with another.
-pub(crate) fn mark_brought(dirs: &Dirs, game: &Path, ids: &[String], brought: bool) -> Result<()> {
-    let _turn = Turn::wait(&Kept::file(dirs));
-    let mut kept = Kept::open(dirs)?;
-    for one in kept.installed.iter_mut().filter(|one| same_folder(&one.game, game) && ids.contains(&one.id)) {
-        one.brought = brought;
-    }
-    kept.save(dirs)
-}
-
 /// Take an add-on out of its game: the files that were put there for it and the folders
 /// made for it, where nothing else is in them. Files of it that were changed since are
 /// copied into a folder of Crumpet's first, and settings that were changed stay.
@@ -1376,36 +1432,42 @@ pub fn remove(dirs: &Dirs, add_on: &Installed) -> Result<Removed> {
     }
     let staging = format!("{STAGING}{}", new_name());
     let aside = Aside::new(dirs, &one.name);
-    let mut removed = Removed::default();
-    let moves = (|| -> Result<Vec<(String, String)>> {
-        let its = std::slice::from_ref(&one);
-        let Originals { mut moves, back, stay, .. } = Originals::find(&root, its, &staging, &[])?;
-        moves.extend(leaving(&root, its, &staging, &aside, &stay)?);
-        moves.extend(back);
-        for put in one.files.iter().filter(|put| put.settings) {
-            match now(&root, put)? {
-                Now::AsPut => moves.push((put.path.clone(), format!("{staging}/old/{}", put.path))), // (not shown)
-                Now::Changed => removed.left.push(root.join(&put.path)),
-                Now::Gone => {}
-            }
-        }
-        Ok(moves)
-    })();
-    let done = moves.and_then(|moves| {
-        carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, ..Doing::default() }, |kept| {
+    let taken_out = taking_out(&root, &one, staging, &aside);
+    let done = taken_out.and_then(|(doing, left)| {
+        carry_out(dirs, &mut kept, doing, |kept| {
             kept.installed.retain(|one| !its(one));
             still_used(&root, &one.folders);
-        })
+        })?;
+        Ok(left)
     });
-    if let Err(e) = done {
-        aside.forget();
-        return Err(match e {
-            Error::Io(e) => could_not(e),
-            e => e,
-        });
+    match done {
+        Ok(left) => Ok(Removed { left, kept: aside.made() }),
+        Err(e) => {
+            aside.forget();
+            Err(match e {
+                Error::Io(e) => could_not(e),
+                e => e,
+            })
+        }
     }
-    removed.kept = aside.made();
-    Ok(removed)
+}
+
+/// What is to be done to take an add-on out, and which of its settings stay.
+fn taking_out(root: &Path, one: &Installed, staging: String, aside: &Aside) -> Result<(Doing, Vec<PathBuf>)> {
+    let its = std::slice::from_ref(one);
+    let Originals { mut moves, back, stay, .. } = Originals::find(root, its, &staging, &[])?;
+    moves.extend(leaving(root, its, &staging, aside, &stay)?);
+    let new = as_they_are(root, &back)?;
+    moves.extend(back);
+    let mut left = Vec::new();
+    for put in one.files.iter().filter(|put| put.settings) {
+        match now(root, put)? {
+            Now::AsPut => moves.push((put.path.clone(), format!("{staging}/old/{}", put.path))), // (not shown)
+            Now::Changed => left.push(root.join(&put.path)),
+            Now::Gone => {}
+        }
+    }
+    Ok((Doing { game: root.to_path_buf(), staging, moves, new, ..Doing::default() }, left))
 }
 
 /// Put back what an add-on took the place of, once that add-on is out of the game again.
@@ -1419,18 +1481,28 @@ pub(crate) fn put_back(dirs: &Dirs, add_on: &Installed, aside: &Path) -> Result<
     kept.spent.push(work.clone());
     kept.save(dirs)?;
     let (files, folders) = inside(aside)?;
-    let made = missing_folders(&root, files.iter().map(String::as_str), &[]).into_iter().collect();
-    let moves = files.into_iter().map(|path| (format!("{staging}/new/{path}"), path)).collect(); // (not shown)
-    if let Err(e) = copy_aside(aside, &work.join("new")) {
-        let _ = kept.mend(dirs);
-        return Err(e);
-    }
-    carry_out(dirs, &mut kept, Doing { game: root.clone(), staging, moves, folders: made, new: Vec::new() }, |_| {})?;
+    let doing = match putting_back(&root, files, staging, aside) {
+        Ok(doing) => doing,
+        Err(e) => {
+            let _ = kept.mend(dirs);
+            return Err(e);
+        }
+    };
+    carry_out(dirs, &mut kept, doing, |_| {})?;
     for folder in folders.iter().filter(|folder| stays_in(&root, folder)) {
         std::fs::create_dir_all(root.join(folder))?;
     }
     let _ = std::fs::remove_dir_all(aside);
     Ok(())
+}
+
+/// What is to be done to have these files, which are kept in `aside`, back in the game.
+fn putting_back(root: &Path, files: Vec<String>, staging: String, aside: &Path) -> Result<Doing> {
+    let folders = missing_folders(root, files.iter().map(String::as_str), &[]).into_iter().collect();
+    let moves: Vec<_> = files.into_iter().map(|path| (format!("{staging}/new/{path}"), path)).collect(); // (not shown)
+    copy_aside(aside, &root.join(&staging).join("new"))?;
+    let new = as_they_are(root, &moves)?;
+    Ok(Doing { game: root.to_path_buf(), staging, moves, folders, new })
 }
 
 /// The files in a folder and the folders in it, however deep, by their paths from there.
@@ -1567,7 +1639,10 @@ fn only_says_which(rest: &str) -> bool {
 /// A loader that somebody else put there counts as there, whatever its version, and so does a
 /// mod of Balatro's: it is the person's, and asking for it would stop at theirs every time.
 pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Vec<(AppId, String)>> {
-    let kept = Kept::open(dirs)?;
+    Ok(missing_of(&Kept::open(dirs)?, package, folder))
+}
+
+fn missing_of(kept: &Kept, package: &Package, folder: &GameFolder) -> Vec<(AppId, String)> {
     let into: Vec<String> = match (&package.place, &folder.game) {
         (Place::Warcraft(wanted), Game::Warcraft(here)) => {
             folders_of(&here.iter().copied().filter(|version| wanted.contains(version)).collect::<Vec<_>>())
@@ -1597,7 +1672,7 @@ pub fn missing(dirs: &Dirs, package: &Package, folder: &GameFolder) -> Result<Ve
             false => into.iter().all(|version| new_enough.iter().any(|one| one.versions.contains(version))),
         }
     };
-    Ok(package.needs.iter().filter(|need| !is_there(need)).cloned().collect())
+    package.needs.iter().filter(|need| !is_there(need)).cloned().collect()
 }
 
 /// Is this version of an add-on older than that one? Kerbal's list has rules of its own.
