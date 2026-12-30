@@ -14,3 +14,5 @@
   recommends them.
 - `windows_arm::said_of`: how a program runs on Windows with an Arm processor, from Works on
   Windows on Arm; `platform::windows_on_arm` says whether this is such a computer.
+- On a Linux that runs Android apps, the lists behind `Catalog::similar` no longer put forward
+  F-Droid's apps, nor those of repositories like it.
