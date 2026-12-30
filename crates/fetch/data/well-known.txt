@@ -2,7 +2,7 @@
 # most visited by Chrome's users worldwide it is (Chrome UX Report, CC BY 4.0, via
 # github.com/zakird/crux-top-lists; 0: not told, or not a website), and in how
 # many languages Wikipedia tells of it (Wikidata, CC0).
-# Made by scripts/well-known.py on 2026-12-29.
+# Made by scripts/well-known.py on 2026-12-30.
 brew:appcleaner 0 0
 brew:iina 0 8
 brew:keka 0 0
@@ -98,10 +98,10 @@ web:bsky.app 5000 47
 web:calendar.google.com 1000 46
 web:canva.com 0 51
 web:capcut.com 1000 23
-web:chatgpt.com 1000 138
+web:chatgpt.com 1000 139
 web:chaturbate.com 1000 0
 web:chess.com 1000 40
-web:claude.ai 1000 65
+web:claude.ai 1000 66
 web:copilot.microsoft.com 50000 55
 web:coursera.org 5000 65
 web:crazygames.com 1000 8
@@ -206,7 +206,7 @@ web:temu.com 1000 49
 web:theguardian.com 1000 103
 web:threads.com 1000 64
 web:tidal.com 50000 30
-web:tiktok.com 1000 129
+web:tiktok.com 1000 128
 web:to-do.office.com 100000 16
 web:translate.google.com 1000 122
 web:tripadvisor.com 5000 35
