@@ -203,6 +203,7 @@ impl From<Repo> for AppSummary {
             released: None,
             to_come: false,
             adds_to: None,
+            owned: false,
         };
         crate::categories::map::file(&mut app, filed);
         app

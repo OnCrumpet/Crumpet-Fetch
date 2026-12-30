@@ -141,7 +141,7 @@ mod tests {
             ..Default::default()
         };
         let epic = EpicAccount { name: "Ada".into(), owned: vec![game("0a1b", "Tidewater"), game("bb22", "Orchard")] };
-        // (itch.io sells more than games. Its Tidewater is Epic's too.)
+        // (itch.io sells more than games. Its Tidewater may be another than Epic's.)
         let theirs = |key: &str, title: &str, kind: &str| crumpet_fetch::account::ItchGame {
             key: key.into(),
             title: title.into(),
@@ -180,8 +180,9 @@ mod tests {
         };
         let games = joined(copies(&places, &Stores::default(), &|| false));
         let said: Vec<_> = games.iter().map(|g| (g.name(), g.installed(), g.played())).collect();
-        assert_eq!(said.len(), 4, "{said:?}");
+        assert_eq!(said.len(), 5, "{said:?}");
         assert!(said.contains(&("Reef", true, 0)) && said.contains(&("Moss", false, 0)), "{said:?}");
+        assert!(said.contains(&("Tidewater", false, 0)), "a game of itch.io's is not one of the same name: {said:?}");
         assert!(said.contains(&("Tidewater", true, 60)) && said.contains(&("Orchard", false, 0)), "{said:?}");
     }
     use crumpet_fetch::error::{Error, Result};

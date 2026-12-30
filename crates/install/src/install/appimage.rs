@@ -138,7 +138,17 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
         }
     }
     crate::nile::game_removed(dirs, library, &entry.id);
-    all.and(gone)
+    // A game of itch.io's, all of it: one that was only unpacked, since nothing in it could be
+    // started, is started by nothing, and is not the store's to start, but it did put it there.
+    let only_unpacked = |folder: &Path| entry.path.as_deref() == folder.join("game").to_str(); // (not shown)
+    let mut unpacked = false;
+    for folder in super::itch::folders_of(dirs, &entry.id).into_iter().flatten() {
+        unpacked |= super::itch::remove_folder(&folder) && only_unpacked(&folder);
+        if std::fs::symlink_metadata(&folder).is_ok() {
+            all = all.and(Err(crate::said::files_stay()));
+        }
+    }
+    all.and(gone).map(|gone| gone || unpacked)
 }
 
 /// All that goes with a program the store placed: its folder, where it has one of its own,
@@ -166,9 +176,11 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 
 /// A newer version of the app `id` is in place under another name: remove the file of
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
-/// started by it. Whether it went.
+/// started by it. Whether it went. Never a game of itch.io's: what started the older version is
+/// in the folder where the newer one is now, or, where that one runs through Proton instead, in
+/// one with what the person saved, which goes when they remove the app.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && remove_placed(dirs, old)
+    !started_by_another(library, id, old) && super::itch::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
 }
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
@@ -191,9 +203,10 @@ fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
         return removed.map(|()| true);
     }
     // (A Windows program's folder holds its whole Windows; a game's, the game.)
-    let went = match whole == program {
-        true => std::fs::remove_file(program).is_ok(),
-        false => std::fs::remove_dir_all(&whole).is_ok(),
+    let went = match super::itch::folder_of(dirs, program) {
+        Some(folder) => super::itch::remove_folder(&folder),
+        None if whole == program => std::fs::remove_file(program).is_ok(),
+        None => std::fs::remove_dir_all(&whole).is_ok(),
     };
     match std::fs::symlink_metadata(&whole) {
         Ok(_) => Err(crate::said::files_stay()),

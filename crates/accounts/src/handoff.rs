@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// How long the page is answered for at most.
-const OPEN_FOR: Duration = Duration::from_secs(10 * 60);
+pub(crate) const OPEN_FOR: Duration = Duration::from_secs(10 * 60);
 /// The most that may be sent: far more than an address or a review.
 const MOST: usize = 8 * 1024;
 /// Wrong addresses one device may ask for before it is no longer listened to. Counted
@@ -64,6 +64,7 @@ impl Read for Hurried {
 pub struct Handoff {
     url: String,
     stop: Arc<AtomicBool>,
+    ran_out: Arc<AtomicBool>,
     sent: mpsc::Receiver<String>,
 }
 
@@ -76,6 +77,11 @@ impl Handoff {
     /// What the phone sent, if it has. The page stops answering once it has.
     pub fn take(&self) -> Option<String> {
         self.sent.try_recv().ok()
+    }
+
+    /// Has the page stopped answering because its time was over?
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::SeqCst)
     }
 }
 
@@ -112,7 +118,7 @@ pub fn start_on(ip: IpAddr, page: Page) -> std::io::Result<Handoff> {
 
 /// The same with a listener and a secret of the caller's own (see `phone`).
 pub(crate) fn serve_at(listener: TcpListener, secret: String, page: Page) -> std::io::Result<Handoff> {
-    serve_with(listener, secret, page, None)
+    serve_with(listener, secret, page, None, OPEN_FOR)
 }
 
 /// A link the page shows above its box: where what is typed there comes from.
@@ -121,20 +127,35 @@ pub struct Link {
     /// An https address.
     pub address: String,
     pub label: String,
+    /// Could this be what comes from there? What cannot is not taken, and whoever sent it is
+    /// shown the box again, with `not_it` above it.
+    pub fits: fn(&str) -> bool,
+    /// "That is not the code. Copy it and paste it here."
+    pub not_it: String,
 }
 
 /// The same as [`start_on`], with a link above the box. What is sent is judged by whoever
 /// holds this, so the page goes on answering: a wrong word can be followed by the right one.
 pub fn start_with_link(ip: IpAddr, page: Page, link: Link) -> std::io::Result<Handoff> {
+    start_with_link_for(ip, page, link, OPEN_FOR)
+}
+
+pub(crate) fn start_with_link_for(ip: IpAddr, page: Page, link: Link, open_for: Duration) -> std::io::Result<Handoff> {
     if !link.address.starts_with("https://") {
         return Err(std::io::Error::other("not an https address")); // (not shown)
     }
     let mut secret = [0u8; 16];
     getrandom::fill(&mut secret).map_err(|e| std::io::Error::other(e.to_string()))?;
-    serve_with(TcpListener::bind((ip, 0))?, crumpet_fetch::http::hex(&secret), page, Some(link))
+    serve_with(TcpListener::bind((ip, 0))?, crumpet_fetch::http::hex(&secret), page, Some(link), open_for)
 }
 
-fn serve_with(listener: TcpListener, secret: String, page: Page, link: Option<Link>) -> std::io::Result<Handoff> {
+fn serve_with(
+    listener: TcpListener,
+    secret: String,
+    page: Page,
+    link: Option<Link>,
+    open_for: Duration,
+) -> std::io::Result<Handoff> {
     listener.set_nonblocking(true)?;
     let (ip, port) = (listener.local_addr()?.ip(), listener.local_addr()?.port());
     let host = match ip {
@@ -144,9 +165,14 @@ fn serve_with(listener: TcpListener, secret: String, page: Page, link: Option<Li
     let url = format!("http://{host}:{port}/{secret}");
     let stop = Arc::new(AtomicBool::new(false));
     let (tell, sent) = mpsc::channel();
-    let stopped = stop.clone();
-    std::thread::spawn(move || serve(listener, &secret, &page, link.as_ref(), &stopped, &tell));
-    Ok(Handoff { url, stop, sent })
+    let (stopped, ran_out) = (stop.clone(), Arc::new(AtomicBool::new(false)));
+    let over = ran_out.clone();
+    std::thread::spawn(move || {
+        let until = Instant::now() + open_for;
+        serve(listener, &secret, &page, link.as_ref(), until, &stopped, &tell);
+        over.store(Instant::now() >= until, Ordering::SeqCst);
+    });
+    Ok(Handoff { url, stop, ran_out, sent })
 }
 
 /// The words of the phone's page, in the person's language.
@@ -170,13 +196,13 @@ fn serve(
     secret: &str,
     page: &Page,
     link: Option<&Link>,
+    until: Instant,
     stop: &AtomicBool,
     tell: &mpsc::Sender<String>,
 ) {
-    let started = Instant::now();
     let mut wrong: std::collections::HashMap<IpAddr, u32> = std::collections::HashMap::new();
     let mut idle: std::collections::HashMap<IpAddr, u32> = std::collections::HashMap::new();
-    while !stop.load(Ordering::SeqCst) && started.elapsed() < OPEN_FOR {
+    while !stop.load(Ordering::SeqCst) && Instant::now() < until {
         let Ok((stream, from)) = listener.accept() else {
             std::thread::sleep(Duration::from_millis(150));
             continue;
@@ -283,6 +309,11 @@ fn answer(stream: TcpStream, secret: &str, page: &Page, link: Option<&Link>) -> 
                 return Answered::Nothing;
             }
             let text = field(&String::from_utf8_lossy(&body), "text");
+            if let Some(link) = link.filter(|link| !text.as_deref().is_some_and(link.fits)) {
+                let again = Page { what: link.not_it.clone(), ..page.clone() };
+                let _ = reply(stream, "200 OK", &form(&again, Some(link)));
+                return Answered::Page;
+            }
             let _ = reply(stream, "200 OK", &thanks(page));
             match text {
                 Some(text) if !text.trim().is_empty() => Answered::Sent(text),

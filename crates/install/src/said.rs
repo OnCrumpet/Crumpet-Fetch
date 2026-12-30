@@ -309,6 +309,17 @@ pub fn sign_in_to_itch() -> Error {
         .into()
 }
 
+/// A game whose files are about to be replaced is running, or something has its folder open.
+pub fn close_the_game_first() -> Error {
+    Told::new("Close the game first, then try again.").action(Action::TryAgain).into()
+}
+
+/// What came of a newer version has nothing in it that could be started, and an older one
+/// that can be is here.
+pub fn nothing_starts_it() -> Error {
+    Told::new("Nothing in the new version starts the game, so the one you have stays.").into()
+}
+
 /// Epic no longer takes the sign-in that was kept.
 pub fn sign_in_to_epic_again() -> Error {
     use crumpet_fetch::told::Account;

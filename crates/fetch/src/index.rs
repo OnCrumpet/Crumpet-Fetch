@@ -168,6 +168,7 @@ impl Index {
                         released: None,
                         to_come: false,
                         adds_to: None,
+                        owned: false,
                     },
                 ))
             })

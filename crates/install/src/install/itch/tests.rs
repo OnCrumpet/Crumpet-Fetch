@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+use super::super::launch::not_while_busy;
 use super::super::tests::planning_and_installing::temp_dirs;
 use super::*;
 use std::sync::Mutex;
@@ -76,7 +78,7 @@ fn unpacked(tag: &str, name: &str, archive: &[u8]) -> (PathBuf, Result<()>) {
     let fresh = root.join("game");
     std::fs::create_dir_all(&fresh).unwrap();
     std::fs::write(root.join("archive"), archive).unwrap();
-    let done = unpack(&root.join("archive"), name, &fresh, &mut |_, _| true);
+    let done = unpack(&root.join("archive"), name, &fresh, MOST, &mut |_, _| true);
     (fresh, done)
 }
 
@@ -97,10 +99,14 @@ fn everything_in(folder: &Path) -> Vec<String> {
 
 #[test]
 fn an_archives_names_and_links_stay_in_the_games_folder() {
+    // (At a place from the top of the disk that is this test's own.)
+    let out = std::env::temp_dir().join(format!("crumpet-itch-out-{}.txt", std::process::id()));
+    let _ = std::fs::remove_file(&out);
+    let from_the_top = out.to_string_lossy().replace('\\', "/");
     let held: Held = &[
         ("game/run.sh", 0o644, b"#!/bin/sh\n"),
         ("../out.txt", 0o644, b"out"),
-        ("/tmp/crumpet-itch-out.txt", 0o644, b"out"),
+        (&from_the_top, 0o644, b"out"),
         ("game/../../out.txt", 0o644, b"out"),
         ("up", LINK, b".."),
         ("away", LINK, b"/etc"),
@@ -118,7 +124,7 @@ fn an_archives_names_and_links_stay_in_the_games_folder() {
         }
         assert_eq!(everything_in(&fresh), whole, "{tag}");
         assert_eq!(everything_in(fresh.parent().unwrap()).len(), whole.len() + 1, "{tag}: only the archive beside it");
-        assert!(!Path::new("/tmp/crumpet-itch-out.txt").exists());
+        assert!(!out.exists());
         // A script packed without its mark is one all the same, and what is none is not.
         #[cfg(unix)]
         {
@@ -134,7 +140,10 @@ fn an_archives_names_and_links_stay_in_the_games_folder() {
 fn every_archive_it_says_it_unpacks_is_unpacked() {
     let xz = include_bytes!("../../../tests/fixtures/itch-game.tar.xz");
     let bz2 = include_bytes!("../../../tests/fixtures/itch-game.tar.bz2");
-    for (tag, name, archive) in [("xz", "Game.TAR.XZ", &xz[..]), ("bz2", "game.tbz2", &bz2[..])] {
+    // (Packed in pieces, as `pbzip2` does.)
+    let streams = include_bytes!("../../../tests/fixtures/itch-game-streams.tar.bz2");
+    let each = [("xz", "Game.TAR.XZ", &xz[..]), ("bz2", "game.tbz2", &bz2[..]), ("bz2s", "game.tar.bz2", &streams[..])];
+    for (tag, name, archive) in each {
         assert!(crumpet_fetch::source::itch::unpacks(name));
         let (fresh, done) = unpacked(tag, name, archive);
         done.unwrap();
@@ -207,7 +216,7 @@ path = """many"""
         name: "play".into(),
         path: "bin\\Glass{{EXT}}".into(),
         platform: "windows".into(),
-        args: vec!["-w".into(), "a \"b\"".into()],
+        args: Some(vec!["-w".into(), "a \"b\"".into()]),
     };
     assert_eq!(read[1], play);
 
@@ -218,10 +227,10 @@ path = """many"""
     std::fs::write(folder.join("game/readme.txt"), b"MZ..").unwrap();
     let said = |manifest: &str| {
         std::fs::write(folder.join("game/.itch.toml"), manifest).unwrap();
-        said_by_its_maker(&folder, Os::Windows)
+        said_by_its_maker(&folder, Os::Windows).pop().map(|(_, start)| start)
     };
     let start = said(text).unwrap();
-    assert_eq!((start.program, start.words), (Path::new("game").join("bin").join("glass.exe"), play.args));
+    assert_eq!((start.program, start.words), (Path::new("game").join("bin").join("glass.exe"), play.args.unwrap()));
     std::fs::write(folder.join("out.exe"), b"MZ..").unwrap();
     // (With something beside the folder, that is not the only one any more.)
     std::fs::remove_file(folder.join("out.exe")).unwrap();
@@ -238,6 +247,22 @@ path = """many"""
         assert_eq!(said(&format!("[[actions]]\nname = \"play\"\npath = \"{elsewhere}\"")), None, "{elsewhere}");
     }
     assert_eq!(said("[[actions]]\npath = \"bin/glass.exe\"\nplatform = \"osx\""), None);
+    // Told what, it does not say in a way that is read: then it is not known how it starts.
+    for args in ["\"-w\"", "[\"-w\", 5]", "[\"-w\""] {
+        assert_eq!(said(&format!("[[actions]]\npath = \"bin/glass.exe\"\nargs = {args}")), None, "{args}");
+    }
+    // An editor beside the game is not the game, unless it is called what starts it.
+    std::fs::write(folder.join("game/editor.exe"), b"MZ, and the larger one").unwrap();
+    let starts = |name: &str, path: &str| {
+        let words = format!("[[actions]]\nname = \"{name}\"\npath = \"{path}\"\nargs = [\"-w\"]");
+        std::fs::write(folder.join("game/.itch.toml"), words).unwrap();
+        let start = start_in(&folder, Os::Windows, "itch:tarn/glass").unwrap();
+        (start.program.file_name().unwrap().to_string_lossy().to_string(), start.words.len())
+    };
+    std::fs::write(folder.join("game/glass.exe"), b"MZ").unwrap();
+    assert_eq!(starts("Editor", "editor.exe"), ("glass.exe".into(), 0));
+    assert_eq!(starts("play", "editor.exe"), ("editor.exe".into(), 1));
+    assert_eq!(starts("Glass", "glass.exe"), ("glass.exe".into(), 1), "and it is told what its maker says");
     let _ = std::fs::remove_dir_all(&folder);
     let _ = std::fs::remove_file(folder.with_extension("exe"));
 }
@@ -317,7 +342,7 @@ fn a_game_for_linux_is_set_up_updated_started_from_its_folder_and_removed_whole(
     let program = done.file.unwrap();
     let folder = folder_of(&dirs, &program).unwrap();
     let heard = |program: &Path| {
-        let heard = std::process::Command::new(program).arg("more").output().unwrap();
+        let heard = not_while_busy(|| std::process::Command::new(program).arg("more").output()).unwrap();
         String::from_utf8(heard.stdout).unwrap()
     };
     assert_eq!(heard(&program), format!("{}|it's|$HOME|more|", folder.join("game/g/bin").display()));
@@ -341,7 +366,11 @@ fn a_game_for_linux_is_set_up_updated_started_from_its_folder_and_removed_whole(
     itch_account::take_back();
     assert!(!shown.store_managed && opened.lock().unwrap().len() == 1);
     assert!(super::super::remove_placed(&dirs, &program) && !folder.exists());
-    assert!(shown.file.unwrap().is_dir());
+    // It can be removed all the same.
+    let unpacked = shown.file.unwrap();
+    assert!(unpacked.is_dir());
+    assert!(super::super::remove_app(&dirs, &Default::default(), &an_entry("itch:tarn/other", &unpacked, false)));
+    assert_eq!(everything_in(&dirs.applications.join("itch")), Vec::<String>::new());
     let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
 }
 
@@ -370,7 +399,7 @@ fn a_game_for_windows_gets_a_windows_of_its_own_and_is_not_started_by_installing
     itch_account::take_back();
     assert_eq!(program, alone, "a newer version is started by the same");
     assert!(refused.is_err() && !runner.join("was-run").exists(), "nothing was run to install it");
-    let heard = std::process::Command::new(&program).output().unwrap();
+    let heard = not_while_busy(|| std::process::Command::new(&program).output()).unwrap();
     let game = home.join("game/Glasswing");
     let wanted = format!("{}|{}|", game.display(), game.join("Glasswing.exe").display());
     assert_eq!(String::from_utf8(heard.stdout).unwrap(), wanted);
@@ -395,4 +424,369 @@ fn any_other_file_is_fetched_with_the_sign_in_too() {
     itch_account::take_back();
     assert_eq!(std::fs::read(done.unwrap().file.unwrap()).unwrap(), b"a disk");
     let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+}
+
+/// What the library has of a game that `path` starts.
+#[cfg(target_os = "linux")]
+fn an_entry(id: &str, path: &Path, store_managed: bool) -> crumpet_fetch::library::InstalledApp {
+    let app = crumpet_fetch::model::AppSummary::new(crumpet_fetch::model::AppId::parse(id).unwrap(), "Glasswing");
+    let mut entry = crumpet_fetch::library::InstalledApp::new(&app, "1.0", "Game", "a.zip", 0);
+    entry.path = Some(path.display().to_string());
+    entry.store_managed = store_managed;
+    entry
+}
+
+#[test]
+fn a_second_name_for_a_file_stays_in_the_folder() {
+    let out = std::env::temp_dir().join(format!("crumpet-itch-another-{}", std::process::id()));
+    std::fs::write(&out, b"the person's own").unwrap();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+    let mut put = |name: &str, link: Option<&str>, what: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_path(name).unwrap();
+        header.set_mode(0o644);
+        if let Some(link) = link {
+            header.set_entry_type(tar::EntryType::Link);
+            header.as_gnu_mut().unwrap().linkname[..link.len()].copy_from_slice(link.as_bytes());
+        }
+        header.set_size(what.len() as u64);
+        header.set_cksum();
+        tar.append(&header, what).unwrap();
+    };
+    put("g/one", None, b"one");
+    put("g/two", Some("g/one"), b"");
+    put("g/taken", Some(out.to_str().unwrap()), b"");
+    put("g/up", Some("../archive"), b"");
+    let (fresh, done) = unpacked("hard", "a.tgz", &tar.into_inner().unwrap().finish().unwrap());
+    done.unwrap();
+    assert_eq!(everything_in(&fresh), ["g/one", "g/two"]);
+    assert_eq!(std::fs::read(fresh.join("g/two")).unwrap(), b"one");
+    let _ = std::fs::remove_dir_all(fresh.parent().unwrap());
+    let _ = std::fs::remove_file(&out);
+}
+
+#[test]
+fn unpacking_ends_when_it_is_stopped_and_at_more_than_a_game_can_be() {
+    let root = std::env::temp_dir().join(format!("crumpet-itch-ends-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("game")).unwrap();
+    let held: Held = &[("a", 0o644, b"aaaaa"), ("b", 0o644, b"bbbbb"), ("c", 0o644, b"ccccc")];
+    std::fs::write(root.join("a.zip"), zipped(held)).unwrap();
+    std::fs::write(root.join("a.tgz"), tarred(held)).unwrap();
+    for name in ["a.zip", "a.tgz"] {
+        let with = |bytes: u64, files: usize, on: bool| {
+            unpack(&root.join(name), name, &root.join("game"), Most { bytes, files }, &mut |_, _| on)
+        };
+        assert!(matches!(with(100, 10, false), Err(Error::Cancelled)), "{name}");
+        assert!(with(15, 3, true).is_ok(), "{name}");
+        assert!(with(14, 3, true).is_err() && with(15, 2, true).is_err(), "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_name_that_is_none_to_windows_is_known() {
+    for odd in ["CON", "con.txt", "Nul", "aux .txt", "COM1", "lpt9.log", "COM\u{b9}", "a.txt:b", "c:", "end.", "end "] {
+        assert!(means_another(odd), "{odd}");
+    }
+    for plain in ["console", "com", "com10", "glass.exe", ".itch.toml", "nullify", "a b.txt"] {
+        assert!(!means_another(plain), "{plain}");
+    }
+    assert_eq!(plain(Path::new("game/con.txt")).is_none(), cfg!(windows));
+}
+
+/// Nothing of the person's, nor what opens the file, is anywhere but where it belongs.
+#[cfg(target_os = "linux")]
+#[test]
+fn setting_up_notes_no_key_leaves_no_file_starts_nothing_and_stays_in_its_folder() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let dirs = temp_dirs("itch-tidy");
+    let app = Some(ForApp { id: "itch:tarn/glasswing", here: None });
+    let set_up = |name: &str, held: Vec<u8>| {
+        carry_out(app, &Itch(held), &dirs, &a_file(name, Os::Linux), &|_| Ok(()), &[], &mut |_, _| true)
+    };
+    itch_account::lend(KEY.into());
+    let script = b"#!/bin/sh\ntouch \"$(dirname \"$0\")/was-run\"\n";
+    let (done, said) = super::super::journal::keep(|| set_up("../../../../up.sh", script.to_vec()));
+    let said = said.join("\n");
+    assert!(!said.is_empty() && !said.contains("good=1") && !said.contains(KEY), "{said}");
+    let program = done.unwrap().file.unwrap();
+    let home = folder_of(&dirs, &program).unwrap();
+    let inside = everything_in(&home);
+    assert!(inside.iter().any(|name| name.starts_with("game/") && name.ends_with("up.sh")), "{inside:?}");
+    super::super::add_menu_entry(&dirs, "itch:tarn/glasswing", "Glasswing", &program).unwrap();
+    assert!(!home.join("game/was-run").exists(), "putting it in the menu started it");
+    assert!(set_up("b.zip", b"not an archive".to_vec()).is_err());
+    // Where the file does not come, what is said of it names the place and no more.
+    struct Broken;
+    impl Http for Broken {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(Error::NotFound(url.into()))
+        }
+        fn signed_leads_to(&self, _: &str, _: &str) -> Result<String> {
+            Ok("https://files.example.net/one?good=1".into())
+        }
+        fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            Err(Error::Unsupported(format!("{url} is larger than it may be.")))
+        }
+    }
+    let asset = a_file("c.zip", Os::Linux);
+    let alone = carry_out(app, &Broken, &dirs, &asset, &|_| Ok(()), &[], &mut |_, _| true).unwrap_err();
+    let saved =
+        super::super::execute(&super::super::save_only(), &asset, &Broken, &dirs, &|_| Ok(()), &mut |_, _| true);
+    itch_account::take_back();
+    for error in [alone, saved.unwrap_err()] {
+        assert_eq!(error.to_string(), "files.example.net is larger than it may be.");
+    }
+    assert_eq!(std::fs::read_dir(&dirs.downloads).unwrap().count(), 0);
+    let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+}
+
+/// A game for Linux, set up in folders of the test's own again and again.
+#[cfg(target_os = "linux")]
+struct Shop {
+    dirs: Dirs,
+    id: &'static str,
+    _one: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(target_os = "linux")]
+impl Shop {
+    fn new(tag: &str) -> Shop {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        itch_account::lend(KEY.into());
+        Shop { dirs: temp_dirs(tag), id: "itch:tarn/glasswing", _one }
+    }
+
+    /// With a stand-in for Proton, which does `more` when it is started.
+    fn with_proton(tag: &str, more: &str) -> Shop {
+        let mut shop = Shop::new(tag);
+        let runner = shop.dirs.cache.join("programs");
+        shop.dirs.programs = vec![runner.clone()];
+        std::fs::create_dir_all(&runner).unwrap();
+        let says = format!("#!/bin/sh\necho \"$@\" >> \"$WINEPREFIX/../told\"\n{more}");
+        crate::test_program::a_program(&runner.join("umu-run"), &says);
+        shop
+    }
+
+    fn set_up(&self, name: &str, os: Os, held: Vec<u8>) -> Result<Outcome> {
+        let app = Some(ForApp { id: self.id, here: None });
+        carry_out(app, &Itch(held), &self.dirs, &a_file(name, os), &|_| Ok(()), &[], &mut |_, _| true)
+    }
+
+    fn linux(&self, held: Held) -> Result<PathBuf> {
+        self.set_up("a.zip", Os::Linux, zipped(held)).map(|done| done.file.unwrap())
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Shop {
+    fn drop(&mut self) {
+        itch_account::take_back();
+        let _ = std::fs::remove_dir_all(self.dirs.downloads.parent().unwrap());
+    }
+}
+
+/// What a real installer would do: put a program into the Windows it runs in.
+#[cfg(target_os = "linux")]
+const INSTALLS: &str = "mkdir -p \"$WINEPREFIX/drive_c/Program Files/Tide\"
+printf app > \"$WINEPREFIX/drive_c/Program Files/Tide/Tide.exe\"
+";
+#[cfg(target_os = "linux")]
+const INSTALLER: &[u8] = b"MZ..Nullsoft.NSIS.exehead..";
+#[cfg(target_os = "linux")]
+const SCRIPT: &[u8] = b"#!/bin/sh\n";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_the_person_saved_is_where_the_next_version_looks_for_it() {
+    for (tag, one, two, saved, kept) in [
+        // The folder is called after the version, on a Mac's archive too.
+        (
+            "itch-v1",
+            &["Glasswing-1.0/play.sh", "Glasswing-1.0/a.pak"][..],
+            &["Glasswing-1.1/play.sh", "Glasswing-1.1/a.pak", "__MACOSX/Glasswing-1.1/._a.pak"][..],
+            "Glasswing-1.0/saves/one.dat",
+            &["Glasswing-1.1/a.pak", "Glasswing-1.1/play.sh", "Glasswing-1.1/saves/one.dat"][..],
+        ),
+        // It has one no longer, or has one now.
+        ("itch-v2", &["G/play.sh"], &["play.sh", "a.pak"], "G/one.dat", &["a.pak", "one.dat", "play.sh"]),
+        (
+            "itch-v3",
+            &["play.sh", "a.pak"],
+            &["G/play.sh", "G/a.pak"],
+            "one.dat",
+            &["G/a.pak", "G/one.dat", "G/play.sh"],
+        ),
+        // The same folder in both is the same one, whatever else is new.
+        (
+            "itch-v4",
+            &["bin/play.sh"],
+            &["bin/play.sh", "read.me"],
+            "bin/one.dat",
+            &["bin/one.dat", "bin/play.sh", "read.me"],
+        ),
+    ] {
+        let shop = Shop::new(tag);
+        let held = |names: &[&'static str]| names.iter().map(|name| (*name, 0o755, SCRIPT)).collect::<Vec<_>>();
+        let home = folder_of(&shop.dirs, &shop.linux(&held(one)).unwrap()).unwrap();
+        let save = home.join("game").join(saved);
+        std::fs::create_dir_all(save.parent().unwrap()).unwrap();
+        std::fs::write(&save, b"forty hours").unwrap();
+        shop.linux(&held(two)).unwrap();
+        let mut left = everything_in(&home.join("game"));
+        left.retain(|name| !name.contains("__MACOSX"));
+        assert_eq!(left, kept, "{tag}");
+        assert!(!home.join("game.replaced").exists());
+        // And once more, from there.
+        shop.linux(&held(one)).unwrap();
+        assert!(home.join("game").join(saved).is_file(), "{tag}: {:?}", everything_in(&home));
+    }
+}
+
+/// The library is told to remove the file that started the version before.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_never_takes_a_games_folder_away() {
+    let shop = Shop::with_proton("itch-replaced", "");
+    let native = shop.linux(&[("play.sh", 0o755, SCRIPT)]).unwrap();
+    let game = native.parent().unwrap().join("game");
+    std::fs::write(game.join("save.dat"), b"forty hours").unwrap();
+    let library = crumpet_fetch::library::Library::default();
+    let replaced = |old: &Path| super::super::remove_replaced(&shop.dirs, &library, shop.id, old);
+    // As on Windows, where the program itself is what is started, and the next has another name.
+    assert!(!replaced(&game.join("play.sh")) && game.join("save.dat").is_file());
+    // The next version is for Windows alone, and is somewhere else.
+    let proton = shop.set_up("t.exe", Os::Windows, b"MZ the game".to_vec()).unwrap().file.unwrap();
+    assert!(!replaced(&native) && game.join("save.dat").is_file());
+    // Removing the game removes both.
+    let entry = an_entry(shop.id, &proton, true);
+    assert!(super::super::remove_app(&shop.dirs, &library, &entry));
+    assert!(!native.parent().unwrap().exists() && !proton.parent().unwrap().exists());
+    // Another source's app of such a name removes nothing here.
+    assert!(folders_of(&shop.dirs, "github:tarn/glasswing").is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_installer_is_run_in_the_games_own_windows_and_leaves_what_was_saved() {
+    let shop = Shop::with_proton("itch-installer", INSTALLS);
+    let set_up = |name: &str, held: Vec<u8>| shop.set_up(name, Os::Windows, held).unwrap().file.unwrap();
+    // First the game's files, zipped; then the maker makes an installer.
+    let first = set_up("tide.zip", zipped(&[("Tide.exe", 0o644, b"MZ the game")]));
+    let home = crate::winrun::folder_of(&shop.dirs, &first).unwrap();
+    std::fs::write(home.join("game/save.dat"), b"forty hours").unwrap();
+    let next = set_up("setup.zip", zipped(&[("Setup.exe", 0o644, INSTALLER), ("setup-1.bin", 0o644, b"all of it")]));
+    let text = std::fs::read_to_string(&next).unwrap();
+    assert!(text.contains("Tide/Tide.exe"), "{text}");
+    assert!(std::fs::read_to_string(home.join("told")).unwrap().contains("Setup.exe /S"));
+    let left = everything_in(&home);
+    assert!(left.contains(&"game/save.dat".to_string()), "{left:?}");
+    assert!(!left.iter().any(|name| name.contains("etup")), "the installer is not kept: {left:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn what_looks_like_an_installer_and_is_the_game_is_started_beside_its_files() {
+    let shop = Shop::with_proton("itch-no-installer", "");
+    let held = |data: &'static [u8]| zipped(&[("g/Tide.exe", 0o644, INSTALLER), ("g/data.pak", 0o644, data)]);
+    let set_up = |data| shop.set_up("tide.zip", Os::Windows, held(data)).unwrap().file.unwrap();
+    let program = set_up(b"one");
+    let home = crate::winrun::folder_of(&shop.dirs, &program).unwrap();
+    let starts = || crate::winrun::started_by(&home).unwrap();
+    assert_eq!(starts(), home.join("game/g/Tide.exe"));
+    assert!(!home.join("Tide.exe").exists(), "not twice");
+    // The next version of it is the one that is started.
+    std::fs::write(home.join("game/g/save.dat"), b"forty hours").unwrap();
+    set_up(b"two");
+    assert_eq!(starts(), home.join("game/g/Tide.exe"));
+    assert_eq!(std::fs::read(home.join("game/g/data.pak")).unwrap(), b"two");
+    assert!(home.join("game/g/save.dat").is_file());
+}
+
+/// Whatever is in its place is started: also where the game was begun while it was updated.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_begun_while_its_update_was_tried_stays_as_it_was() {
+    // (The stand-in has the game's folder open from its second start on.)
+    let begins = "cd \"$WINEPREFIX/../game\" 2>/dev/null && { sleep 5 >/dev/null 2>&1 & }\ntrue\n";
+    let shop = Shop::with_proton("itch-begun", begins);
+    let held = |data: &'static [u8]| zipped(&[("Tide.exe", 0o644, INSTALLER), ("data.pak", 0o644, data)]);
+    let program = shop.set_up("tide.zip", Os::Windows, held(b"one")).unwrap().file.unwrap();
+    let home = program.parent().unwrap();
+    assert!(shop.set_up("tide.zip", Os::Windows, held(b"two")).unwrap_err().to_string().contains("Close the game"));
+    assert_eq!(crate::winrun::started_by(home), Some(home.join("game/Tide.exe")));
+    assert_eq!(std::fs::read(home.join("game/data.pak")).unwrap(), b"one");
+    assert!(!home.join("Tide.exe").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_newer_version_that_nothing_starts_leaves_the_one_that_works() {
+    let shop = Shop::with_proton("itch-nothing", INSTALLS);
+    let page = || zipped(&[("index.html", 0o644, b"<html>")]);
+    let program = shop.linux(&[("play.sh", 0o755, SCRIPT)]).unwrap();
+    let game = program.parent().unwrap().join("game");
+    let said = shop.set_up("b.zip", Os::Linux, page()).unwrap_err().to_string();
+    assert!(said.contains("the one you have stays"), "{said}");
+    assert_eq!(everything_in(&game), ["play.sh"]);
+    // The same where an installer put the older one into its Windows.
+    let program = shop.set_up("setup.exe", Os::Windows, INSTALLER.to_vec()).unwrap().file.unwrap();
+    assert!(shop.set_up("b.zip", Os::Windows, page()).is_err());
+    assert!(program.is_file() && !program.parent().unwrap().join("game").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_that_is_running_is_not_replaced() {
+    let shop = Shop::new("itch-running");
+    let program = shop.linux(&[("g/play.sh", 0o755, SCRIPT)]).unwrap();
+    let game = program.parent().unwrap().join("game");
+    let next = || shop.linux(&[("g/play.sh", 0o755, b"#!/bin/sh\n# two\n")]);
+    // One that was started from another place, and has the game's folder open.
+    let mut running = std::process::Command::new("sleep").arg("60").current_dir(game.join("g")).spawn().unwrap();
+    let refused = next().unwrap_err().to_string();
+    // And one that lies in there itself, wherever it was started from.
+    let sleep = std::fs::canonicalize("/bin/sleep").unwrap();
+    let copied = std::process::Command::new("cp").arg(&sleep).arg(game.join("sleep")).status().unwrap();
+    assert!(copied.success());
+    running.kill().unwrap();
+    running.wait().unwrap();
+    let mut inside =
+        not_while_busy(|| std::process::Command::new(game.join("sleep")).arg("60").current_dir("/").spawn()).unwrap();
+    let fresh = shop.dirs.cache.join("fresh");
+    std::fs::create_dir_all(&fresh).unwrap();
+    let begun_since = super::super::gog::put_in_place(&fresh, &game);
+    inside.kill().unwrap();
+    inside.wait().unwrap();
+    assert!(refused.contains("Close the game first"), "{refused}");
+    assert!(begun_since.unwrap_err().to_string().contains("Close the game first"));
+    assert_eq!(std::fs::read(game.join("g/play.sh")).unwrap(), SCRIPT);
+    next().unwrap();
+    assert!(std::fs::read(game.join("g/play.sh")).unwrap().ends_with(b"# two\n"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn two_apps_do_not_install_one_game_at_once() {
+    let shop = Shop::new("itch-turns");
+    let program = shop.linux(&[("play.sh", 0o755, SCRIPT)]).unwrap();
+    let home = program.parent().unwrap();
+    // While it is fetched, the other is told to install it.
+    let app = Some(ForApp { id: shop.id, here: None });
+    let mut other = None;
+    let held = Itch(zipped(&[("play.sh", 0o755, SCRIPT)]));
+    let again = |other: &mut Option<String>| {
+        if other.is_none() {
+            *other = Some(shop.linux(&[("play.sh", 0o755, b"#!/bin/sh\n# other\n")]).unwrap_err().to_string());
+        }
+        true
+    };
+    let asset = a_file("a.zip", Os::Linux);
+    carry_out(app, &held, &shop.dirs, &asset, &|_| Ok(()), &[], &mut |_, _| again(&mut other)).unwrap();
+    assert!(other.unwrap().contains("already being downloaded"));
+    assert_eq!(std::fs::read(home.join("game/play.sh")).unwrap(), SCRIPT);
+    // Its mark is not left behind.
+    assert!(super::super::remove_placed(&shop.dirs, &program));
+    assert_eq!(std::fs::read_dir(shop.dirs.applications.join("itch")).unwrap().count(), 0);
 }

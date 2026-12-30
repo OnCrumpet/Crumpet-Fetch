@@ -280,6 +280,7 @@ pub fn summary_of(host: &str) -> AppSummary {
         released: None,
         to_come: false,
         adds_to: None,
+        owned: false,
     }
 }
 

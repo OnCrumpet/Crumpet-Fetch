@@ -622,13 +622,13 @@ impl Before {
 
 /// The program a folder's launcher starts, read back from its last line as
 /// [`write_launcher_from`] writes it: `exec '<runner>' '<program>' ...`.
-fn started_by(folder: &Path) -> Option<PathBuf> {
+pub(crate) fn started_by(folder: &Path) -> Option<PathBuf> {
     launcher_words(folder).into_iter().nth(1).map(PathBuf::from)
 }
 
 /// Everything on that line: what runs the program, the program, and what it is told each
 /// time. Nothing where there is no launcher, or it is not one the store wrote.
-fn launcher_words(folder: &Path) -> Vec<String> {
+pub(crate) fn launcher_words(folder: &Path) -> Vec<String> {
     let read = || {
         let script = std::fs::read_to_string(folder.join(RUN)).ok()?;
         let mut rest = script.lines().last()?.strip_prefix("exec ")?;

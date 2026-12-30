@@ -270,8 +270,9 @@ pub struct ItchUpload {
     pub systems: ItchSystems,
     /// Part of the game, to try it by.
     pub demo: bool,
-    /// The version its maker gave the build, or itch.io's number for the build; for a file
-    /// put up by hand, which has neither, the day it was put up.
+    /// The version its maker gave the build, or itch.io's number for the build, and the day it
+    /// was put up; for a file put up by hand, which has neither, the day alone (see
+    /// `version::of_upload`).
     pub version: String,
     /// The day it was put up, as `2019-03-04`.
     pub published: String,

@@ -27,7 +27,7 @@ use crate::handoff::{self, Handoff, Link, Page};
 use crumpet_fetch::account::itch::{API, AUTHORIZE_URL};
 use crumpet_fetch::account::{ItchAccount, ItchDownload, ItchFiles, ItchGame, ItchSystems, ItchUpload};
 use crumpet_fetch::error::{Error, Result};
-use crumpet_fetch::http::{url_encode, Http};
+use crumpet_fetch::http::{naming_its_host_only, url_encode, Http};
 use crumpet_fetch::source::itch::key_of;
 use crumpet_fetch::told::{Account, Action, Told};
 use serde_json::Value;
@@ -149,6 +149,7 @@ fn unreadable() -> Error {
 pub struct InBrowser {
     asking: Asking,
     stop: Arc<AtomicBool>,
+    ran_out: Arc<AtomicBool>,
     came: mpsc::Receiver<Came>,
 }
 
@@ -165,6 +166,10 @@ impl InBrowser {
     /// Begin to wait. `done` and `refused` are what the browser is told at the end ("Signed in.
     /// You can close this page.", "Not signed in."), in the person's language.
     pub fn start(client: &str, done: &str, refused: &str) -> std::io::Result<InBrowser> {
+        InBrowser::start_for(OPEN_FOR, client, done, refused)
+    }
+
+    fn start_for(open_for: Duration, client: &str, done: &str, refused: &str) -> std::io::Result<InBrowser> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
@@ -173,8 +178,10 @@ impl InBrowser {
         let (tell, came) = mpsc::channel();
         let (stopped, state) = (stop.clone(), asking.state.clone());
         let (done, refused) = (done.to_string(), refused.to_string());
+        let ran_out = Arc::new(AtomicBool::new(false));
+        let over = ran_out.clone();
         std::thread::spawn(move || {
-            let until = Instant::now() + OPEN_FOR;
+            let until = Instant::now() + open_for;
             while !stopped.load(Ordering::SeqCst) && Instant::now() < until {
                 let Ok((stream, _)) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(100));
@@ -185,8 +192,9 @@ impl InBrowser {
                     return;
                 }
             }
+            over.store(!stopped.load(Ordering::SeqCst), Ordering::SeqCst);
         });
-        Ok(InBrowser { asking, stop, came })
+        Ok(InBrowser { asking, stop, ran_out, came })
     }
 
     /// The page to open in the browser.
@@ -197,6 +205,11 @@ impl InBrowser {
     /// What the browser came back with, once it has.
     pub fn take(&self) -> Option<Came> {
         self.came.try_recv().ok()
+    }
+
+    /// Has the waiting ended because its time was over? The sign-in is then to be started anew.
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::SeqCst)
     }
 
     /// The key for the account, to be kept as `secrets::ITCH`. Asks itch.io: call it off the
@@ -260,6 +273,9 @@ pub struct PhoneWords {
     pub send: String,
     /// "Sent. Look at your TV."
     pub done: String,
+    /// Said above the box where something else was sent: "That is not the code. Copy the one
+    /// itch.io shows, and paste it here."
+    pub not_it: String,
 }
 
 /// A sign-in on a phone, waited for by a TV; dropping it stops the waiting.
@@ -282,10 +298,15 @@ impl OnPhone {
 
     /// The same, at this one address of the device's.
     pub fn start_on(ip: IpAddr, client: &str, words: PhoneWords) -> std::io::Result<OnPhone> {
+        OnPhone::start_for(handoff::OPEN_FOR, ip, client, words)
+    }
+
+    fn start_for(open_for: Duration, ip: IpAddr, client: &str, words: PhoneWords) -> std::io::Result<OnPhone> {
         let asking = Asking::new(client, OUT_OF_BAND.to_string())?;
-        let link = Link { address: asking.address(), label: words.link };
+        let fits = |sent: &str| typed_code(sent).is_some();
+        let link = Link { address: asking.address(), label: words.link, fits, not_it: words.not_it };
         let page = Page { what: words.what, send: words.send, done: words.done, sealed: false };
-        Ok(OnPhone { asking, page: handoff::start_with_link(ip, page, link)? })
+        Ok(OnPhone { asking, page: handoff::start_with_link_for(ip, page, link, open_for)? })
     }
 
     /// What to draw as a code to scan, and to write beside it.
@@ -298,7 +319,13 @@ impl OnPhone {
         self.asking.address()
     }
 
-    /// The code, once one was sent. What cannot be one is passed over: the page stays, and
+    /// Has the page stopped answering because its time was over? The sign-in is then to be
+    /// started anew.
+    pub fn ran_out(&self) -> bool {
+        self.page.ran_out()
+    }
+
+    /// The code, once one was sent. What cannot be one never gets here: the phone is told, and
     /// the right one can still be sent.
     pub fn take(&self) -> Option<String> {
         std::iter::from_fn(|| self.page.take()).find_map(|sent| typed_code(&sent))
@@ -333,9 +360,11 @@ fn ask(http: &dyn Http, key: &str, address: &str) -> Result<Value> {
     if !key_ok(key) {
         return Err(sign_in_first());
     }
-    let answer = http.get_signed(&format!("{API}{address}"), &format!("Bearer {key}")).map_err(|e| match e {
+    // (An address may have the number of what the person bought in it.)
+    let address = format!("{API}{address}");
+    let answer = http.get_signed(&address, &format!("Bearer {key}")).map_err(|e| match e {
         Error::Status { code: 401, .. } => sign_in_first(),
-        other => other,
+        other => naming_its_host_only(other, &address),
     })?;
     let said: Value = serde_json::from_str(&answer).map_err(|_| unreadable())?;
     // (itch.io says some of its refusals in an answer like any other.)
@@ -468,11 +497,13 @@ fn upload(said: &Value) -> Option<ItchUpload> {
     let build = &said["build"];
     let published = [&build["created_at"], &said["created_at"]].into_iter().map(day).find(|day| !day.is_empty());
     let published = published.unwrap_or_default();
-    let version = match (text(&build["user_version"], 60), build["version"].as_u64()) {
+    // (With the day, by which an update is told: see `version::offers_newer`.)
+    let called = match (text(&build["user_version"], 60), build["version"].as_u64()) {
         (own, _) if !own.is_empty() => own,
         (_, Some(number)) => format!("build {number}"),
-        _ => published.clone(),
+        _ => String::new(),
     };
+    let version = crumpet_fetch::version::of_upload(&called, &published);
     let found = ItchUpload {
         id: said["id"].as_u64().filter(|id| *id > 0)?,
         file: text(&said["filename"], 200),
@@ -514,7 +545,7 @@ pub fn file_address(http: &dyn Http, key: &str, file: &ItchDownload) -> Result<S
         Error::Status { code: 400 | 403 | 404, .. } => Told::new("itch.io doesn't give this file to your account.")
             .detail("The game may have to be bought first, or its maker took the file down. Its page on itch.io says which.")
             .into(),
-        other => other,
+        other => naming_its_host_only(other, &address),
     })?;
     let fine = leads.starts_with("https://") && leads.len() <= 4000 && !leads.chars().any(char::is_whitespace);
     fine.then_some(leads).ok_or_else(unreadable)

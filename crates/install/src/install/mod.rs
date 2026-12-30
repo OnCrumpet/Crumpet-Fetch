@@ -614,11 +614,13 @@ fn execute_step(
             // of sorts, and is not written to the log.)
             Some(bought) => {
                 let address = crumpet_fetch_accounts::store_account::file_address(http, &bought)?;
-                http.download_resuming(&address, &staged, progress)?
+                crumpet_fetch::http::download_signed(http, &address, &staged, progress)?
             }
             // The same with itch.io, for the account that signed in.
             None => match crumpet_fetch::account::ItchDownload::read(&asset.url) {
-                Some(file) => http.download_resuming(&itch::address_of(http, &file)?, &staged, progress)?,
+                Some(file) => {
+                    crumpet_fetch::http::download_signed(http, &itch::address_of(http, &file)?, &staged, progress)?
+                }
                 None => http.download_resuming(&asset.url, &staged, progress)?,
             },
         },

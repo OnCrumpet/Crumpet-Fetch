@@ -447,6 +447,7 @@ impl Itch {
             owned.as_ref().map(|game| line(&game.title, 120)),
         ])?;
         let mut app = AppSummary::new(AppId::new(SourceKind::Itch, key), name);
+        app.owned = owned.is_some();
         app.summary = first([
             listed.as_ref().map(|game| game.about.clone()),
             owned.as_ref().map(|game| line(&game.about, 300)),
@@ -586,16 +587,7 @@ impl Source for Itch {
             mine.owned.iter().filter(named).take(limit.clamp(1, ROW)).cloned().collect()
         };
         let keys: Vec<&str> = found.iter().map(|game| game.key.as_str()).collect();
-        // (Its page may be gone from itch.io, which still owes the person the game: found by
-        // its name all the same, and taken to be for adults, since nothing says it is not.)
-        let one = |key: &str| -> Vec<AppSummary> {
-            let unread = || {
-                let mut app = self.put_together(key, None)?;
-                app.adult = true;
-                Some(app)
-            };
-            self.summary(key).ok().or_else(unread).into_iter().collect()
-        };
+        let one = |key: &str| -> Vec<AppSummary> { self.summary(key).into_iter().collect() };
         Ok(super::read_lists(&keys, one).into_iter().flatten().collect())
     }
 
@@ -693,13 +685,26 @@ impl Source for Itch {
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
         let gone = || Error::NotFound(format!("itch.io has no game under \"{key}\"."));
-        let data = self.data(key)?;
-        let mut app = self.put_together(key, Some(&data)).ok_or_else(gone)?;
+        let data = match self.data(key) {
+            Ok(data) => Some(data),
+            // (Its page may be gone from itch.io, which still owes the person the game.)
+            Err(_) if self.owned(key).is_some() => None,
+            Err(other) => return Err(other),
+        };
+        let mut app = self.put_together(key, data.as_ref()).ok_or_else(gone)?;
+        // Its tags could not be read, and nothing else says that it is not for adults.
+        app.adult |= data.is_none();
         if self.platform.runs_windows() {
             let only_windows = self.systems(key, &[]).is_some_and(|(on, html)| on.windows && !on.linux && !html);
             app.warning = only_windows.then(|| ON_LINUX.to_string());
         }
         Ok(app)
+    }
+
+    /// (Only what itch.io answered: of a game whose page cannot be read, no price is known.)
+    fn prices(&self, keys: &[String]) -> Vec<(String, Option<String>, Option<Discount>)> {
+        let said = |key: &String| self.data(key).ok().map(|data| (key.clone(), data.price, data.discount));
+        keys.iter().filter_map(said).collect()
     }
 
     fn about(&self, key: &str) -> Result<Option<String>> {
