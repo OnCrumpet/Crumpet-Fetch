@@ -268,6 +268,11 @@ esac
 "#;
         std::fs::write(&reg, said).unwrap();
         std::fs::set_permissions(&reg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // (A program another test starts just now may hold the file open for a moment.)
+        let busy = |e: std::io::Error| e.kind() == std::io::ErrorKind::ExecutableFileBusy;
+        while std::process::Command::new(&reg).output().is_err_and(busy) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         reg
     }
 

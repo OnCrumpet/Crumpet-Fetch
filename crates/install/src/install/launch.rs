@@ -805,6 +805,8 @@ pub fn launch_with(path: &Path, args: &[String]) -> Result<()> {
 }
 
 /// Start a game another program installed, the way `crumpet_fetch::elsewhere::start` says.
+/// On Windows this may wait for the person to answer Windows' question whether a program
+/// may have administrator rights: not to be waited for by an interface.
 pub fn launch_through(start: &crumpet_fetch::elsewhere::Start) -> Result<()> {
     use crumpet_fetch::elsewhere::Start;
     use std::process::{Command, Stdio};
@@ -816,10 +818,87 @@ pub fn launch_through(start: &crumpet_fetch::elsewhere::Start) -> Result<()> {
             if let Some(folder) = folder {
                 command.current_dir(folder);
             }
-            command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
-            Ok(())
+            command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+            match command.spawn() {
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(WANTS_ADMINISTRATOR) => {
+                    asked_of_windows(program, args, folder.as_deref())
+                }
+                started => Ok(started.map(drop)?),
+            }
         }
     }
+}
+
+/// Windows' number for "this program wants administrator rights" (ERROR_ELEVATION_REQUIRED).
+/// A program is not started by another one then: only Windows' shell asks the person.
+const WANTS_ADMINISTRATOR: i32 = 740;
+
+/// Start a program as a press on it in Explorer would, where Windows asks the person if it
+/// may have the rights it wants. (Explorer itself, which opens files here, takes neither
+/// words for a program nor a folder to start it in.)
+/// [Written from Microsoft's documentation of ShellExecuteW. Built for Windows, not run there.]
+#[cfg(windows)]
+fn asked_of_windows(program: &Path, args: &[String], folder: Option<&Path>) -> Result<()> {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null;
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            window: *const c_void,
+            verb: *const u16,
+            file: *const u16,
+            words: *const u16,
+            folder: *const u16,
+            show: i32,
+        ) -> *const c_void;
+    }
+    const SHOWN: i32 = 1;
+    const SAID_NO: i32 = 1223;
+    let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (file, words) = (wide(program.as_os_str()), wide(OsStr::new(&on_one_line(args))));
+    let folder = folder.map(|folder| wide(folder.as_os_str()));
+    let folder = folder.as_ref().map_or(null(), |folder| folder.as_ptr());
+    // SAFETY: each text ends in a zero and outlives the call, and the rest may be null.
+    let said = unsafe { ShellExecuteW(null(), null(), file.as_ptr(), words.as_ptr(), folder, SHOWN) };
+    // (What it answers is a number: above 32 it did.)
+    if said as usize > 32 {
+        return Ok(());
+    }
+    match std::io::Error::last_os_error() {
+        e if e.raw_os_error() == Some(SAID_NO) => Err(Error::Cancelled),
+        e => Err(e.into()),
+    }
+}
+
+#[cfg(not(windows))]
+fn asked_of_windows(_: &Path, _: &[String], _: Option<&Path>) -> Result<()> {
+    Err(Error::Cancelled)
+}
+
+/// Words as one line that a program on Windows takes apart into the same words: one with a
+/// space in it, or with nothing, goes in quotes, and a quote in one gets a backslash.
+#[cfg(any(windows, test))]
+fn on_one_line(args: &[String]) -> String {
+    let word = |arg: &String| {
+        if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+            return arg.clone();
+        }
+        let (mut quoted, mut slashes) = (String::from('"'), 0);
+        for letter in arg.chars() {
+            // (Backslashes are themselves, but for those that stand before a quote.)
+            match letter {
+                '\\' => slashes += 1,
+                '"' => quoted.extend(std::iter::repeat_n('\\', std::mem::take(&mut slashes) + 1)),
+                _ => slashes = 0,
+            }
+            quoted.push(letter);
+        }
+        quoted.extend(std::iter::repeat_n('\\', slashes));
+        quoted.push('"');
+        quoted
+    };
+    args.iter().map(word).collect::<Vec<_>>().join(" ")
 }
 
 /// Open a file or folder with the desktop's default handler. A `steam://` address
@@ -933,6 +1012,15 @@ mod tests {
         }
         let _ = std::fs::remove_file(one);
         let _ = std::fs::remove_file(other);
+    }
+
+    #[test]
+    fn words_go_to_a_program_on_windows_as_they_are() {
+        let line = |args: &[&str]| on_one_line(&args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+        assert_eq!(line(&["--exec=launch WoW", "-b"]), r#""--exec=launch WoW" -b"#);
+        assert_eq!(line(&[r"/path=C:\Games\", "", r"C:\Old Games\"]), r#"/path=C:\Games\ "" "C:\Old Games\\""#);
+        // One word stays one, whatever is in it.
+        assert_eq!(line(&[r#"a" --b"#, r#"c\"d"#]), r#""a\" --b" "c\\\"d""#);
     }
 
     /// The reason a tool gives as it stops is told, however much it printed before.
