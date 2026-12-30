@@ -2151,8 +2151,14 @@ pub fn lists_ahead(host: &dyn Host) -> bool {
 /// that it is not taken for what the install failed of. (dnf and zypper look for newer lists themselves;
 /// for Arch see [`lists_ahead`].)
 pub(crate) fn fresh_lists_first(host: &dyn Host, command: &[&str], now: u64) -> Option<&'static str> {
-    const APT: &str = "umask 022; apt-get -o DPkg::Lock::Timeout=120 update 2>&1; "; // (not shown)
-    const APK: &str = "umask 022; { apk update && touch /var/cache/apk; } 2>&1; "; // (not shown)
+    // (apt waits for others where it installs, not where it fetches the lists: a new Ubuntu
+    // fetches them by itself in its first minutes. So it is asked again for up to two
+    // minutes while the lists' own lock is held, by the kernel's list of locks: see
+    // `apt_lock_held`. Any other failure is not waited on.) [Tried with apt 2.8.]
+    const APT: &str = "i=0; until apt-get update 2>&1; do [ $i -lt 40 ] && \
+        grep -qs \":$(stat -c %i /var/lib/apt/lists/lock) 0 EOF\" /proc/locks || break; \
+        i=$((i+1)); sleep 3; done; "; // (not shown)
+    const APK: &str = "{ apk update && touch /var/cache/apk; } 2>&1; "; // (not shown)
     let is_list: fn(&str) -> bool;
     let (folder, stamp, text) = match command {
         ["apt-get", "install", ..] => {
@@ -6752,7 +6758,7 @@ esac
         let mut host = FakeHost::default().file(lists, "");
         host.modified.insert(lists.to_string(), now - 60);
         let text = fresh_lists_first(&host, &install, now).expect("there are none, however new the folder");
-        assert!(text.ends_with(" update 2>&1; "), "{text}");
+        assert!(text.contains("apt-get update 2>&1; "), "{text}");
         let mut host = host.file(&format!("{lists}/archive.ubuntu.com_main_binary-amd64_Packages"), "Package: x");
         assert_eq!(fresh_lists_first(&host, &install, now), None, "fetched a minute ago");
         host.modified.insert(lists.to_string(), now - 90_000);
@@ -6761,7 +6767,51 @@ esac
         assert_eq!(fresh_lists_first(&host, &install, now), None, "looked at a minute ago, with nothing newer");
         assert_eq!(fresh_lists_first(&host, &["apt-get", "remove", "-y", "flatpak"], now), None);
         assert_eq!(fresh_lists_first(&host, &["pacman", "-S", "flatpak"], now), None);
-        assert!(fresh_lists_first(&host, &["apk", "add", "flatpak"], now).is_some());
+        // postmarketOS's, whose folder is there from the start.
+        let (apk, lists) = (["apk", "add", "flatpak"], "/var/cache/apk");
+        let mut host = FakeHost::default().file(lists, "");
+        host.modified.insert(lists.to_string(), now - 60);
+        assert!(fresh_lists_first(&host, &apk, now).unwrap().contains("apk update"), "there are none");
+        let mut host = host.file(&format!("{lists}/APKINDEX.b7dd6be9.tar.gz"), "x");
+        assert_eq!(fresh_lists_first(&host, &apk, now), None, "fetched a minute ago");
+        host.modified.insert(lists.to_string(), now - 90_000);
+        assert!(fresh_lists_first(&host, &apk, now).is_some(), "more than a day old");
+    }
+
+    /// A new Ubuntu fetches its lists by itself in its first minutes, and apt gives up at once
+    /// where another holds them. Waited for that alone: not for a source that is broken.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_lists_are_waited_for_while_another_fetches_them() {
+        let dir = std::env::temp_dir().join(format!("bilby-lists-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let here = |name: &str| dir.join(name).display().to_string();
+        // It fails, and as it fails the third time the other one lets go; then it ends well.
+        let apt = "#!/bin/sh\ncd \"$(dirname \"$0\")\"\n[ -e free ] && exit 0\necho x >> tried\n\
+            [ $(wc -l < tried) -lt 3 ] || touch free\nexit 100\n";
+        crate::test_program::a_program(&dir.join("apt-get"), apt);
+        std::fs::write(dir.join("lock"), "").unwrap();
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(dir.join("lock")).unwrap());
+        let text = fresh_lists_first(&FakeHost::default(), &["apt-get", "install", "-y", "flatpak"], 0).unwrap();
+        let text = text
+            .replace("/var/lib/apt/lists/lock", &here("lock"))
+            .replace("/proc/locks", &here("locks"))
+            .replace("sleep 3", ":")
+            .replace("apt-get", &here("apt-get"));
+        let tries = |locks: String| {
+            let _ = std::fs::remove_file(dir.join("tried"));
+            let _ = std::fs::remove_file(dir.join("free"));
+            std::fs::write(dir.join("locks"), locks).unwrap();
+            let run = std::process::Command::new("sh").args(["-c", &format!("{text}echo on")]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&run.stdout), "on\n", "it goes on whatever came of it");
+            std::fs::read_to_string(dir.join("tried")).unwrap().lines().count()
+        };
+        assert_eq!(tries(format!("1: POSIX  ADVISORY  WRITE 812 fd:01:{inode} 0 EOF\n")), 3);
+        assert_eq!(tries(format!("1: POSIX  ADVISORY  WRITE 812 fd:01:{inode}7 0 EOF\n")), 1, "another file's");
+        std::fs::remove_file(dir.join("lock")).unwrap();
+        assert_eq!(tries("1: POSIX  ADVISORY  WRITE 812 fd:01:9 0 EOF\n".to_string()), 1, "there is no lock");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// apt ends well when it reached no server; and openSUSE's and Alpine's lists have an

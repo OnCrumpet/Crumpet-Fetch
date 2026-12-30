@@ -211,12 +211,14 @@ pub fn to_install(platform: &Platform, helper: Helper) -> Vec<AppId> {
 /// An install started without it fails with the same in its error
 /// ([`Action::InstallFirst`](crumpet_fetch::told::Action), or `Install`).
 pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option<First> {
-    let python = || match platform.os == Os::Linux && crate::winrun::python(dirs).is_none() {
-        true => {
-            Some(First { name: "Python".to_string(), any: to_install(platform, Helper::Python), ..First::default() })
-        }
-        false => None,
+    let python = |missing: bool| {
+        (missing && platform.os == Os::Linux).then(|| First {
+            name: "Python".to_string(),
+            any: to_install(platform, Helper::Python),
+            ..First::default()
+        })
     };
+    let for_windows = |url: &str| crumpet_fetch::gog_titles::parts_of(url).is_some_and(|(_, os)| os == "windows");
     match option.plan.action {
         Action::OpenLauncher => {
             let (program, _) = crumpet_fetch::launchers::asked_in(&option.asset.url)?;
@@ -229,8 +231,11 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
                 ..First::default()
             })
         }
-        Action::WindowsApp if crate::winrun::find_runner(dirs).is_none() => python(),
-        Action::EpicGame => python(),
+        Action::WindowsApp | Action::AmazonGame => python(crate::winrun::lacks_python(dirs)),
+        // (Its build for Linux needs none.)
+        Action::GogGame if for_windows(&option.asset.url) => python(crate::winrun::lacks_python(dirs)),
+        // (Legendary, which fetches it, is a Python program of its own.)
+        Action::EpicGame => python(crate::winrun::python(dirs).is_none()),
         Action::AiModel if crate::ai_models::Jan::here(dirs).is_none() => Some(jan(platform.os)),
         // (Whether PocketPal AI is on an Android is known once it is asked to open.)
         _ => None,
@@ -409,6 +414,53 @@ mod tests {
         let linux = mint.linux.as_mut().unwrap();
         (linux.snap, linux.distro) = (false, "Linux Mint 22".to_string());
         assert!(to_install(&mint, Helper::Snapd).is_empty());
+    }
+
+    /// What runs programs for Windows needs Python, and a client hears of it beforehand.
+    #[test]
+    #[cfg(unix)]
+    fn python_is_asked_for_before_what_cannot_be_set_up_without_it() {
+        use crumpet_fetch::model::Asset;
+        let root = std::env::temp_dir().join(format!("bilby-needs-python-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut dirs =
+            Dirs { applications: root.join("apps"), programs: vec![root.join("bin")], ..Dirs::for_current_user() };
+        std::fs::create_dir_all(&dirs.programs[0]).unwrap();
+        let linux = Platform::preset("linux-x64-debian").unwrap();
+        let asked = |dirs: &Dirs, platform: &Platform, action: Action, url: &str| {
+            let info = crumpet_fetch::asset::classify("setup.exe").unwrap();
+            let asset = Asset { name: "setup.exe".to_string(), url: url.to_string(), ..Asset::default() };
+            let mut plan = crumpet_fetch::plan::plan(&asset, &info, platform);
+            plan.action = action;
+            let verdict = crumpet_fetch::compat::evaluate(&info, platform);
+            first(platform, dirs, &InstallOption { asset, info, verdict, plan }).map(|first| first.any[0].to_string())
+        };
+        let gog = |os: &str| crumpet_fetch::gog_titles::name_of(9, os);
+        let all = |dirs: &Dirs, platform: &Platform| {
+            [
+                asked(dirs, platform, Action::WindowsApp, ""),
+                asked(dirs, platform, Action::AmazonGame, ""),
+                asked(dirs, platform, Action::EpicGame, ""),
+                asked(dirs, platform, Action::GogGame, &gog("windows")),
+                asked(dirs, platform, Action::GogGame, &gog("linux")),
+            ]
+        };
+        let python = || Some("apt:python3".to_string());
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), python(), None]);
+        assert!(all(&dirs, &Platform::preset("windows-x64").unwrap()).iter().all(Option::is_none));
+        // The store's own copy of what runs them is a Python program too; a system's own is
+        // that system's to keep whole, but what fetches Epic's games is not.
+        let own = dirs.applications.join("Windows/.runner");
+        std::fs::create_dir_all(&own).unwrap();
+        crate::test_program::a_program(&own.join("umu-run"), "#!/usr/bin/env python3\n");
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), python(), None]);
+        std::fs::remove_dir_all(&own).unwrap();
+        crate::test_program::a_program(&dirs.programs[0].join("umu-run"), "#!/usr/bin/env python3\n");
+        assert_eq!(all(&dirs, &linux), [None, None, python(), None, None]);
+        std::fs::write(dirs.programs[0].join("python3"), "").unwrap();
+        assert!(all(&dirs, &linux).iter().all(Option::is_none));
+        dirs.programs.clear();
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

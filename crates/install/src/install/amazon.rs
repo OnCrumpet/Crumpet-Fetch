@@ -39,6 +39,11 @@ pub fn carry_out(
         .ok_or_else(|| Error::Unsupported("That is not a game from an Amazon library.".into()))?;
     let kept = amazon_account::lent().ok_or_else(crate::said::sign_in_to_amazon)?;
     let through_proton = cfg!(target_os = "linux");
+    // (Said before the game is fetched. Fetching what runs it asks for no Python: the game
+    // was called set up, and nothing could start it.)
+    if through_proton && crate::winrun::lacks_python(dirs) {
+        return Err(crate::said::windows_needs_python());
+    }
     let runner = match (through_proton, crate::winrun::find_runner(dirs)) {
         (false, _) => None,
         (true, Some(runner)) => Some(runner),
@@ -108,6 +113,13 @@ mod tests {
         let said = carry_out(&NoNet, &dirs, &asset, &mut |_, _| true).unwrap_err().to_string();
         assert!(said.contains("Sign in to Amazon"), "{said}");
         amazon_account::lend(KEPT.to_string());
+        // Fetched for an earlier game, on a device without Python: nothing could start with it.
+        let its_own = std::fs::read_to_string(runner.join("umu-run")).unwrap();
+        crate::test_program::a_program(&runner.join("umu-run"), "#!/usr/bin/env python3\n");
+        let told = carry_out(&NoNet, &Dirs { programs: Vec::new(), ..dirs.clone() }, &asset, &mut |_, _| true);
+        let python = crumpet_fetch::told::Action::Install(crumpet_fetch::told::Helper::Python);
+        assert_eq!(told.unwrap_err().told("").action, python);
+        crate::test_program::a_program(&runner.join("umu-run"), &its_own);
         let done = carry_out(&NoNet, &dirs, &asset, &mut |_, _| true).unwrap();
         amazon_account::take_back();
         let program = done.file.unwrap();

@@ -2077,6 +2077,18 @@ mod tests {
         )
         .unwrap();
         assert!(repos.summary("vlc").is_ok() && repos.summary("flatpak").is_err());
+        // postmarketOS's, the same way.
+        let mut phone = Platform::preset("linux-x64-debian").unwrap();
+        phone.linux.as_mut().unwrap().family = crate::platform::LinuxFamily::Alpine;
+        std::fs::create_dir_all(dir.join("apk")).unwrap();
+        let apk = |cache: &str| {
+            SystemRepos::new(
+                Backend::Apk { cache_dir: dir.join(cache), installed: dir.join("installed") },
+                phone.clone(),
+            )
+        };
+        assert!(apk("apk").available_on(&phone) && !apk("gone").available_on(&phone));
+        assert_eq!(apk("apk").summary("flatpak").unwrap().id.to_string(), "apk:flatpak");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

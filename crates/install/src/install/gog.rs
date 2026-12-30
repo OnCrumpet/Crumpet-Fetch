@@ -102,6 +102,9 @@ pub fn carry_out(
     let (id, os) =
         parts_of(&asset.url).ok_or_else(|| Error::Unsupported("That is not a game from a GOG library.".to_string()))?;
     let access = gog_account::lent().ok_or_else(crate::said::sign_in_to_gog)?;
+    if os == "windows" && !only_saved && cfg!(target_os = "linux") && crate::winrun::lacks_python(dirs) {
+        return Err(crate::said::windows_needs_python()); // Before many gigabytes, not after.
+    }
     // Extra content goes into the game it is for, which has to be here already:
     // said before anything is fetched, not after.
     let game = game_of(&asset.url);
