@@ -129,7 +129,10 @@ fn mame_is_never_handed_what_it_takes_for_something_else() {
     let starts = |on: On, file: &str| {
         let game = game(&games, file, b"");
         let start = device.here(on).start_on(Some(on), &Kept::default(), &game, true);
-        assert!(start.is_ok() || matches!(start, Err(Missing::Program { .. } | Missing::Unread { .. })));
+        if let Err(why) = &start {
+            // (It is not for its ending that MAME does not start it.)
+            assert!(!why.words().contains(".zip"), "{}", why.words());
+        }
         start.is_ok()
     };
     for on in [On::Linux, On::Windows] {
@@ -141,6 +144,9 @@ fn mame_is_never_handed_what_it_takes_for_something_else() {
     // The system's own names for something, which each has its way to write.
     assert!(!starts(On::Linux, "$HOME/arcade/tide.zip") && starts(On::Windows, "$HOME/arcade/tide.zip"));
     assert!(!starts(On::Windows, "%TEMP%/arcade/tide.zip") && starts(On::Linux, "%TEMP%/arcade/tide.zip"));
+    // The same where RetroArch is here, and has no core for it.
+    device.program("bin/retroarch");
+    assert!(!starts(On::Linux, "arcade/-createconfig.zip"));
 }
 
 #[test]
@@ -248,6 +254,16 @@ fn a_list_that_names_itself_over_and_over_is_read_once() {
         2000
     );
     assert!(begun.elapsed() < std::time::Duration::from_secs(20), "{:?}", begun.elapsed());
+}
+
+#[test]
+fn a_file_that_is_missing_is_named_once() {
+    let device = Device::new("once");
+    let games = Folder::new("once-games");
+    device.program("bin/duckstation-qt");
+    let tracks = b"FILE \"d.bin\" BINARY\n  TRACK 01 MODE2/2352\nFILE \"d.bin\" BINARY\n  TRACK 02 AUDIO\nFILE \"e.bin\" BINARY\n";
+    let tide = game(&games, "psx/Tide.cue", tracks);
+    assert_eq!(device.start(&tide).unwrap_err().words(), "Files of this game are missing: d.bin, e.bin.");
 }
 
 #[test]
