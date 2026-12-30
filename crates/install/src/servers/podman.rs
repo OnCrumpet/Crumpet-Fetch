@@ -864,7 +864,7 @@ for one in *; do if [ -f "$one/app.json" ] || [ -f "$one/doing.json" ]; then ech
                 // (Set up on data from an earlier time, and it does not come up: what stays is
                 // that data as it was, and not what this version made of it.)
                 if let Mended::Stuck(_) = self.mend_now(id, &mut |_| true)? {
-                    journal::note("It never came up, so its data is as it was before."); // (not shown)
+                    journal::note("It never came up. Its data is as it was before it was set up again, without what was added since."); // (not shown)
                     self.take_away(&doing)?;
                 }
                 return Ok(());

@@ -205,7 +205,7 @@ fn at(catalog: &Catalog, place: &dyn Place, words: &[&str]) -> Result<(), String
                     let next = match earlier {
                         true => format!("\"server back {id}\" goes back to the version before."),
                         false => {
-                            format!("\"server remove {id}\" removes it. Data it had from before stays as it was then.")
+                            format!("\"server remove {id}\" removes it. Data it had from before stays as it was then, without what was added since.")
                         }
                     };
                     Err(Error::Unsupported(format!("It does not run. {next} {why}")))

@@ -226,6 +226,13 @@ impl Pretend {
         }
     }
 
+    /// The power went in the middle of its update, and the new version does not come up.
+    pub fn cut_off(&self, id: &str) {
+        if let Some(found) = self.made().apps.get_mut(id) {
+            found.unfinished = true;
+        }
+    }
+
     /// It does not answer any more, or does again.
     pub fn away(&self, away: bool) {
         self.made().away = away;
@@ -334,14 +341,24 @@ impl Place for Pretend {
             found.before = None;
         })
     }
-    fn mend(&self, _: &str, _: Tell) -> Result<Mended> {
-        Ok(Mended::Nothing)
+    fn mend(&self, id: &str, tell: Tell) -> Result<Mended> {
+        let before = self.made().apps.get_mut(id).filter(|found| found.unfinished).map(|found| {
+            found.unfinished = false;
+            found.before.clone().unwrap_or_default()
+        });
+        let why = "It stopped."; // (not shown)
+        match before {
+            Some(before) => self.go_back(id, &before, tell).map(|_| Mended::WentBack(why.into())),
+            None => Ok(Mended::Nothing),
+        }
     }
     fn share(&self, id: &str, shared: bool, _: Tell) -> Result<Installed> {
         self.answers()?;
         let changed = self.change(id, |found| found.installed.shared = shared)?;
         match std::mem::take(&mut self.made().wants_password) {
-            true => Err(Told::new("Your password on that computer is needed for this.").action(Action::Password).into()),
+            true => {
+                Err(Told::new("Your password on that computer is needed for this.").action(Action::Password).into())
+            }
             false => Ok(changed),
         }
     }
