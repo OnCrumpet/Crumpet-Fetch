@@ -473,7 +473,7 @@ fn execute_step(
     }
     if plan.action == Action::BuildFromAur {
         let name = asset.name.split_whitespace().next().unwrap_or(&asset.name);
-        return aur::carry_out(&crate::os::RealHost, http, dirs, name, false, progress);
+        return aur::carry_out(&crate::os::RealHost, http, dirs, name, &[], progress);
     }
     // A GOG game's installer for another system, only saved: fetched the same way.
     if plan.action == Action::Reveal && gog::parts_of(&asset.url).is_some() {
