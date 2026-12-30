@@ -97,6 +97,27 @@ pub struct Everything {
 /// Reads many files, and with `going` asks the stores for names: call it away from the thread
 /// that draws. (First with a `going` that says no at once, for what is known already.)
 pub fn everything(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) -> Everything {
+    let Found { copies, own, unread } = found(places, catalog, going);
+    let mut all = Everything { games: joined(copies), own, unread };
+    if catalog.parental.family_mode {
+        for_the_family(&mut all, places.library, catalog);
+    }
+    all
+}
+
+/// Every copy of them, before one game is made of those that are the same.
+#[derive(Debug, Clone, Default)]
+pub struct Found {
+    pub copies: Vec<Copy>,
+    /// As in [`Everything`].
+    pub own: retro::Shelf,
+    pub unread: Vec<(Launcher, PathBuf)>,
+}
+
+/// What [`everything`] makes its list of, by the switches and not by Family mode: for a client
+/// that adds what it alone knows, asks the stores themselves what is for adults, or shows
+/// those games once the PIN is given.
+pub fn found(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) -> Found {
     let off = |source: SourceKind| catalog.disabled.contains(&source);
     let made_up = catalog.is_made_up();
     // (Nothing of this device is shown in the demo.)
@@ -112,11 +133,7 @@ pub fn everything(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) 
     found.extend(retro::copies(&own, places.retroarch.filter(|_| !made_up)));
     let theirs = places.elsewhere.map(|places| catalog.games_elsewhere(places)).unwrap_or_default();
     found.extend(theirs.copies);
-    let mut all = Everything { games: joined(found), own, unread: theirs.unread };
-    if catalog.parental.family_mode {
-        for_the_family(&mut all, places.library, catalog);
-    }
-    all
+    Found { copies: found, own, unread: theirs.unread }
 }
 
 /// Leaves out what is known to be for adults, or, with an age chosen, for nobody knows whom.
@@ -150,6 +167,29 @@ pub fn everything_here(
     here: &Here,
     going: &dyn Fn() -> bool,
 ) -> Everything {
+    with_places_here(catalog, dirs, library, kept, here, |places| everything(places, catalog, going))
+}
+
+/// [`found`] on this device, likewise.
+pub fn found_here(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    library: &Library,
+    kept: &Kept,
+    here: &Here,
+    going: &dyn Fn() -> bool,
+) -> Found {
+    with_places_here(catalog, dirs, library, kept, here, |places| found(places, catalog, going))
+}
+
+fn with_places_here<T>(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    library: &Library,
+    kept: &Kept,
+    here: &Here,
+    then: impl FnOnce(&Places) -> T,
+) -> T {
     let made_up = catalog.is_made_up();
     let roots = if made_up { Vec::new() } else { steam::roots(catalog.platform.os) };
     let steamid = library.steam.as_ref().map(|account| account.steamid.clone()).filter(|id| !id.is_empty());
@@ -174,7 +214,7 @@ pub fn everything_here(
         retroarch: here.retroarch.as_ref(),
         elsewhere: theirs.as_ref(),
     };
-    everything(&places, catalog, going)
+    then(&places)
 }
 
 /// The stores' copies, for [`copies`]: `going` is asked for each store.
@@ -456,6 +496,10 @@ mod tests {
         }
 
         fn everything(&self, catalog: &Catalog, going: bool) -> Everything {
+            self.with_places(|places| everything(places, catalog, &|| going))
+        }
+
+        fn with_places<T>(&self, then: impl FnOnce(&Places) -> T) -> T {
             let places = Places {
                 steam: Some(&self.steam),
                 gog: None,
@@ -471,7 +515,7 @@ mod tests {
                 retroarch: None,
                 elsewhere: None,
             };
-            everything(&places, catalog, &|| going)
+            then(&places)
         }
     }
 
@@ -507,6 +551,9 @@ mod tests {
         catalog.parental = Policy { family_mode: true, ..Policy::default() };
         assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Moss", "Orchard"]);
         assert_eq!(home.everything(&catalog, true).own.games.len(), 1);
+        // A client that finds out for itself, or covers them, has them all.
+        let all = home.with_places(|places| found(places, &catalog, &|| true));
+        assert_eq!((joined(all.copies).len(), all.own.games.len()), (7, 2));
         // Nobody says for whom Moss is. Kite is here already.
         catalog.parental.up_to_age = Some(12);
         assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Orchard"]);
