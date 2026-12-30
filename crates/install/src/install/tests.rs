@@ -2743,3 +2743,17 @@ fn a_list_that_could_not_be_fetched_is_not_blamed_for_everything() {
     assert_eq!(run("E: Unable to locate package flatpak"), offline);
     assert_ne!(run("E: Unmet dependencies"), offline);
 }
+
+/// Another install at work is waited for, and one that changes the system is known as that
+/// with all that stands around it: Cancel must not stop it half way.
+#[test]
+fn a_package_waits_for_the_one_before_it_and_is_never_stopped_half_way() {
+    let command = waiting_its_turn(vec!["apt-get", "install", "-y", "flatpak"]);
+    assert_eq!(command.join(" "), "apt-get install -o DPkg::Lock::Timeout=120 -y flatpak");
+    assert_eq!(waiting_its_turn(vec!["pacman", "-S", "flatpak"]), ["pacman", "-S", "flatpak"]);
+    for lists in [None, Some("umask 022; apt-get update; ")] {
+        let text = around_install(lists, true).unwrap();
+        let args = [&["sh", "-c", text.as_str(), "sh"][..], &command[..]].concat();
+        assert!(changes_the_system(Path::new("/usr/bin/pkexec"), &args), "{args:?}");
+    }
+}
