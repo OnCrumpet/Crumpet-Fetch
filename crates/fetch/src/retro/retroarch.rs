@@ -179,6 +179,30 @@ pub struct CoreToFetch {
     pub into: PathBuf,
 }
 
+impl CoreToFetch {
+    /// Where it goes.
+    pub fn path(&self) -> PathBuf {
+        self.into.join(&self.file)
+    }
+
+    /// The person told RetroArch to leave this core as it is ("Core Lock" in its menu).
+    pub fn is_locked(&self) -> bool {
+        // (A file beside it says so: `mesen_libretro.lck`, or `mesen_libretro.so.lck` from a
+        // RetroArch before 1.21. Read in its `core_info.c`.)
+        let core = self.path();
+        core.with_extension("lck").exists() || self.into.join(format!("{}.lck", self.file)).exists()
+    }
+}
+
+/// A core that is here and plays some of the person's games.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreHere {
+    /// Where a newer one would come from.
+    pub core: CoreToFetch,
+    /// The systems it plays games of, by name.
+    pub systems: Vec<&'static str>,
+}
+
 /// What starts a game.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Start {
@@ -441,6 +465,37 @@ impl RetroArch {
         args.push("-L".into());
         args.extend([file, &game.path].map(|path| path.display().to_string()));
         Ok(Start { program: self.program.clone(), args, needs: self.lacks(core), folder: self.system.clone() })
+    }
+
+    /// The cores in RetroArch's own folder that play these games and that could be fetched
+    /// again: by the same rules as one that is not here yet. Whose they are, the person's or
+    /// a Crumpet app's, is not said here (`crumpet_fetch_install::cores::newer`).
+    pub fn cores_of(&self, games: &[Found]) -> Vec<CoreHere> {
+        let Some(from) = self.cores_at.as_ref().filter(|_| self.fetches_cores) else { return Vec::new() };
+        let mut seen: Vec<(&str, String)> = Vec::new();
+        let mut all: Vec<CoreHere> = Vec::new();
+        for game in games {
+            // (One game of each system and kind of file is enough: the others go by the same core.)
+            let kind = (game.system.key, ending(&game.path));
+            if seen.contains(&kind) {
+                continue;
+            }
+            seen.push(kind);
+            let Some((core, path)) = self.core(game) else { continue };
+            let file = format!("{}{}", core.key, self.on.core());
+            if !systems::is_free(&core.key) || *path != self.cores_in.join(&file) {
+                continue;
+            }
+            match all.iter_mut().find(|one| one.core.file == file) {
+                Some(one) if one.systems.contains(&game.system.name) => {}
+                Some(one) => one.systems.push(game.system.name),
+                None => all.push(CoreHere {
+                    core: CoreToFetch { from: from.clone(), file, into: self.cores_in.clone() },
+                    systems: vec![game.system.name],
+                }),
+            }
+        }
+        all
     }
 
     /// What opens RetroArch itself, where a core can be fetched.

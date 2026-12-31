@@ -288,6 +288,36 @@ mod started {
     }
 
     #[test]
+    fn the_cores_that_could_be_fetched_again_are_those_that_play_something_here() {
+        let games = Folder::new("again-games");
+        for name in ["snes/Tidewater.sfc", "snes/Fern.sfc", "genesis/Moss.gen"] {
+            games.put(name, b"");
+        }
+        let shelf = super::look_at_all(std::slice::from_ref(&games.0));
+        assert_eq!(shelf.games.len(), 3);
+        // (The one for the PlayStation has nothing to play. Genesis Plus GX is the person's own
+        // choice: it is not under a free licence.)
+        let folder = Folder::new("again");
+        let found = flatpak(&folder, &["bsnes", "genesis_plus_gx", "mednafen_psx"]).unwrap();
+        let here = found.cores_of(&shelf.games);
+        let said: Vec<_> = here.iter().map(|one| (one.core.file.as_str(), one.systems.as_slice())).collect();
+        assert_eq!(said, [("bsnes_libretro.so", &["Super Nintendo"][..])]);
+        let core = &here[0].core;
+        assert!(core.path().is_file() && core.from.ends_with("/latest/") && !core.is_locked());
+        folder.put("home/cores/bsnes_libretro.lck", b"");
+        assert!(core.is_locked());
+        // Where RetroArch itself would fetch none, or they are the system's packages.
+        folder.put("bin/retroarch", b"");
+        folder.put("root/usr/lib/libretro/bsnes_libretro.so", b"");
+        std::fs::remove_dir_all(folder.0.join("flatpak")).unwrap();
+        assert!(find(&folder).unwrap().cores_of(&shelf.games).is_empty());
+        folder.put("home/.config/retroarch/cores/bsnes_libretro.so", b"");
+        assert_eq!(find(&folder).unwrap().cores_of(&shelf.games).len(), 1);
+        folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
+        assert!(find(&folder).unwrap().cores_of(&shelf.games).is_empty());
+    }
+
+    #[test]
     fn a_core_that_may_not_be_used_to_earn_is_never_fetched_for_somebody() {
         let games = Folder::new("free-games");
         games.put("megacd/Harbor.chd", b"");
