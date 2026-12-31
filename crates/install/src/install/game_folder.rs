@@ -1,7 +1,7 @@
 //! Where the files of an installed game are, whichever store it came from: what
 //! [`crumpet_fetch::made`] reads its engine from.
 
-use super::{amazon, epic, gog, Dirs};
+use super::{amazon, epic, gog, itch, Dirs};
 use crate::{gog_saves, winrun};
 use crumpet_fetch::model::{AppId, SourceKind};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 /// The folder with the files of the game `id`, where it is installed: by Steam in one of
 /// its `libraries` (see `crumpet_fetch::source::steam::default_libraries`), else by the
 /// store, whose record of it has what starts it, `program`. `None` where it is not known,
-/// or where the folder holds more than the game's own files.
+/// or where the folder holds more than the game's own files. (Of a copy that another launcher
+/// has, `crumpet_fetch::elsewhere::Through::folder` says it.)
 pub fn game_folder(dirs: &Dirs, libraries: &[PathBuf], id: &AppId, program: Option<&Path>) -> Option<PathBuf> {
     let set_up = |program| winrun::folder_of(dirs, program);
     let folder = match id.source {
@@ -27,6 +28,9 @@ pub fn game_folder(dirs: &Dirs, libraries: &[PathBuf], id: &AppId, program: Opti
             (None, SourceKind::Epic) => epic::folder_of(dirs, program?)?,
             (None, _) => amazon::folder_of(dirs, program?)?,
         },
+        // (Beside what starts it. An installer for Windows put the game somewhere in its own
+        // Windows, and there is no such folder.)
+        SourceKind::Itch => set_up(program?).or_else(|| itch::folder_of(dirs, program?))?.join("game"),
         _ => return None,
     };
     folder.is_dir().then_some(folder)
@@ -85,11 +89,19 @@ mod tests {
         assert_eq!(of("epic:tidewave", Some(&run), &[]), None);
         let game = made(windows.join("game"));
         assert_eq!(of("epic:tidewave", Some(&run), &[]), Some(game.clone()));
-        assert_eq!(of("amazon:tidewave", Some(&run), &[]), Some(game));
+        assert_eq!(of("amazon:tidewave", Some(&run), &[]), Some(game.clone()));
         let own = made(dirs.applications.join("Epic/Tidewave"));
         assert_eq!(of("epic:tidewave", Some(&own.join("bin/tidewave.exe")), &[]), Some(own));
         let own = made(dirs.applications.join("Amazon/Tidewave"));
         assert_eq!(of("amazon:tidewave", Some(&own.join("tidewave.exe")), &[]), Some(own));
+
+        // itch.io's, beside what starts it, for this system and with a Windows of its own.
+        assert_eq!(of("itch:glasswing/tidewave", Some(&run), &[]), Some(game.clone()));
+        fs::remove_dir(&game).unwrap();
+        assert_eq!(of("itch:glasswing/tidewave", Some(&run), &[]), None, "an installer put it elsewhere");
+        let own = made(dirs.applications.join("itch/Tidewave/game"));
+        assert_eq!(of("itch:glasswing/tidewave", Some(&own.with_file_name("start.sh")), &[]), Some(own.clone()));
+        assert_eq!(of("itch:glasswing/tidewave", Some(&own.join("bin/tidewave.exe")), &[]), Some(own));
 
         // Anything else: its folder may hold more than itself.
         assert_eq!(of("github:tidewave/tidewave", Some(Path::new("/usr/bin/tidewave")), &[]), None);
