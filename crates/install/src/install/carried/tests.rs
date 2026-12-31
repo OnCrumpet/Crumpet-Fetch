@@ -441,6 +441,16 @@ fn cut_short(place: &Place, files: Files, after: u32) -> bool {
     }
 }
 
+/// For hundreds of installs, each written through to the disk: in memory, where there is that.
+fn quick_disk() -> PathBuf {
+    let memory = Path::new("/dev/shm");
+    if memory.is_dir() {
+        memory.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 /// Elsewhere than on Linux each file is waited for on its own, on a real disk.
 const EVERY: u32 = if cfg!(target_os = "linux") { 4 } else { 16 };
 
@@ -472,9 +482,7 @@ fn an_update_cut_short_anywhere_and_done_again_loses_nothing() {
         ("lib/a", "three"),
         ("ini", "three"),
     ];
-    // (Hundreds of installs, each written through to the disk: in memory, where there is that.)
-    let memory = Path::new("/dev/shm");
-    let disk = if memory.is_dir() { memory.to_path_buf() } else { std::env::temp_dir() };
+    let disk = quick_disk();
     let mut tried = 0;
     for (on_two_disks, played) in [(false, false), (false, true), (true, false), (true, true)] {
         let (mut from, mut then) = (0, 0);
@@ -955,6 +963,8 @@ fn a_save_without_a_time_is_read_and_not_taken_for_the_games() {
     place.play("save.dat", "40 hours", 40);
     let file = std::fs::File::options().write(true).open(place.game().join("save.dat")).unwrap();
     file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    // (Windows moves no folder with an open file in it.)
+    drop(file);
     let mut said = Brought::default();
     version.iter().for_each(|(name, text)| {
         let mut sum = flate2::Crc::new();
@@ -972,10 +982,18 @@ fn a_save_without_a_time_is_read_and_not_taken_for_the_games() {
 fn a_game_that_is_started_while_it_is_updated_keeps_its_folder() {
     let place = Place::new("started");
     let (mut refused, mut done) = (0, 0);
-    for after in 0.. {
+    let aside = place.0.join("7.kept-1").join("save.dat");
+    // Also with a save of the version before that could not be moved until now.
+    for (after, has_aside) in (0..40).flat_map(|after| [(after, false), (after, true)]) {
         let _ = std::fs::remove_dir_all(place.game());
         place.install(&[("start.sh", "one"), ("run", "one")]);
         let game = place.game();
+        let _ = std::fs::remove_dir_all(aside.parent().unwrap());
+        if has_aside {
+            write(&aside, "ten hours");
+        }
+        let was_aside = std::rc::Rc::new(Cell::new(false));
+        let (is_aside, there) = (was_aside.clone(), aside.clone());
         let started = std::rc::Rc::new(RefCell::new(None));
         let (starts, happened) = (started.clone(), std::rc::Rc::new(Cell::new(false)));
         let happens = happened.clone();
@@ -986,6 +1004,7 @@ fn a_game_that_is_started_while_it_is_updated_keeps_its_folder() {
                 happens.set(true);
                 // (Only the version that goes: whether the new one can be started is another test.)
                 if std::fs::read_to_string(game.join("start.sh")).is_ok_and(|text| text == "one") {
+                    is_aside.set(there.is_file());
                     let mut plays = std::process::Command::new("sh");
                     plays.args(["-c", "read wait; echo forty hours > save.dat"]).current_dir(&game);
                     *starts.borrow_mut() = Some(plays.stdin(std::process::Stdio::piped()).spawn().unwrap());
@@ -1000,13 +1019,14 @@ fn a_game_that_is_started_while_it_is_updated_keeps_its_folder() {
             assert!(playing.wait().unwrap().success(), "{after}: it saved into a folder that is gone");
             assert!(update.unwrap_err().to_string().contains("Close the game first"), "{after}");
             assert_eq!([place.read("run"), place.read("save.dat")], ["one", "forty hours\n"], "{after}");
+            assert_eq!(was_aside.get(), aside.is_file(), "{after}: it came into a game that runs");
             refused += 1;
         } else {
             update.unwrap();
             assert_eq!([place.read("run"), place.read("start.sh")], ["two", "two"], "{after}");
             done += 1;
         }
-        if !happened.get() {
+        if !happened.get() && has_aside {
             break;
         }
     }
@@ -1052,6 +1072,77 @@ fn the_new_version_is_not_started_before_what_was_saved_is_in_it() {
     }
 }
 
+/// The same of an update after one that was cut short, or that could not move everything.
+#[test]
+fn the_version_that_is_there_is_not_started_while_saves_come_back_into_it() {
+    let place = Place::on(&quick_disk(), "held-again");
+    let mut cuts = 0;
+    let every = if cfg!(target_os = "linux") { 1 } else { 5 };
+    for (cut, on_two_disks) in (0..60).step_by(every).flat_map(|cut| [(cut, false), (cut, true)]) {
+        let mut was_whole = false;
+        for after in 0.. {
+            let _ = std::fs::remove_dir_all(&place.0);
+            place.install(&[("start.sh", "one"), ("save.dat", "new game")]);
+            place.play("save.dat", "forty hours", 40);
+            place.play("saves/one", "own one", 40);
+            ON_TWO_DISKS.set(on_two_disks);
+            was_whole = cut_short(&place, &[("start.sh", "two"), ("save.dat", "new game")], cut);
+            let game = place.game();
+            let happened = std::rc::Rc::new(Cell::new(false));
+            let happens = happened.clone();
+            let (fresh, brought) = place.unpacked(&[("start.sh", "three"), ("save.dat", "new game")]);
+            THEN.set(Some((
+                after,
+                Box::new(move || {
+                    happens.set(true);
+                    let read = |name: &str| std::fs::read_to_string(game.join(name)).unwrap_or_default();
+                    if ["one", "two", "three"].contains(&read("start.sh").as_str()) {
+                        let saves = [read("save.dat"), read("saves/one")];
+                        assert_eq!(saves, ["forty hours", "own one"], "cut at {cut}, at {after}, {on_two_disks}");
+                    }
+                }),
+            )));
+            put_in_place(&fresh, &place.game(), brought).unwrap();
+            THEN.set(None);
+            ON_TWO_DISKS.set(false);
+            assert_eq!([place.read("start.sh"), place.read("save.dat")], ["three", "forty hours"]);
+            assert!(!place.all().iter().any(|file| file.contains(START_HELD) || file.contains("start.sh (")));
+            if !happened.get() {
+                break;
+            }
+        }
+        cuts += 1;
+        if was_whole && on_two_disks {
+            break;
+        }
+    }
+    assert!(cuts > 10 / every, "{cuts}");
+}
+
+/// Cut short anywhere, there is something that starts the game, and it is not mistaken for it.
+#[test]
+fn what_starts_a_game_is_never_gone() {
+    let place = Place::new("never-gone");
+    let holds = |after: u32| {
+        THEN.set(Some((after, Box::new(|| std::panic::resume_unwind(Box::new(()))))));
+        let game = place.game();
+        let _ = std::panic::catch_unwind(|| hold_the_start(&game));
+        THEN.set(None);
+    };
+    for (one, two) in [(0, 0), (0, 1), (0, 9), (1, 0), (1, 1), (9, 0), (9, 9)] {
+        let _ = std::fs::remove_dir_all(place.game());
+        place.install(&[("start.sh", "one")]);
+        for after in [one, two] {
+            holds(after);
+            let what = [place.read("start.sh"), place.read(START_HELD)];
+            assert!(what[0] == "one" || (what[0] == STAND_IN && what[1] == "one"), "{one} {two} {what:?}");
+        }
+        let_it_start(&place.game()).unwrap();
+        assert_eq!(place.read("start.sh"), "one", "{one} {two}");
+        assert!(!is_there(&place.game().join(START_HELD)) && !is_there(&place.game().join(START_COMING)));
+    }
+}
+
 /// It is compared with what will start the game, not with what stands in for that.
 #[test]
 fn a_start_that_is_the_same_as_the_new_one_is_not_kept_beside_it() {
@@ -1083,6 +1174,27 @@ fn what_stands_in_for_the_start_starts_a_game_whose_update_was_cut_short() {
     let turn = crumpet_fetch::turn::Turn::now(&place.game()).unwrap();
     assert!(turn.is_held());
     assert_eq!(start(), (false, String::new()));
+    // The folder can be a link, and there can be one to it.
+    let link = place.0.join("a link");
+    std::os::unix::fs::symlink(place.game(), &link).unwrap();
+    let through = std::process::Command::new(link.join("start.sh")).output().unwrap();
+    assert!(!through.status.success() && through.stdout.is_empty(), "{through:?}");
+    assert!(!is_there(&place.0.join("a link.lock")));
+    let other = place.0.join("other disk");
+    std::fs::rename(place.game(), &other).unwrap();
+    std::os::unix::fs::symlink(&other, place.game()).unwrap();
+    assert_eq!(start(), (false, String::new()));
+    std::fs::remove_file(place.game()).unwrap();
+    std::fs::rename(&other, place.game()).unwrap();
+    // A system that has no `flock` cannot say, and starts it.
+    let tools = place.0.join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    for tool in ["sh", "dirname"] {
+        let real = [format!("/bin/{tool}"), format!("/usr/bin/{tool}")].into_iter().find(|at| Path::new(at).is_file());
+        std::os::unix::fs::symlink(real.unwrap(), tools.join(tool)).unwrap();
+    }
+    let without = std::process::Command::new(place.game().join("start.sh")).env("PATH", &tools).output().unwrap();
+    assert!(without.status.success(), "{without:?}");
     drop(turn);
     assert_eq!(start(), (true, "plays a b\n".to_string()));
     // And the next update knows it for what it is.

@@ -937,6 +937,7 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
     // On the disk before what it takes the place of goes: a power cut after that would leave
     // a game of empty files.
     sync_all_in(fresh)?;
+    step();
     // Left from a time this was cut short. With no game in its place, it is the
     // game: put back first. Beside one, what is in it is still the person's.
     if is_there(&old) && !is_there(into) {
@@ -944,9 +945,16 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
         step();
     }
     let was_there = is_there(into);
-    // (One that was cut short later has what starts it under another name still.)
-    let_it_start(into)?;
     let aside = set_aside(into);
+    // Nor is this one started while what was set aside comes back into it.
+    if was_there && !aside.is_empty() {
+        hold_the_start(into)?;
+        if in_use(into) {
+            let_it_start(into)?;
+            return Err(crate::said::close_the_game_first());
+        }
+        step();
+    }
     let mut left = Vec::new();
     for from in aside.iter().filter(|_| was_there) {
         if empty_out(from, false) {
@@ -963,6 +971,9 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
         }
         left.push(stays);
     }
+    // (Also where an update was cut short before it came to this.)
+    let_it_start(into)?;
+    step();
     // In the new one's folder before that is in its place: from then on the person may play.
     brought.write_with(into, fresh)?;
     if was_there || !aside.is_empty() {

@@ -55,6 +55,7 @@ const START: &str = "start.sh"; // (not shown)
 /// What starts the game while what the person saved is not in its folder yet: see
 /// `hold_the_start`.
 const START_HELD: &str = ".crumpet-start"; // (not shown)
+const START_COMING: &str = ".crumpet-start-coming"; // (not shown)
 
 /// The most a file can hold that the game brought, the person's changes are in, and that is
 /// still used in place of the new version's: a larger one is not a save, but a part of the
@@ -664,12 +665,7 @@ impl<'a> Theirs<'a> {
         // (Its own place: a folder of the game's can be a link to another one of it.)
         let inside = std::fs::canonicalize(folder)?;
         let inside = inside.strip_prefix(std::fs::canonicalize(self.game())?).unwrap_or(Path::new("")).join(name);
-        let is_theirs = match self.0.whose(&inside) {
-            Whose::TheGames => false,
-            Whose::ThePersons => true,
-            Whose::Perhaps => can_be_a_save(there) && !is_program(there),
-        };
-        if !is_theirs || is_empty(there) || is_same(there, new) {
+        if self.0.whose(&inside) == Whose::TheGames || is_empty(there) || is_same(there, new) {
             return Ok(None);
         }
         for number in 1..1000 {
@@ -699,35 +695,53 @@ fn name_behind(own: &OsStr, behind: &str, number: u32) -> OsString {
 
 /// What stands in for `start.sh` in a version that what the person saved is still being moved
 /// into. Nobody has the turn at the game any more where that was cut short: it starts then, as
-/// a game does that was never updated, and the next update brings the rest.
+/// a game does that was never updated, and the next update brings the rest. It starts too where
+/// nobody can say who has the turn.
 const STAND_IN: &str = r#"#!/bin/sh
 # Crumpet is moving what was saved into this version of the game, and holds the lock beside
 # this folder until it has. What starts the game is .crumpet-start until then.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
-if flock -n "$here.lock" true; then
-    exec "$here/.crumpet-start" "$@"
-fi
-echo "This game is being updated. Start it again in a moment." >&2
-exit 1
+# (The folder can be a link to another disk, and there can be a link to the folder.)
+for game in "$here" "$(cd -- "$here" && pwd -P)"; do
+    [ -e "$game.lock" ] || continue
+    flock -n "$game.lock" true 2>/dev/null
+    if [ $? -eq 1 ]; then
+        echo "This game is being updated. Start it again in a moment." >&2
+        exit 1
+    fi
+done
+exec "$here/.crumpet-start" "$@"
 "#; // (not shown)
 
-/// Let nobody start the version in `fresh` once it is in its place, until `let_it_start`.
-pub(super) fn hold_the_start(fresh: &Path) -> std::io::Result<()> {
-    let (start, held) = (fresh.join(START), fresh.join(START_HELD));
-    if !std::fs::symlink_metadata(&start).is_ok_and(|there| there.is_file()) {
+/// Let nobody start the version in this folder until `let_it_start`. There is always something
+/// that starts it, whenever this is cut short.
+pub(super) fn hold_the_start(game: &Path) -> std::io::Result<()> {
+    let (start, held, coming) = (game.join(START), game.join(START_HELD), game.join(START_COMING));
+    let is_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file());
+    if !is_file(&start) || (is_file(&held) && std::fs::read(&start)? == STAND_IN.as_bytes()) {
         return Ok(());
     }
-    std::fs::rename(&start, &held)?;
-    let mut stand_in = std::fs::File::create_new(&start)?;
-    stand_in.write_all(STAND_IN.as_bytes())?;
-    // (Who may start the game may start this.)
-    stand_in.set_permissions(std::fs::metadata(&held)?.permissions())?;
-    stand_in.sync_all()?;
-    sync_names_beside(&start)
+    let there = std::fs::metadata(&start)?;
+    let put = |text: &[u8], to: &Path| {
+        let _ = std::fs::remove_file(&coming);
+        let mut file = std::fs::File::create_new(&coming)?;
+        file.write_all(text)?;
+        // (Who may start the game may start this.)
+        file.set_permissions(there.permissions())?;
+        file.set_modified(there.modified()?)?;
+        file.sync_all()?;
+        std::fs::rename(&coming, to)?;
+        sync_names_beside(to)?;
+        step();
+        Ok::<(), std::io::Error>(())
+    };
+    put(&std::fs::read(&start)?, &held)?;
+    put(STAND_IN.as_bytes(), &start)
 }
 
 /// Everything is in the game's folder: what starts it has its own name again.
 pub(super) fn let_it_start(game: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(game.join(START_COMING));
     let held = game.join(START_HELD);
     if !std::fs::symlink_metadata(&held).is_ok_and(|there| there.is_file()) {
         return Ok(());
