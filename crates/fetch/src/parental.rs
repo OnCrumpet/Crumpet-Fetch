@@ -349,17 +349,15 @@ impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little (but see
     /// [`Policy::nobody_vouches`]). (What is for
-    /// adults is left out whatever its rating says.) A game of Epic's, Amazon's,
-    /// a launcher's or Xbox's cloud with none is. Nearly all that Epic sells and Xbox streams
-    /// is rated, so little is left out.
+    /// adults is left out whatever its rating says.) A game of Epic's or a launcher's with
+    /// none is. Nearly all that Epic sells is rated, so little is left out.
     /// [397 of Epic's 400 newest had a rating on 2026-12-24, and of 200 it put first only
     /// what is not sold yet had none. Of the launchers' 50, seven are not at Steam, which
-    /// rates the others. How many of Amazon's have one is not known here, for want of an
-    /// account.]
+    /// rates the others.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        use crate::model::SourceKind::{Amazon, Epic, Launchers, XboxCloud};
+        use crate::model::SourceKind::{Epic, Launchers};
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
-        let hidden_unrated = matches!(app.id.source, Epic | Amazon | Launchers | XboxCloud);
+        let hidden_unrated = matches!(app.id.source, Epic | Launchers);
         app.min_age.map_or(hidden_unrated, |min| min > age)
     }
 
@@ -367,7 +365,10 @@ impl Policy {
     /// and nobody says for whom it is (GitHub, GitLab, Codeberg, and lists like AppImageHub's;
     /// add-ons for games and apps; an AI model on Hugging Face, which answers whatever it is
     /// asked)? What people chose for the
-    /// store's own list is vouched for, and so is what the store's makers publish. To be
+    /// store's own list is vouched for, and so is what the store's makers publish. Nor is it
+    /// said here of anything on Google Play, whose ratings are on its own pages: it is there
+    /// on the lists for being well known, not for being for children. The same goes for what
+    /// only the library knows (`SourceKind::lists_nothing`). To be
     /// asked beside [`Policy::too_old`] of what is offered, never of what is installed
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
@@ -375,9 +376,10 @@ impl Policy {
         let open = app.id.source.is_forge() || app.id.source.is_a_kept_list();
         let by_age = self.family_mode && self.up_to_age.is_some();
         // (An add-on for a game is anyone's too, whatever age the game is for.)
-        use crate::model::SourceKind::{AddOns, Extensions, HuggingFace};
+        use crate::model::SourceKind::{AddOns, Extensions, GooglePlay, HuggingFace};
         let anyones = open || matches!(app.id.source, AddOns | Extensions | HuggingFace);
-        by_age && anyones && !crate::index::chosen_by_people(&app.id)
+        let told_elsewhere = app.id.source == GooglePlay || app.id.source.lists_nothing();
+        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(&app.id))
     }
 }
 
@@ -410,43 +412,6 @@ pub fn age_of_rating(agency: u32, rating: &str) -> Option<u8> {
         (7, "c") => Some(15),
         (7, "d") => Some(17),
         (7, "z") => Some(18),
-        _ => None,
-    }
-}
-
-/// The same for the words Google Play gives a rating in, which are those of the country's
-/// own board: "Everyone 10+" (the Americas), "PEGI 12", "USK: Ages 12 and above", "Rated
-/// for 12+". One plain word depends on the country: "Mature" is 17 with the ESRB and 15 in
-/// Australia. `None` for a wording not known here, for "Unrated", and for PEGI's "Parental
-/// guidance recommended", which names no age.
-/// [The wordings are from Google's own list (support.google.com/googleplay/answer/6209544,
-/// read 2026-12-24); of them "Everyone 10+" was seen on an app's page.]
-pub fn age_on_google_play(said: &str, country: &str) -> Option<u8> {
-    let said = said.trim().to_lowercase();
-    let digits: String = said.chars().filter(char::is_ascii_digit).collect();
-    let australia = country.eq_ignore_ascii_case("AU");
-    // What is left of it without its age: only wordings that are known count, so that a
-    // figure in some other sentence is never taken for one.
-    let words = said.replace(|c: char| c.is_ascii_digit() || matches!(c, '+' | ':' | '(' | ')'), " ");
-    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Ok(age) = digits.parse::<u8>() {
-        let known = matches!(
-            words.as_str(),
-            "everyone" | "teen" | "mature" | "adults only" | "pegi" | "usk ages and above" | "ages and above" // (not shown)
-                | "usk" | "rated" | "rated for" | "restricted" | "restricted ma" | "restricted r" // (not shown)
-        );
-        // (Korea's 19 is its rating for adults.)
-        return (known && age <= 21).then(|| age.min(18));
-    }
-    match words.as_str() {
-        "everyone" => age_of_rating(1, "e"),
-        "teen" => age_of_rating(1, "t"),
-        "mature" if australia => age_of_rating(5, "m"),
-        "mature" => age_of_rating(1, "m"),
-        "adults only" => Some(18), // (not shown)
-        "general" => age_of_rating(5, "g"),
-        "parental guidance" => age_of_rating(5, "pg"),      // (not shown)
-        "all ages" | "usk all ages" | "for all" => Some(0), // (not shown)
         _ => None,
     }
 }
@@ -557,6 +522,7 @@ mod tests {
 
     #[test]
     fn family_mode_with_an_age_leaves_out_what_is_rated_older() {
+        use crate::model::SourceKind;
         let rated = |age: Option<u8>| {
             let mut app = crate::model::AppSummary::new(crate::model::AppId::parse("steam:1").unwrap(), "A game");
             app.min_age = age;
@@ -569,8 +535,12 @@ mod tests {
         let of = |store, age| crate::model::AppSummary { id: crate::model::AppId::new(store, "aa11"), ..rated(age) };
         let epic = |age| of(crate::model::SourceKind::Epic, age);
         assert!(twelve.too_old(&epic(None)), "Epic rates nearly all of its games");
-        assert!(twelve.too_old(&of(crate::model::SourceKind::Amazon, None)));
-        assert!(twelve.too_old(&of(crate::model::SourceKind::XboxCloud, None)));
+        // Where nobody here can say it, it is not for a child: known names or not.
+        let kinds = [SourceKind::GooglePlay, SourceKind::Amazon, SourceKind::XboxCloud];
+        for unsaid in kinds.map(|kind| of(kind, None)) {
+            assert!(twelve.nobody_vouches(&unsaid), "{}", unsaid.id);
+            assert!(!Policy { up_to_age: None, ..twelve }.nobody_vouches(&unsaid), "no age chosen");
+        }
         assert!(twelve.too_old(&of(crate::model::SourceKind::Launchers, None)));
         assert!(!twelve.too_old(&epic(Some(12))));
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
@@ -610,26 +580,6 @@ mod tests {
             "Ansporn",
         ] {
             assert!(!says(fine), "{fine}");
-        }
-    }
-
-    #[test]
-    fn google_plays_ratings_are_read_in_every_boards_words() {
-        let us = |said: &str| age_on_google_play(said, "US");
-        assert_eq!(
-            ["Everyone", "Everyone 10+", "Teen", "Mature 17+", "Adults only 18+"].map(us),
-            [Some(6), Some(10), Some(13), Some(17), Some(18)]
-        );
-        assert_eq!(["PEGI 3", "PEGI 16", "USK: All ages"].map(us), [Some(3), Some(16), Some(0)]);
-        assert_eq!(["USK: Ages 12 and above", "Rated for 3+", "Rated 14+"].map(us), [Some(12), Some(3), Some(14)]);
-        assert_eq!(us("Rated 19+"), Some(18), "Korea's rating for adults");
-        // Australia's "Mature" is not America's.
-        let au = |said: &str| age_on_google_play(said, "au");
-        assert_eq!(["General", "Mature", "Restricted MA15+"].map(au), [Some(0), Some(15), Some(15)]);
-        assert_eq!((au("Restricted R18+"), us("Mature")), (Some(18), Some(17)));
-        // What is not known stays unknown, and so does what names no age.
-        for said in ["", "Unrated", "Parental guidance recommended", "12 people like it", "Rated 4.5", "Pour tous"] {
-            assert_eq!(us(said), None, "{said}");
         }
     }
 

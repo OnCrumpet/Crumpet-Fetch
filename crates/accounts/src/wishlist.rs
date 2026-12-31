@@ -80,6 +80,7 @@ pub fn bring(
                 summary: String::new(),
                 // The person put it on their own wishlist: not a list someone else wrote.
                 brought: false,
+                adult: false,
             })
         })
         .collect();

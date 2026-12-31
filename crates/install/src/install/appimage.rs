@@ -139,6 +139,7 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
             remove_placed(dirs, &left);
         }
     }
+    crate::nile::game_removed(dirs, library, &entry.id);
     gone
 }
 

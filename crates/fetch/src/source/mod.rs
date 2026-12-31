@@ -2,7 +2,6 @@
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
 pub mod addons;
-pub mod amazon;
 pub mod appimagehub;
 pub mod appstore;
 pub mod apt_pin;
@@ -39,6 +38,7 @@ pub mod snap;
 pub mod sparkle;
 pub mod steam;
 pub mod system;
+pub mod theirs;
 pub mod torrent;
 pub mod web;
 pub mod winget;

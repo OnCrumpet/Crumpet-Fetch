@@ -1,223 +1,26 @@
-//! Google Play, as far as Google lets a program look.
+//! Google Play, without asking it anything.
 //!
-//! * `GET https://play.google.com/store/apps/details?id=<package>&hl=en&gl=<country>`
+//! Google publishes no catalog for other programs to ask, and its terms do not let an app
+//! that earns money read its pages. So nothing is fetched from it: no descriptions, no
+//! pictures, no ratings, prices or ages. What is known of an app here is its package and
+//! its name, by the lists this library carries (`data/play.txt`, `essentials`, `alike`,
+//! `related`), or its package alone where somebody pasted its link. Its picture comes from
+//! its makers (`icons::pictured_by`).
 //!
-//! Google publishes no catalog for other programs to ask. Its `robots.txt` (read on
-//! 2026-11-23) lets programs read an app's own page and forbids its search, its lists
-//! of reviews and everything behind them, so this source does exactly that much: it
-//! reads the page of an app whose name it already has, and never searches Google
-//! Play. An app gets here by its link being pasted, or by being one of the names
-//! everyone knows (`essentials`), which carry their Google Play names. A search finds
-//! those by name, from the list Crumpet Market carries, without asking Google anything.
-//!
-//! A page describes its app in a block of structured data (schema.org's
-//! `SoftwareApplication`): name, maker, picture, rating, how many rated it, price and
-//! currency. The rest of the page is Google's to change, so what is read from it (how many
-//! installed it, ads and purchases inside, kinds, pictures, the long description) is left
-//! out where it is not found, and nothing depends on it.
-//! Only Google Play can install from Google Play, so the store hands over to it.
+//! Only Google Play can install from Google Play, so a client hands over to it, by the
+//! app's page there. That page is also where everything else about the app is.
 
 use super::Source;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
-use crate::http::Http;
-use crate::model::{AppId, AppSummary, Asset, Rating, Release, SourceKind};
+use crate::model::{AppId, AppSummary, Asset, Release, SourceKind};
 use crate::platform::{Os, Platform};
-use serde::Deserialize;
-use serde_json::Value;
-use std::sync::Arc;
 
-pub const PLAY: &str = "https://play.google.com";
-
-pub struct GooglePlay {
-    http: Arc<dyn Http>,
-    site: String,
-    /// Whose prices to ask for.
-    country: String,
-}
+pub struct GooglePlay;
 
 /// An app's page on Google Play, which Android opens in Google Play itself.
 pub fn store_page(package: &str) -> String {
-    format!("{PLAY}/store/apps/details?id={package}")
-}
-
-/// The block of structured data in a page, if it has one.
-fn described(page: &str) -> Option<Described> {
-    let mut rest = page;
-    while let Some(at) = rest.find("<script type=\"application/ld+json\"") {
-        let block = &rest[at..];
-        let start = block.find('>')? + 1;
-        let end = block.find("</script>")?;
-        if let Ok(found) = serde_json::from_str::<Described>(block.get(start..end)?) {
-            if found.kind == "SoftwareApplication" {
-                return Some(found);
-            }
-        }
-        rest = &block[end..];
-    }
-    None
-}
-
-/// "500M+" beside the word Downloads, as a number: at least this many.
-fn installs(page: &str) -> Option<u64> {
-    let before = &page[..page.find(">Downloads<")?];
-    // The figure is the last piece of text before the label, a few tags back. (Counted
-    // in tags, not bytes: a cut may fall inside a letter of a maker's name.)
-    let text = before
-        .rsplit('>')
-        .take(12)
-        .map(|piece| piece.split('<').next().unwrap_or("").trim())
-        .find(|t| t.ends_with('+'))?;
-    let figure = text.trim_end_matches('+').replace(',', "");
-    let (digits, times) = match figure.chars().last()? {
-        'K' => (&figure[..figure.len() - 1], 1e3),
-        'M' => (&figure[..figure.len() - 1], 1e6),
-        'B' => (&figure[..figure.len() - 1], 1e9),
-        _ => (figure.as_str(), 1.0),
-    };
-    digits.parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| (n * times) as u64)
-}
-
-/// Does the page say this under the app's name, where Google Play says how it earns its
-/// money? (Not anywhere on the page: a description may say it of something else.)
-fn earns_by(page: &str, how: &str) -> bool {
-    let top = page.split("data-g-id=\"description\"").next().unwrap_or_default();
-    top.contains(&format!(">{how}</span>"))
-}
-
-/// The kinds Google Play files an app under: "Role Playing", "Turn-based RPG".
-fn kinds(page: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for part in page.split("itemprop=\"genre\"").skip(1) {
-        // (Its name is the next piece of text.)
-        let name = part.split('>').skip(1).filter_map(|piece| piece.split('<').next()).find(|t| !t.trim().is_empty());
-        let name = name.map(|name| super::flathub::strip_html(name).trim().to_string()).unwrap_or_default();
-        if !name.is_empty() && name.chars().count() <= 30 && !found.contains(&name) {
-            found.push(name);
-        }
-    }
-    found
-}
-
-/// The pictures of the app itself, each once: the page has them again for a tablet and a
-/// computer.
-fn screenshots(page: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    for tag in page.split("<img ").skip(1).filter_map(|rest| rest.split('>').next()) {
-        if !tag.contains("alt=\"Screenshot ") {
-            continue;
-        }
-        let address = tag.split("src=\"").nth(1).and_then(|rest| rest.split('"').next()).unwrap_or_default();
-        let bare = address.split('=').next().unwrap_or_default();
-        if own_picture(bare).is_some() && !found.iter().any(|seen| seen.starts_with(bare)) {
-            // (At most this large, in its own shape.)
-            found.push(format!("{bare}=w1052-h592"));
-        }
-    }
-    found
-}
-
-/// What its makers write of it at length, a line for a line.
-fn at_length(page: &str) -> Option<String> {
-    let text = page.split("data-g-id=\"description\"").nth(1)?;
-    let text = text.split_once('>')?.1.split("</div>").next()?;
-    let lines: Vec<String> =
-        text.split("<br>").map(|line| super::flathub::strip_html(line).trim().to_string()).collect();
-    let text = lines.join("\n").trim().to_string();
-    (!text.is_empty()).then_some(text)
-}
-
-#[derive(Deserialize)]
-struct Described {
-    #[serde(rename = "@type", default)]
-    kind: String,
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
-    image: Option<String>,
-    #[serde(default)]
-    author: Option<Named>,
-    #[serde(rename = "aggregateRating", default)]
-    rating: Option<Rated>,
-    /// Who it is for, in the words of the country's board: "Everyone 10+", "PEGI 12".
-    #[serde(rename = "contentRating", default)]
-    content_rating: Option<String>,
-    #[serde(default)]
-    offers: Option<Vec<Offer>>,
-}
-
-#[derive(Deserialize)]
-struct Named {
-    #[serde(default)]
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct Rated {
-    #[serde(rename = "ratingValue", default)]
-    value: Value,
-    #[serde(rename = "ratingCount", default)]
-    count: Value,
-}
-
-#[derive(Deserialize)]
-struct Offer {
-    #[serde(default)]
-    price: Value,
-    #[serde(rename = "priceCurrency", default)]
-    currency: Option<String>,
-}
-
-/// A number the page may write as a number or as text.
-fn number(value: &Value) -> Option<f64> {
-    match value {
-        Value::Number(n) => n.as_f64(),
-        Value::String(text) => text.trim().parse().ok(),
-        _ => None,
-    }
-}
-
-/// Only pictures Google Play itself serves, asked for at 512 across: the largest it
-/// gives (asked for more, it sends 512). [Measured December 2026.]
-fn own_picture(url: &str) -> Option<String> {
-    let host = url.strip_prefix("https://")?.split('/').next()?;
-    let own = host == "play-lh.googleusercontent.com";
-    (own && !url.chars().any(|c| c.is_whitespace() || c.is_control() || c == '?')).then(|| format!("{url}=s512"))
-}
-
-impl GooglePlay {
-    pub fn new(http: Arc<dyn Http>) -> GooglePlay {
-        GooglePlay::with_site(http, PLAY)
-    }
-
-    pub fn with_site(http: Arc<dyn Http>, site: &str) -> GooglePlay {
-        GooglePlay { http, site: site.trim_end_matches('/').to_string(), country: "US".to_string() }
-    }
-
-    /// Ask for the prices of this country (two letters, as in `CA`); anything that is
-    /// not a country code leaves it as it was.
-    pub fn in_country(mut self, code: &str) -> Self {
-        if let Some(country) = crate::region::country(code) {
-            self.country = country;
-        }
-        self
-    }
-
-    fn page(&self, key: &str) -> Result<String> {
-        if !crate::model::valid_key(SourceKind::GooglePlay, key) {
-            return Err(Error::NotFound(format!("\"{key}\" is not an Android app's name")));
-        }
-        let url = format!("{}/store/apps/details?id={key}&hl=en&gl={}", self.site, self.country);
-        match self.http.get(&url) {
-            Ok(page) => Ok(page),
-            Err(Error::NotFound(_)) | Err(Error::Status { .. }) => {
-                Err(Error::NotFound(format!("Google Play has nothing called {key}.")))
-            }
-            Err(e) => Err(e),
-        }
-    }
+    format!("https://play.google.com/store/apps/details?id={package}")
 }
 
 /// The words of a name or of what was typed, without what stands between them: the
@@ -257,6 +60,32 @@ pub(crate) fn named(name: &str) -> Option<(&'static str, &'static str)> {
         .map(|(package, name, _)| (package, name))
 }
 
+/// The name and a few words of what an app is for, by whichever of the lists has it.
+fn listed(package: &str) -> Option<(&'static str, &'static str)> {
+    let is_it = |id: &str| id.strip_prefix("play:") == Some(package);
+    let of_a_kind = || {
+        let mut members = crate::alike::groups().iter().flat_map(|group| &group.members);
+        let member = members.find(|member| member.ids.iter().any(|id| is_it(id)))?;
+        Some((member.name.as_str(), member.summary.as_str()))
+    };
+    let of_a_service = || {
+        let mut members = crate::related::families().iter().flat_map(|family| &family.members);
+        members.find(|member| is_it(&member.id)).map(|member| (member.label.as_str(), member.note.as_str()))
+    };
+    let known = known().find(|(known, _, _)| *known == package).map(|(_, name, summary)| (name, summary));
+    known.or_else(of_a_kind).or_else(of_a_service)
+}
+
+fn entry(package: &str, name: &str, summary: &str) -> AppSummary {
+    let mut app = AppSummary::new(AppId::new(SourceKind::GooglePlay, package), name);
+    app.summary = summary.to_string();
+    app.homepage = store_page(package);
+    if let Some(known) = crate::essentials::all().iter().find(|known| known.goes_by(&app.id)) {
+        app.categories.extend(crate::categories::by_key(known.shelf()).map(|category| category.key));
+    }
+    app
+}
+
 impl Source for GooglePlay {
     fn kind(&self) -> SourceKind {
         SourceKind::GooglePlay
@@ -267,8 +96,8 @@ impl Source for GooglePlay {
         platform.os == Os::Android && platform.android.as_ref().and_then(|device| device.play) != Some(false)
     }
 
-    /// Never asks Google: its search is closed to programs. The names everyone knows
-    /// that are on Google Play are found in the list Crumpet Market carries.
+    /// The names everyone knows that are on Google Play are found in the list Crumpet
+    /// Market carries.
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
         let wanted = said(query);
         // A letter or two is a whole word: "x" is X, not Xbox.
@@ -280,83 +109,29 @@ impl Source for GooglePlay {
             };
             !wanted.is_empty() && (wanted.iter().all(has) || theirs.concat() == wanted.concat())
         };
-        Ok(known()
-            .filter(|(_, name, _)| fits(name))
-            .map(|(package, name, summary)| {
-                let mut found = AppSummary::new(AppId::new(SourceKind::GooglePlay, package), name);
-                found.summary = summary.to_string();
-                found.homepage = store_page(package);
-                found
-            })
-            .take(limit.max(1))
-            .collect())
+        let found = known().filter(|(_, name, _)| fits(name));
+        Ok(found.map(|(package, name, summary)| entry(package, name, summary)).take(limit.max(1)).collect())
     }
 
+    /// One that is on no list goes by its package, which is all its link says.
     fn summary(&self, key: &str) -> Result<AppSummary> {
-        let page = self.page(key)?;
-        let described = described(&page)
-            .filter(|d| !d.name.trim().is_empty())
-            .ok_or_else(|| Error::Parse(format!("Google Play's page for {key} could not be read.")))?;
-        let mut app = AppSummary::new(AppId::new(SourceKind::GooglePlay, key), described.name.trim().to_string());
-        app.author = described.author.map(|author| author.name.trim().to_string()).unwrap_or_default();
-        app.summary = described.description.unwrap_or_default().trim().chars().take(160).collect();
-        app.homepage = store_page(key);
-        app.icon_url = described.image.as_deref().and_then(own_picture);
-        if let Some(rated) = described.rating {
-            let (stars, count) = (number(&rated.value).unwrap_or(0.0) as f32, number(&rated.count).unwrap_or(0.0));
-            if count >= 5.0 && stars > 0.0 {
-                // The average and the count, not how the stars are spread.
-                app.rating =
-                    Some(Rating { stars: stars.min(5.0), count: count.min(u32::MAX as f64) as u32, spread: [0; 5] });
-            }
+        if !crate::model::valid_key(SourceKind::GooglePlay, key) {
+            return Err(Error::NotFound(format!("\"{key}\" is not an Android app's name")));
         }
-        // Its age, for Family mode to go by; one rated 18 is for adults, as on Flathub.
-        app.min_age = described
-            .content_rating
-            .as_deref()
-            .and_then(|said| crate::parental::age_on_google_play(said, &self.country));
-        app.adult = app.min_age.is_some_and(|age| age >= 18);
-        // How many have installed it says more about an Android app than how many rated it.
-        app.downloads = installs(&page);
-        app.popularity = app.downloads.or(app.rating.map(|rating| rating.count as u64));
-        app.price = described.offers.as_ref().and_then(|offers| offers.first()).and_then(|offer| {
-            let hundredths = (number(&offer.price)? * 100.0).round();
-            (hundredths >= 0.0)
-                .then(|| crate::region::money(hundredths as u64, offer.currency.as_deref().unwrap_or("USD")))
-        });
-        Ok(app)
+        let (name, summary) = listed(key).unwrap_or((key, ""));
+        Ok(entry(key, name, summary))
     }
 
-    fn tags(&self, key: &str) -> Vec<String> {
-        self.page(key).map(|page| kinds(&page)).unwrap_or_default()
-    }
-
-    fn pictures(&self, key: &str) -> Vec<String> {
-        self.page(key).map(|page| screenshots(&page)).unwrap_or_default()
-    }
-
-    fn about(&self, key: &str) -> Result<Option<String>> {
-        Ok(at_length(&self.page(key)?))
-    }
-
-    /// Whether it has ads or sells things inside. (How many play it now, and when it
-    /// came out, Google Play does not say.)
-    fn standing(&self, key: &str, _: &str) -> crate::standing::Standing {
-        let Ok(page) = self.page(key) else { return Default::default() };
-        let inside = crate::standing::Inside {
-            ads: earns_by(&page, "Contains ads"),           // (not shown)
-            purchases: earns_by(&page, "In-app purchases"), // (not shown)
-        };
-        crate::standing::Standing { inside, ..Default::default() }
+    fn about(&self, _: &str) -> Result<Option<String>> {
+        Ok(Some("Google Play has the details of this app.".to_string()))
     }
 
     fn search_hits_are_final(&self) -> Option<&'static str> {
         Some("Google Play")
     }
 
+    /// Whether Google Play has it is for Google Play to say.
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        // The page is read to know the app is there; a version is not on it.
-        self.summary(key)?;
         Ok(vec![Release {
             version: "latest".to_string(),
             published: String::new(),
@@ -388,37 +163,17 @@ impl Source for GooglePlay {
 mod tests {
     use super::*;
 
-    /// Whatever letters stand before it, the figure beside "Downloads" is read.
+    /// A client that offers the source's own page as well offers the same button twice.
     #[test]
-    fn a_makers_name_in_any_letters_does_not_stop_the_page() {
-        for padding in 0..8 {
-            let maker = "株式会社ひかり".repeat(20);
-            let page = format!("<a>{}{maker}</a><div><div>500K+</div><div>Downloads</div>", "x".repeat(padding));
-            assert_eq!(installs(&page), Some(500_000), "{padding}");
-        }
-        assert_eq!(installs("<a>株式会社</a><div>Downloads</div>"), None);
-    }
-
-    /// Asked for nothing: the known apps are found without a request.
-    struct Silent;
-    impl Http for Silent {
-        fn get(&self, url: &str) -> Result<String> {
-            Err(Error::NotFound(url.to_string()))
-        }
-
-        fn download(
-            &self,
-            url: &str,
-            _: &std::path::Path,
-            _: &mut dyn FnMut(u64, Option<u64>) -> bool,
-        ) -> Result<String> {
-            self.get(url)
-        }
+    fn what_gets_an_app_is_its_page_on_google_play() {
+        let releases = GooglePlay.releases("com.duolingo").unwrap();
+        let page = crate::model::source_page(&AppId::new(SourceKind::GooglePlay, "com.duolingo"), "");
+        assert_eq!(page.as_deref(), Some(releases[0].assets[0].url.as_str()));
     }
 
     #[test]
     fn a_known_app_is_found_whatever_marks_its_name_has() {
-        let source = GooglePlay::new(Arc::new(Silent));
+        let source = GooglePlay;
         let ids = |query: &str| -> Vec<String> {
             source.search(query, 8).unwrap().into_iter().map(|app| app.id.key).collect()
         };
@@ -437,41 +192,9 @@ mod tests {
         assert_eq!(packages.len(), all);
     }
 
-    /// [The shape is that of the pages of three games, read on 2026-12-24.]
-    #[test]
-    fn a_page_says_what_is_inside_its_kinds_its_pictures_and_more_of_it() {
-        let shot = |name: &str, n: u8| {
-            format!(
-                r#"<button data-screenshot-index="0"><img src="https://play-lh.googleusercontent.com/{name}=w526-h296" srcset="https://play-lh.googleusercontent.com/{name}=w1052-h592 2x" class="T75of" alt="Screenshot {n} of 3" itemprop="image" /></button>"#
-            )
-        };
-        let kind = |name: &str| {
-            format!(
-                r#"<div itemprop="genre"><div class="VfPpkd"></div><span aria-hidden="true">{name}</span><a href="/store/apps/category/GAME_BOARD" aria-label="{name}"></a></div>"#
-            )
-        };
-        let page = [
-            r#"<div><span class="UIuSk">In-app purchases</span></div><img src="https://play-lh.googleusercontent.com/icon=s48" alt="Icon image" />"#.to_string(),
-            shot("one", 1),
-            shot("two", 2),
-            shot("one", 3),
-            r#"<div class="bARER" data-g-id="description" inert>Roll &amp; run.<br><br>It says ><span>Contains ads</span> of another.</div>"#.to_string(),
-            kind("Board"),
-            kind("Turn-based RPG"),
-            kind("Board"),
-        ]
-        .concat();
-        assert!(earns_by(&page, "In-app purchases") && !earns_by(&page, "Contains ads"));
-        assert_eq!(kinds(&page), ["Board", "Turn-based RPG"]);
-        let at = |name: &str| format!("https://play-lh.googleusercontent.com/{name}=w1052-h592");
-        assert_eq!(screenshots(&page), [at("one"), at("two")]);
-        assert!(at_length(&page).unwrap().starts_with("Roll & run.\n\nIt says"));
-        assert!(at_length("<html></html>").is_none() && kinds("").is_empty() && screenshots("").is_empty());
-    }
-
     #[test]
     fn a_device_without_google_play_is_offered_none_of_its_apps() {
-        let play = GooglePlay::new(std::sync::Arc::new(crate::demo::DemoHttp));
+        let play = GooglePlay;
         let mut phone = Platform::preset("android-arm64").unwrap();
         assert!(play.available_on(&phone), "where it was not asked, as before");
         phone.android = Some(crate::platform::AndroidDevice { play: Some(false), ..Default::default() });
@@ -481,60 +204,26 @@ mod tests {
     }
 
     #[test]
-    fn installs_are_read_as_at_least_that_many() {
-        let page = |figure: &str| format!("<div><i class='x'>info</i></div><div>{figure}</div><div>Downloads</div>");
-        assert_eq!(installs(&page("500M+")), Some(500_000_000));
-        assert_eq!(installs(&page("1B+")), Some(1_000_000_000));
-        assert_eq!(installs(&page("10K+")), Some(10_000));
-        assert_eq!(installs(&page("1,000+")), Some(1000));
-        assert_eq!(installs(&page("many")), None);
-        assert_eq!(installs("<div>no such label</div>"), None);
-    }
-
-    #[test]
-    fn an_apps_age_is_its_rating_in_the_persons_country() {
-        struct Page(&'static str);
-        impl Http for Page {
-            fn get(&self, _: &str) -> Result<String> {
-                Ok(format!(
-                    r#"<script type="application/ld+json">{{"@type":"SoftwareApplication","name":"Moss"{}}}</script>"#,
-                    self.0
-                ))
-            }
-            fn download(
-                &self,
-                url: &str,
-                _: &std::path::Path,
-                _: &mut dyn FnMut(u64, Option<u64>) -> bool,
-            ) -> Result<String> {
-                Err(Error::NotFound(url.to_string()))
-            }
+    fn an_app_has_the_name_a_list_gives_it_and_nothing_nobody_said() {
+        let named = |key: &str| GooglePlay.summary(key).unwrap();
+        let chess = named("com.chess");
+        assert_eq!((chess.name.as_str(), chess.min_age, chess.price.as_deref()), ("Chess.com", None, None));
+        assert!(chess.rating.is_none() && chess.icon_url.is_none() && chess.downloads.is_none());
+        // By the lists of apps of a kind and of one service too, and where none has it, by its
+        // package.
+        let ids = crate::alike::groups().iter().flat_map(|group| &group.members).flat_map(|member| &member.ids);
+        let more = crate::related::families().iter().flat_map(|family| &family.members).map(|member| &member.id);
+        let mut looked = 0;
+        for package in ids.chain(more).filter_map(|id| id.strip_prefix("play:")) {
+            assert_ne!(named(package).name, package);
+            looked += 1;
         }
-        let age = |rating, country| {
-            let play = GooglePlay::new(std::sync::Arc::new(Page(rating))).in_country(country);
-            let app = play.summary("org.example.moss").unwrap();
-            (app.min_age, app.adult)
-        };
-        assert_eq!(age(r#","contentRating":"Teen""#, "US"), (Some(13), false));
-        assert_eq!(age(r#","contentRating":"Mature""#, "AU"), (Some(15), false));
-        assert_eq!(age(r#","contentRating":"PEGI 18""#, "GB"), (Some(18), true));
-        assert_eq!(age(r#","contentRating":"Unrated""#, "US"), (None, false));
-        assert_eq!(age("", "US"), (None, false), "nothing said, nothing known");
-    }
-
-    #[test]
-    fn only_a_description_of_an_app_is_read_and_only_googles_pictures() {
-        let other = r#"<script type="application/ld+json" nonce="a">{"@type":"Organization","name":"Google"}</script>"#;
-        let app =
-            r#"<script type="application/ld+json" nonce="b">{"@type":"SoftwareApplication","name":"Thing"}</script>"#;
-        assert_eq!(described(&format!("{other}{app}")).unwrap().name, "Thing");
-        assert!(described(other).is_none() && described("<html></html>").is_none());
-        assert!(described(r#"<script type="application/ld+json">not json</script>"#).is_none());
-        assert_eq!(
-            own_picture("https://play-lh.googleusercontent.com/abc").as_deref(),
-            Some("https://play-lh.googleusercontent.com/abc=s512")
-        );
-        assert!(own_picture("https://play-lh.googleusercontent.com.example.org/abc").is_none());
-        assert!(own_picture("https://example.org/play-lh.googleusercontent.com/abc").is_none());
+        assert!(looked > 5, "{looked}");
+        assert_eq!(named("org.example.tern").name, "org.example.tern");
+        assert!(GooglePlay.summary("../x").is_err());
+        // What the home page files it under, it is on its own page too.
+        assert_eq!(named("com.netflix.mediaclient").categories, ["video"]);
+        let release = GooglePlay.releases("org.example.tern").unwrap().remove(0);
+        assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=org.example.tern");
     }
 }

@@ -6,7 +6,14 @@ fn keys(list: &[&str]) -> Vec<String> {
 }
 
 fn favourite(id: &str) -> Favourite {
-    Favourite { id: id.into(), name: id.into(), author: String::new(), summary: String::new(), brought: false }
+    Favourite {
+        id: id.into(),
+        name: id.into(),
+        author: String::new(),
+        summary: String::new(),
+        brought: false,
+        adult: false,
+    }
 }
 
 /// One look, as the app makes it: what is brought becomes a favourite, then is noted.
