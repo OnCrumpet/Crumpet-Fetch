@@ -43,7 +43,7 @@ use crumpet_fetch::model::Asset;
 use crumpet_fetch::platform::Os;
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::itch_account;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -591,7 +591,9 @@ fn unpack(
         let packed: Box<dyn Read> = if name.ends_with("gz") {
             Box::new(flate2::read::MultiGzDecoder::new(file))
         } else if name.ends_with("bz2") {
-            Box::new(Streams::new(Box::new(file)))
+            // (Several of them one after another, as programs write it that pack on several
+            // processors at once, are read as one.)
+            Box::new(bzip2::read::MultiBzDecoder::new(file))
         } else {
             // (At most 512 MB kept in mind to unpack with: `xz -9` asks for 64.)
             Box::new(lzma_rust2::XzReader::new_mem_limit(file, true, 512 << 10))
@@ -601,86 +603,6 @@ fn unpack(
     let links = std::mem::take(&mut to.links);
     super::gog::make_links(fresh, links)?;
     Ok(to.brought)
-}
-
-/// A `.bz2` that is several of them one after another, as programs write it that pack on
-/// several processors at once: the library reads the first and takes it for the whole.
-struct Streams {
-    from: Rc<RefCell<Pieces>>,
-    now: bzip2_rs::DecoderReader<Piece>,
-}
-
-/// What is packed, given out up to where the next stream begins.
-struct Pieces {
-    from: Box<dyn Read>,
-    held: Vec<u8>,
-    /// Has any of this stream been given out: is its own beginning behind?
-    begun: bool,
-    ended: bool,
-}
-
-struct Piece(Rc<RefCell<Pieces>>);
-
-/// "BZh", how large its blocks are, and the mark of a block or of the end: ten bytes that
-/// come up by chance in nothing of a size that is ever unpacked.
-fn a_stream_begins(bytes: &[u8]) -> bool {
-    matches!(bytes, [b'B', b'Z', b'h', b'1'..=b'9', mark @ ..]
-        if mark.starts_with(&[0x31, 0x41, 0x59, 0x26, 0x53, 0x59]) || mark.starts_with(&[0x17, 0x72, 0x45, 0x38, 0x50, 0x90]))
-}
-const ITS_BEGINNING: usize = 10;
-
-impl Pieces {
-    /// Have `wanted` bytes at hand, if there are so many left.
-    fn hold(&mut self, wanted: usize) -> std::io::Result<()> {
-        while self.held.len() < wanted && !self.ended {
-            let had = self.held.len();
-            self.held.resize(had + 64 * 1024, 0);
-            let read = self.from.read(&mut self.held[had..]);
-            self.held.truncate(had + *read.as_ref().unwrap_or(&0));
-            self.ended = read? == 0;
-        }
-        Ok(())
-    }
-}
-
-impl Read for Piece {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let mut pieces = self.0.borrow_mut();
-        pieces.hold(buf.len() + ITS_BEGINNING)?;
-        let most = buf.len().min(pieces.held.len());
-        let next = (usize::from(!pieces.begun)..most).find(|at| a_stream_begins(&pieces.held[*at..]));
-        let given = next.unwrap_or(most);
-        buf[..given].copy_from_slice(&pieces.held[..given]);
-        pieces.held.drain(..given);
-        pieces.begun |= given > 0;
-        Ok(given)
-    }
-}
-
-impl Streams {
-    fn new(from: Box<dyn Read>) -> Streams {
-        let from = Rc::new(RefCell::new(Pieces { from, held: Vec::new(), begun: false, ended: false }));
-        Streams { now: bzip2_rs::DecoderReader::new(Piece(from.clone())), from }
-    }
-}
-
-impl Read for Streams {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            let read = self.now.read(buf)?;
-            if read > 0 || buf.is_empty() {
-                return Ok(read);
-            }
-            let mut pieces = self.from.borrow_mut();
-            pieces.hold(ITS_BEGINNING)?;
-            if !a_stream_begins(&pieces.held) {
-                return Ok(0);
-            }
-            pieces.begun = false;
-            drop(pieces);
-            self.now = bzip2_rs::DecoderReader::new(Piece(self.from.clone()));
-        }
-    }
 }
 
 fn unzip(file: std::fs::File, to: &mut Unpacking) -> Result<()> {

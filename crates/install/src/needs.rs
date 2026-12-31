@@ -244,9 +244,9 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
             ..First::default()
         }),
         // (A game of itch.io's is for this system or for Windows: its address says.)
-        Action::ItchGame if crate::winrun::find_runner(dirs).is_none() => {
+        Action::ItchGame => {
             let file = crumpet_fetch::account::ItchDownload::read(&option.asset.url)?;
-            (file.os == Os::Windows).then(python)?
+            python(file.os == Os::Windows && crate::winrun::lacks_python(dirs))
         }
         _ => None,
     }
