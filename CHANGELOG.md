@@ -19,16 +19,23 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
     ages (its lists and kinds went in 0.14.0). The well-known apps are still found by name,
     and Google Play has their details and installs them. `source::play::GooglePlay` has
     nothing to be made with any more: `GooglePlay::new` and `in_country` are gone, and so are
-    `parental::age_on_google_play` and `standing::Inside::ads`. With an age chosen, Family
+    `parental::age_on_google_play`, `standing::Inside::ads`, `source::play::PLAY` and
+    `GooglePlay::with_site`. With an age chosen, Family
     mode shows these apps no longer, as it does others nobody says the age of.
   - **Signing in to Amazon Games** is gone, with the list of what an account owns, installing
     and updating: `source::amazon`, `account::AmazonGame`, `AmazonAccount::owned`,
     `Catalog::set_amazon_owned`, `Format::AmazonGame`, `Action::AmazonGame`,
     `told::Account::Amazon`, `my_games::Places::amazon`, `phone::What::Amazon`, the sign-in
-    window's `amazon`, and most of `amazon_account` and `nile`.
+    window's `amazon` (`AmazonAsk`, `amazon_may_visit`), `account::AMAZON_PRODUCT`,
+    `amazon_download` and `amazon_key_in`, `AmazonAccount::owns_key`, `said::sign_in_to_amazon`,
+    `sign_in_to_amazon_again` and `no_room_to_go_on`, and most of `amazon_account` and `nile`.
   - What earlier versions kept of these places in the cache is deleted when `Catalog::live_for`
     makes a catalog: Google Play's pages and screenshots, and Microsoft's lists for Game Pass.
     A client has nothing to do for it, if it keeps screenshots in the cache's `screenshots`.
+  - Without an error to say so: the Microsoft Store's two Game Pass shelves are gone from
+    Home, and no price reads "Included with" any more.
+- To change in a client that makes a `Favourite` itself: it has a new field, `adult`. Give it
+  what the app says of itself, not `false`: a marked game for adults stays known by it.
 - New, for a client to call:
   - `nile::forget_amazon`, at every start: ends a sign-in to Amazon that was kept, and says
     what came of it. Only Amazon's own answer counts as taken off the account. It does
