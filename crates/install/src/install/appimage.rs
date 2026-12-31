@@ -120,11 +120,13 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
     let models = crate::ai_models::placed_for(dirs, entry).into_iter().filter(|path| !anothers(path));
     let models = models.filter(|path| remove_placed(dirs, path)).count();
     let gone = models > 0 || own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
-    let windows = match AppId::parse(&entry.id) {
-        Some(app) if app.source == SourceKind::Gog => {
-            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
-        }
-        _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
+    // (One from GOG can be here for Linux too: see `remove_replaced`.)
+    let (windows, for_linux) = match AppId::parse(&entry.id) {
+        Some(app) if app.source == SourceKind::Gog => (
+            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key)),
+            Some(dirs.applications.join("GOG").join(&app.key).join("start.sh")),
+        ),
+        _ => (crate::winrun::folder_for_app(dirs, &entry.id, None), None),
     };
     let left = entry
         .left_behind
@@ -132,12 +134,31 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         .map(PathBuf::from)
         .filter(|left| crate::winrun::is_launcher(left) || super::unpacked::is_launcher(left));
     // (Or what it was unpacked into, where a later version came as something else.)
-    for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]) {
+    for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]).chain(for_linux) {
         if left.is_file() && !anothers(&left) {
             remove_placed(dirs, &left);
         }
     }
     gone
+}
+
+/// What to say, in the question before an app is removed, of what the person loses with it: a
+/// game's folder goes with all that is in it, and many a game saves there. `None` for what is
+/// no game of a store's, or was not put here by Crumpet.
+pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
+    let program = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new)?;
+    let for_linux = super::gog::folder_of(dirs, program);
+    let own = match AppId::parse(&entry.id)?.source {
+        SourceKind::Gog => for_linux.clone(),
+        SourceKind::Epic => super::epic::folder_of(dirs, program),
+        SourceKind::Amazon => super::amazon::folder_of(dirs, program),
+        _ => return None,
+    };
+    // (One for Windows has a folder with a whole Windows of its own.)
+    own.or_else(|| crate::winrun::folder_of(dirs, program))?;
+    let said = "Saved games and settings in the game's own folder are removed with it.";
+    let more = for_linux.and_then(|folder| super::gog::goes_too(&folder));
+    Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
 }
 
 /// Is this what another app in the library than `id` is started by? Earlier versions
@@ -149,9 +170,11 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 
 /// A newer version of the app `id` is in place under another name: remove the file of
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
-/// started by it. Whether it went.
+/// started by it. Whether it went. Never a game unpacked from GOG's installer for Linux, whose
+/// place its version for Windows takes: what the person saved is in its folder, which goes when
+/// they remove the app.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && remove_placed(dirs, old)
+    !started_by_another(library, id, old) && super::gog::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
 }
 
 /// The same, but never of what `entry`, the app's new one, is started by itself: the old
@@ -209,7 +232,7 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     }
     // A game unpacked from one of GOG's installers: its folder is the game.
     if let Some(folder) = super::gog::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
+        return super::gog::remove(&folder);
     }
     // A game Legendary put into a folder of its own.
     if let Some(folder) = super::epic::folder_of(dirs, program) {

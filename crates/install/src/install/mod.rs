@@ -23,6 +23,7 @@ pub mod aur;
 pub mod brew;
 mod browser;
 mod bundle;
+mod carried;
 mod click;
 pub mod epic;
 pub mod finish;
