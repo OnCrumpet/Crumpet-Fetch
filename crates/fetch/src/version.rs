@@ -265,11 +265,13 @@ fn parts_of_upload(version: &str) -> (&str, Option<&str>) {
 }
 
 /// The number its maker gave a file on itch.io, to compare with another store's: a day, or the
-/// number itch.io itself counts by, says nothing beside "1.4".
+/// number itch.io itself counts by, says nothing beside "1.4". Nor does a year the maker calls
+/// it by.
 pub fn makers_number(version: &str) -> Option<&str> {
     let (called, _) = parts_of_upload(version);
     let number = called.strip_prefix(['v', 'V']).unwrap_or(called);
-    number.starts_with(|first: char| first.is_ascii_digit()).then_some(called)
+    let first: String = number.chars().take_while(char::is_ascii_digit).collect();
+    first.parse().is_ok_and(|first: u32| first < 1000).then_some(called)
 }
 
 /// Is this file of itch.io's newer than that one? By the day each was put up: what makers call

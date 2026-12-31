@@ -568,6 +568,7 @@ mod tests {
             ("2026-02-02", [Plain, Plain]),
             ("build 12 (2026-02-02)", [Plain, Plain]),
             ("latest", [Plain, Plain]),
+            ("2026.02.02 (2026-02-03)", [Plain, Plain]),
             ("v1.2 (2026-02-02)", [Mind, Better]),
         ] {
             let mut cells: Vec<Cell> = row("Version", &[itch, "1.4"]).cells;

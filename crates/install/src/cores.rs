@@ -94,34 +94,42 @@ fn sum_of(path: &Path) -> std::io::Result<u32> {
     }
 }
 
+/// A core there is a newer version of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Newer {
+    pub here: CoreHere,
+    /// The sum (CRC-32) of that version.
+    pub sum: u32,
+}
+
 /// Of the cores that are here, those a Crumpet app fetched and that there is a newer one of
 /// now. Asks the server only where there is one of those. Reads files: not on the thread that
 /// draws. `library` is where the library is kept.
-pub fn newer(http: Arc<dyn Http>, library: &Path, here: Vec<CoreHere>) -> Result<Vec<CoreHere>> {
+pub fn newer(http: Arc<dyn Http>, library: &Path, here: Vec<CoreHere>) -> Result<Vec<Newer>> {
     let fetched = Fetched::open(library);
     let http = Now(http);
     let mut lists: BTreeMap<String, String> = BTreeMap::new();
     let mut found = Vec::new();
-    for one in here.into_iter().filter(|one| !fetched.sums(&one.core).is_empty() && !one.core.is_locked()) {
-        if !lists.contains_key(&one.core.from) {
-            lists.insert(one.core.from.clone(), http.get(&format!("{}.index-extended", one.core.from))?);
-            // (not shown)
+    for here in here.into_iter().filter(|here| !fetched.sums(&here.core).is_empty() && !here.core.is_locked()) {
+        let core = &here.core;
+        if !lists.contains_key(&core.from) {
+            let list = format!("{}.index-extended", core.from); // (not shown)
+            lists.insert(core.from.clone(), http.get(&list)?);
         }
-        let listed = listed(&lists[&one.core.from], &format!("{}.zip", one.core.file)); // (not shown)
-        let Some(listed) = listed else { continue };
-        // (The file itself is read only where it may be another: some are very large.)
-        if fetched.sums(&one.core) != [listed] && fetched.ours(&one.core).is_some_and(|there| there != listed) {
-            found.push(one);
+        let Some(sum) = listed(&lists[&core.from], &format!("{}.zip", core.file)) else { continue }; // (not shown)
+                                                                                                     // (The file itself is read only where it may be another: some are very large.)
+        if fetched.sums(core) != [sum] && fetched.ours(core).is_some_and(|there| there != sum) {
+            found.push(Newer { here, sum });
         }
     }
     Ok(found)
 }
 
-/// Of these, those that are still a Crumpet app's to bring up to date: the person may have
-/// updated or locked one in RetroArch since. Asks nobody, and reads files.
-pub fn still_ours(library: &Path, cores: Vec<CoreHere>) -> Vec<CoreHere> {
+/// Of these, those that are still to bring up to date: another window or app may have done it
+/// since, or the person updated or locked one in RetroArch. Asks nobody, and reads files.
+pub fn still_newer(library: &Path, found: Vec<Newer>) -> Vec<Newer> {
     let fetched = Fetched::open(library);
-    cores.into_iter().filter(|one| fetched.ours(&one.core).is_some()).collect()
+    found.into_iter().filter(|one| fetched.ours(&one.here.core).is_some_and(|there| there != one.sum)).collect()
 }
 
 /// Put the newest in place of one that [`newer`] named, and say whether it was: not where that
@@ -343,7 +351,8 @@ mod tests {
         let core = core("newer");
         let (library, path) = (library(&core), core.path());
         let here = || vec![CoreHere { core: core.clone(), systems: vec!["NES"] }];
-        let is_newer = |server: &Arc<Server>| newer(server.clone(), &library, here()).unwrap() == here();
+        let is_newer = |server: &Arc<Server>| !newer(server.clone(), &library, here()).unwrap().is_empty();
+        let still = |sum| !still_newer(&library, vec![Newer { here: here().remove(0), sum }]).is_empty();
         let now = || std::fs::read(&path).unwrap();
         fetch(has(b"first", 28), &library, &core, &mut |_, _| true).unwrap();
         // Made again the next day, and the same.
@@ -362,14 +371,14 @@ mod tests {
         for _ in 0..3 {
             Fetched::add(&library, &core, crc).unwrap();
             assert!(is_newer(&third) && is_newer(&has(b"fourth", 31)));
-            assert_eq!(still_ours(&library, here()), here());
+            assert!(still(crc) && !still(sum_of(&path).unwrap()));
         }
         // Locked in RetroArch, as either version of it does that.
         for lock in ["moss_libretro.lck", "moss_libretro.so.lck"] {
             std::fs::write(core.into.join(lock), b"").unwrap();
             assert!(!is_newer(&third), "{lock}");
             assert!(!renew(third.clone(), &library, &core, &mut |_, _| true).unwrap(), "{lock}");
-            assert!(now() == b"second" && still_ours(&library, here()).is_empty(), "{lock}");
+            assert!(now() == b"second" && !still(0), "{lock}");
             std::fs::remove_file(core.into.join(lock)).unwrap();
         }
         assert!(renew(third.clone(), &library, &core, &mut |_, _| true).unwrap());
@@ -379,7 +388,7 @@ mod tests {
         let fourth = has(b"fourth", 31);
         let meanwhile = &mut |_, _| std::fs::write(&path, b"theirs").is_ok();
         assert!(!renew(fourth.clone(), &library, &core, meanwhile).unwrap());
-        assert!(now() == b"theirs" && !is_newer(&fourth) && still_ours(&library, here()).is_empty());
+        assert!(now() == b"theirs" && !is_newer(&fourth) && !still(0));
         assert!(!renew(fourth, &library, &core, &mut |_, _| true).unwrap());
         assert!(now() == b"theirs" && left(&core).len() == 1);
         done(&core);
