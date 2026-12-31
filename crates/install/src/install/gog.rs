@@ -668,9 +668,14 @@ pub(super) fn remove(game: &Path) -> bool {
     gone || !aside.is_empty()
 }
 
-/// What goes with the game in this folder when it is removed: for the question before that.
-pub(super) fn goes_too(game: &Path) -> Option<String> {
-    let aside = set_aside(game);
+/// What goes with the game of this number when it is removed, beside the folder that `program`,
+/// which starts it, is in: for the question before that.
+pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> {
+    let game = dirs.applications.join("GOG").join(id);
+    let mut aside = set_aside(&game);
+    if !program.starts_with(&game) && is_there(&game) {
+        aside.insert(0, game);
+    }
     (!aside.is_empty()).then(|| format!("So is what is left in {}.", listed(&aside)))
 }
 

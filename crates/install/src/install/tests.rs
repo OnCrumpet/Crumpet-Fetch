@@ -2625,8 +2625,16 @@ mod gog_games {
             store_managed: true,
             ..Default::default()
         };
+        // The person is told before it that both go, and what an update of that one left.
+        let aside = into.with_extension("kept-1");
+        std::fs::create_dir_all(&aside).unwrap();
+        let into: std::path::PathBuf = into.components().collect();
+        let aside: std::path::PathBuf = aside.components().collect();
+        let said = crate::install::saves_go_too(&dirs, &entry).unwrap();
+        let both = format!("So is what is left in {}, {}.", into.display(), aside.display());
+        assert!(said.ends_with(&both), "{said}");
         assert!(crate::install::remove_app(&dirs, &library, &entry));
-        assert!(!into.exists() && !windows.exists());
+        assert!(!into.exists() && !windows.exists() && !aside.exists());
         let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
     }
 

@@ -51,6 +51,9 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
     `Catalog::available_sources`.
   - `Favourite::adult`: that an app is for adults stays known of one that is still marked after
     it was removed. `Favourite::of` and `Library::remove` fill it.
+- `install::saves_go_too` also names the folder of a GOG game for Linux that is here still
+  where its version for Windows took its place, and what updates had set aside of it: both go
+  when the game is removed.
 - A search at F-Droid no longer lists a well-known app that F-Droid does not have: Netflix's
   page offered it there, and nothing was behind it.
 

@@ -148,9 +148,9 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
 /// no game of a store's, or was not put here by Crumpet.
 pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
     let program = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new)?;
-    let for_linux = super::gog::folder_of(dirs, program);
-    let own = match AppId::parse(&entry.id)?.source {
-        SourceKind::Gog => for_linux.clone(),
+    let app = AppId::parse(&entry.id)?;
+    let own = match app.source {
+        SourceKind::Gog => super::gog::folder_of(dirs, program),
         SourceKind::Epic => super::epic::folder_of(dirs, program),
         SourceKind::Amazon => super::amazon::folder_of(dirs, program),
         _ => return None,
@@ -158,7 +158,9 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
     // (One for Windows has a folder with a whole Windows of its own.)
     own.or_else(|| crate::winrun::folder_of(dirs, program))?;
     let said = "Saved games and settings in the game's own folder are removed with it.";
-    let more = for_linux.and_then(|folder| super::gog::goes_too(&folder));
+    // (GOG's for Linux may be here still where its version for Windows is: see `remove_replaced`.
+    // It goes as well.)
+    let more = (app.source == SourceKind::Gog).then(|| super::gog::goes_too(dirs, &app.key, program)).flatten();
     Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
 }
 
