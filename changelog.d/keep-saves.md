@@ -18,8 +18,13 @@
   the game's, and what could not be moved. That is tried again at every update, and is named also
   where an update fails. It is no reason any more not to update the game.
 - A game is not installed, updated, added to or removed by two Crumpet apps at once, and not
-  updated while it is running: both are said before anything is fetched. `install::remove_app` and
+  updated while it is running: both are said before anything is fetched, and it is asked again
+  as the old version makes way. The new one cannot be started until what the person saved is in
+  it: `start.sh` says so meanwhile, and what it stands in for is `.crumpet-start`.
+  `install::remove_app` and
   `remove_placed` remove nothing of a game that is being installed, and answer `false`.
+- Extra content for a GOG game for Linux no longer replaces a file that the person changed: theirs
+  is kept beside it as "(older)", and the outcome's message says so.
 - Installing the version for Windows of a GOG game that is here for Linux no longer deletes the
   one for Linux with what was saved in it. The message says where that is, and it goes when the
   game is removed.

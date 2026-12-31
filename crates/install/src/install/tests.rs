@@ -2574,6 +2574,8 @@ mod gog_games {
     #[test]
     fn removing_a_game_removes_what_updates_left_and_says_so_before() {
         let (dirs, _, into) = kept_and_unpacked("gog-remove");
+        // (As the folder is read, with this system's own sign between two names.)
+        let into: std::path::PathBuf = into.components().collect();
         let entry = |id: &str, path: &Path| crumpet_fetch::library::InstalledApp {
             id: id.to_string(),
             path: Some(path.display().to_string()),
