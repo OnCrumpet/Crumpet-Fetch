@@ -20,6 +20,9 @@
 - A game is not installed, updated, added to or removed by two Crumpet apps at once, and not
   updated while it is running: both are said before anything is fetched. `install::remove_app` and
   `remove_placed` remove nothing of a game that is being installed, and answer `false`.
+- Installing the version for Windows of a GOG game that is here for Linux no longer deletes the
+  one for Linux with what was saved in it. The message says where that is, and it goes when the
+  game is removed.
 - Removing a GOG game for Linux also removes what updates had set aside of it.
   `install::saves_go_too` has the sentence for the question before that: saved games in the
   game's own folder go too (for games from GOG, Epic and Amazon).
