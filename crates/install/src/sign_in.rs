@@ -185,6 +185,51 @@ pub trait Asks: Sync {
     fn start(&self, program: &Path, args: &[String]) -> Result<()> {
         install::launch_with(program, args)
     }
+    /// The page of Crumpet's that another device opens, where it could reach this one. For
+    /// an app's own tests, where there is no other device.
+    fn other_device(&self, what: What, look: &str, done: &str) -> Option<Box<dyn OtherDevice>> {
+        let waiting = FromPhone::start(what, &self.language(), look, done).ok()?;
+        Some(Box::new(waiting))
+    }
+    /// How long is waited for whom. For an app's own tests, where nobody answers.
+    fn waits(&self) -> Waits {
+        Waits::default()
+    }
+}
+
+/// What waits for another device's answer.
+pub trait OtherDevice {
+    fn address(&self) -> String;
+    /// The letters to type instead of scanning the address.
+    fn letters(&self) -> Option<String>;
+    fn take(&self) -> Option<Sent>;
+}
+
+impl OtherDevice for FromPhone {
+    fn address(&self) -> String {
+        FromPhone::address(self).to_string()
+    }
+    fn letters(&self) -> Option<String> {
+        self.code().map(str::to_string)
+    }
+    fn take(&self) -> Option<Sent> {
+        FromPhone::take(self)
+    }
+}
+
+/// How long a sign-in waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waits {
+    /// For Crumpet Browser to say that it knows what is asked of it.
+    pub starts_within: Duration,
+    /// For the person, in Crumpet Browser or on another device.
+    pub answers_within: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Self {
+        Waits { starts_within: Duration::from_secs(25), answers_within: Duration::from_secs(600) }
+    }
 }
 
 pub fn no_browser() -> String {
@@ -236,11 +281,18 @@ impl Account {
 
 /// Somebody signed in, and nothing of it is kept yet: for [`keep`], or, where the sign-in was
 /// stopped meanwhile, for nobody.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct SignedIn {
     pub account: Account,
     /// The store's key to the account, for where sign-ins are kept and nowhere else.
     key: Option<String>,
+}
+
+/// (Without the key: what is printed may end in a log.)
+impl std::fmt::Debug for SignedIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.debug_struct("SignedIn").field("account", &self.account).finish_non_exhaustive()
+    }
 }
 
 /// How [`ask`] ended.
@@ -268,12 +320,12 @@ pub fn ask(shop: Shop, way: Way, with: &dyn Asks) -> Asked {
 fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     let line = match way {
         Way::Elsewhere => match shop {
-            Shop::Steam => return Ok(in_steams_app(with)?.map(steams)),
+            Shop::Steam => return Ok(in_steams_app(with)?.map(SignedIn::from)),
             Shop::Gog => elsewhere(What::Gog, with)?,
             Shop::Epic => elsewhere(What::Epic, with)?,
         },
         Way::Browser => match in_browser(shop, with) {
-            Ok(Answer::Steams(account)) => return Ok(Some(steams(account))),
+            Ok(Answer::Steams(account)) => return Ok(Some(account.into())),
             Ok(Answer::Line(line)) => Some(line),
             Ok(Answer::No) => None,
             Err(why) => {
@@ -288,7 +340,8 @@ fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     let mut going = || with.going();
     let signed_in = match shop {
         Shop::Steam => {
-            steams(steam_account::parse(&line).ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?)
+            let account = steam_account::parse(&line);
+            account.ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?.into()
         }
         Shop::Gog => {
             let (account, key) = gog_account::library(http.as_ref(), &line)?;
@@ -302,8 +355,11 @@ fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     Ok(Some(signed_in))
 }
 
-fn steams(account: SteamAccount) -> SignedIn {
-    SignedIn { account: Account::Steam(account), key: None }
+/// (Steam gives no key.)
+impl From<SteamAccount> for SignedIn {
+    fn from(account: SteamAccount) -> SignedIn {
+        SignedIn { account: Account::Steam(account), key: None }
+    }
 }
 
 /// The store's page in the window: what it handed back, as the store's own part of
@@ -312,7 +368,15 @@ fn in_window(shop: Shop, with: &dyn Asks) -> Result<Option<String>> {
     if !with.going() {
         return Ok(None);
     }
-    let Some(line) = with.window(shop.site(), &shop.session(with.dirs()))? else { return Ok(None) };
+    let (session, config) = (shop.session(with.dirs()), &with.dirs().config);
+    // Whoever signed out left their session for the key Steam made to be taken away with. This
+    // may be somebody else, who is not to come in as them, nor to lose a key of their own.
+    if shop == Shop::Steam && steam_key::owed(config, None, window::session_kept(&session)) == steam_key::Owed::Ask {
+        window::must_go(&session)?;
+        steam_key::no_session_for_it(config);
+    }
+    window::begin(&session)?;
+    let Some(line) = with.window(shop.site(), &session)? else { return Ok(None) };
     if shop != Shop::Gog {
         return Ok(Some(line));
     }
@@ -326,11 +390,6 @@ enum Answer {
     Steams(SteamAccount),
     No,
 }
-
-/// How long Crumpet Browser is given to say that it knows what is asked of it, and how long
-/// the person has.
-const STARTS_WITHIN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 25_000 });
-const TEN_MINUTES: Duration = Duration::from_secs(600);
 
 /// The store's page in Crumpet Browser. The one-time code it ends with comes back in a file
 /// that only this person can read, which is gone once it was read. An error says why the
@@ -352,12 +411,13 @@ fn in_browser(shop: Shop, with: &dyn Asks) -> std::result::Result<Answer, String
         };
         with.start(&browser.program, &browser.args_writing(&args, &folder))?;
         let going = || with.going();
+        let Waits { starts_within, answers_within } = with.waits();
         if shop == Shop::Steam {
             // (Older ones than know any other store know Steam, and do not say so first.)
-            let account = steam_account::await_hand_back(&file, TEN_MINUTES, &going)?;
+            let account = steam_account::await_hand_back(&file, answers_within, &going)?;
             return Ok(Some(account.map_or(Answer::No, Answer::Steams)));
         }
-        Ok(match gog_account::await_hand_back(&file, STARTS_WITHIN, TEN_MINUTES, &going)? {
+        Ok(match gog_account::await_hand_back(&file, starts_within, answers_within, &going)? {
             HandedBack::Code(line) => Some(Answer::Line(line)),
             HandedBack::Declined => Some(Answer::No),
             HandedBack::NotUnderstood => None,
@@ -390,17 +450,16 @@ pub fn forget_hand_back(dirs: &Dirs, shop: Shop) {
 fn elsewhere(what: What, with: &dyn Asks) -> Result<Option<String>> {
     let look = with.translated("Scan the code on your TV to sign in.");
     let done = with.translated("Sent. Look at your TV.");
-    let waiting = FromPhone::start(what, &with.language(), &look, &done).ok();
+    let waiting = with.other_device(what, &look, &done);
     if !with.going() {
         return Ok(None);
     }
     with.step(match &waiting {
-        Some(waiting) => {
-            Step::Codes { address: waiting.address().to_string(), letters: waiting.code().map(str::to_string) }
-        }
+        Some(waiting) => Step::Codes { address: waiting.address(), letters: waiting.letters() },
         None => Step::NoOtherDevice,
     });
-    let answer = sent(&|| waiting.as_ref().and_then(FromPhone::take), &|| with.going(), TEN_MINUTES)?;
+    let answer =
+        sent(&|| waiting.as_ref().and_then(|waiting| waiting.take()), &|| with.going(), with.waits().answers_within)?;
     if answer.is_some() {
         with.step(Step::Answered);
     }
@@ -442,8 +501,7 @@ fn sent(take: &dyn Fn() -> Option<Sent>, going: &dyn Fn() -> bool, patience: Dur
 fn in_steams_app(with: &dyn Asks) -> Result<Option<SteamAccount>> {
     const LONGEST: Duration = Duration::from_secs(300);
     let http = with.http();
-    let mut session = steam_qr::start(http.as_ref(), with.app())
-        .map_err(|e| Error::Unsupported(format!("Could not start signing in to Steam: {e}")))?;
+    let mut session = steam_qr::start(http.as_ref(), with.app())?;
     let (mut shown, mut was_scanned, began) = (String::new(), false, Instant::now());
     loop {
         if !with.going() {
@@ -524,8 +582,8 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
     });
     if let Err(why) = written {
         // (A keyring that did not answer may yet take it: that it is to be forgotten is
-        // written down, where that can be.) The key from before is written over, so nobody is
-        // signed in now; but Steam has none, and whoever was signed in there still is.
+        // written down, where that can be.) The key from before is written over, or may be, so
+        // nobody is signed in now; but Steam has none, and whoever was signed in there still is.
         if let Some(name) = name {
             keeper.forget(name);
         }
@@ -539,12 +597,18 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
         });
         return Err(why);
     }
+    window::ended(&shop.session(dirs));
     if let Some((steamid, played)) = steam {
         let before = match &before {
             Some(Account::Steam(before)) => Some(before.steamid.as_str()),
             _ => None,
         };
         kept.key_stays = of_another_account(&steamid, before, dirs, keeper);
+        // (A keyring that would not forget that key is told at the next start.)
+        let owed = keeper.owed();
+        if !owed.is_empty() {
+            let _ = save(&mut |library| library.sign_ins.signed_out = owed.clone());
+        }
         // How long each game was played, where Steam said, beside what the Steam app's own
         // files here say.
         let hours = steams_hours(dirs);
@@ -594,9 +658,12 @@ pub struct SignedOut {
 pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow, save: Save) -> Result<SignedOut> {
     forget_hand_back(dirs, shop);
     window.close();
-    let key = shop.key().and_then(|name| keeper.take(name));
+    // Steam's own key to the account is no sign-in, and goes with it all the same.
+    let has_steam_key = shop == Shop::Steam && steam_key::kept(&dirs.config).is_some();
+    let names = shop.key().into_iter().chain(has_steam_key.then_some(secrets::STEAM_KEY));
+    let keys: Vec<(&'static str, Option<String>)> = names.map(|name| (name, keeper.take(name))).collect();
     // Before the library is written, which says what the keyring could not be told to forget.
-    if let Some(name) = shop.key() {
+    for (name, _) in &keys {
         keeper.forget(name);
     }
     let owed = keeper.owed();
@@ -607,7 +674,7 @@ pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow,
         library.sign_ins.signed_out = owed.clone();
     });
     if let Err(why) = written {
-        if let Some(name) = shop.key() {
+        for (name, key) in &keys {
             // The key is what a second try needs. Where it cannot be kept again, only what is
             // owed is taken back.
             if key.as_ref().is_none_or(|key| keeper.put(name, key).is_err()) {
@@ -624,13 +691,11 @@ pub fn sign_out(shop: Shop, dirs: &Dirs, keeper: &Keeper, window: &SignInWindow,
         });
         return Err(why);
     }
+    window::ended(&shop.session(dirs));
     let mut revoke = false;
     if shop == Shop::Steam {
         let _ = std::fs::remove_file(steams_hours(dirs));
-        if steam_key::kept(&dirs.config).is_some() {
-            keeper.forget(secrets::STEAM_KEY);
-            revoke = steam_key::forget(&dirs.config);
-        }
+        revoke = has_steam_key && steam_key::forget(&dirs.config);
     }
     if !revoke {
         window.sign_out(&shop.session(dirs));
@@ -656,13 +721,13 @@ pub fn after_sign_out(signed_out: SignedOut, dirs: &Dirs, window: &SignInWindow)
 /// in the middle of: with nobody signed in, neither the window's session nor what the store's
 /// helper program noted of the account stays, or the next person to press "Sign in" would come
 /// in as the one before. `library` is the file every Crumpet app shares: another may have
-/// signed in meanwhile. For Epic; the others leave nothing that needs it.
+/// signed in meanwhile. (Only what a sign-in left: the session a review was posted with, and
+/// one that a key is still to be taken away with, are none of its business.)
 pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInWindow) -> Result<()> {
-    if shop != Shop::Epic {
-        return Ok(());
-    }
     let session = shop.session(dirs);
-    if !window::session_kept(&session) && !legendary::home(dirs).exists() {
+    // (Epic's is opened for nothing else.)
+    let left = window::session_kept(&session) && (shop == Shop::Epic || window::was_begun(&session));
+    if !left && (shop != Shop::Epic || !legendary::home(dirs).exists()) {
         return Ok(());
     }
     let nobody = || match Library::open(library) {
@@ -670,8 +735,11 @@ pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInW
         _ => false,
     };
     window.came_to_nothing(shop.site(), &session, nobody, || {
+        window::ended(&session);
         forget_hand_back(dirs, shop);
-        legendary::signed_out(dirs);
+        if shop == Shop::Epic {
+            legendary::signed_out(dirs);
+        }
     })
 }
 

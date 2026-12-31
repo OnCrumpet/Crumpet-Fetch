@@ -49,12 +49,78 @@ pub fn new_enough(said: &str) -> bool {
     }
 }
 
-/// Is a winget that is new enough on this computer? Asked once for the run. (Off
-/// Windows this is only asked of a device being played, a demo's or a test's
-/// Windows, which is taken to have one.)
+/// What was found when winget was last looked for.
+static READY: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+/// Is a winget that is new enough on this computer? Asked once for the run, and again
+/// after [`set_up`]. (Off Windows this is only asked of a device being played, a demo's
+/// or a test's Windows, which is taken to have one.)
 pub fn ready() -> bool {
-    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *READY.get_or_init(|| !cfg!(windows) || run_winget(&["--version".to_string()]).is_ok_and(|said| new_enough(&said)))
+    let mut known = READY.lock().unwrap_or_else(|broken| broken.into_inner());
+    *known.get_or_insert_with(works)
+}
+
+fn works() -> bool {
+    !cfg!(windows) || run_winget(&["--version".to_string()]).is_ok_and(|said| new_enough(&said))
+}
+
+/// Has Windows set up the winget it comes with, for this account. A new account has it
+/// only once Windows gets round to it. [Microsoft's own words for it, read 2026-12-29:
+/// <https://learn.microsoft.com/en-us/windows/package-manager/winget/>]
+const REGISTER: &str = "Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe";
+
+/// Puts in the newest winget with Microsoft's own module for it, for this account only,
+/// so that nobody has to be an administrator. [From the same page and the module's help:
+/// `Repair-WinGetPackageManager` "can also install the WinGet client if it is not already
+/// installed"; `-Force` closes one that is running.]
+const PUT_IN: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; \
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
+    Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null; \
+    Install-Module -Name Microsoft.WinGet.Client -Force -Scope CurrentUser -Repository PSGallery | Out-Null; \
+    Import-Module Microsoft.WinGet.Client; \
+    Repair-WinGetPackageManager -Latest -Force";
+
+/// Set up winget where it is missing or too old: the one Windows comes with, and where
+/// that does not do it the newest from Microsoft. Takes a minute or more.
+pub fn set_up() -> Result<()> {
+    set_up_with(&mut works, &mut |script| {
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]);
+        command.stdin(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(NO_WINDOW);
+        }
+        let output = command.output().map_err(|e| format!("PowerShell could not be started: {e}"))?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr).trim().to_string()),
+        }
+    })?;
+    *READY.lock().unwrap_or_else(|broken| broken.into_inner()) = Some(true);
+    Ok(())
+}
+
+fn set_up_with(
+    works: &mut dyn FnMut() -> bool,
+    run: &mut dyn FnMut(&str) -> std::result::Result<(), String>,
+) -> Result<()> {
+    let mut said = String::new();
+    for script in [REGISTER, PUT_IN] {
+        if let Err(e) = run(script) {
+            said = e;
+        }
+        if works() {
+            return Ok(());
+        }
+    }
+    let detail = match said.is_empty() {
+        true => "It was put in, and it still does not answer.".to_string(),
+        false => format!("Windows said: {}", said.lines().next().unwrap_or_default()),
+    };
+    Err(crate::told::Told::new("winget couldn't be set up.").detail(detail).into())
 }
 
 /// Where App Installer, which brings winget, is set up: its page in the Microsoft Store.
@@ -802,6 +868,24 @@ mod tests {
         assert!(super::new_enough("v1.6.2771"));
         assert!(!super::new_enough("v1.0.11692"), "Windows 10's own, from 2020");
         assert!(!super::new_enough("'winget' is not recognized"));
+    }
+
+    #[test]
+    fn winget_is_set_up_from_windows_own_and_only_then_fetched() {
+        let tries = |works_after: usize| {
+            let ran = std::cell::RefCell::new(Vec::new());
+            let done = set_up_with(&mut || ran.borrow().len() >= works_after, &mut |script| {
+                ran.borrow_mut().push(script.to_string());
+                Err("no such package".to_string())
+            });
+            (done, ran.into_inner())
+        };
+        assert_eq!(tries(1).1, [REGISTER]);
+        let (done, ran) = tries(2);
+        assert!(done.is_ok() && ran == [REGISTER, PUT_IN]);
+        let failed = tries(3).0.unwrap_err().told("winget");
+        assert_eq!(failed.summary, "winget couldn't be set up.");
+        assert!(failed.detail.contains("no such package"), "{failed:?}");
     }
 
     use super::*;

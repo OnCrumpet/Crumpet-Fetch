@@ -1,0 +1,35 @@
+{
+ "services": [
+  {
+   "id": 225,
+   "is_comprehensively_reviewed": false,
+   "urls": [
+    "spotify.com",
+    "spotifyforvendors.com",
+    "spotifyjobs.com",
+    "scdn.co",
+    "spoti.fi",
+    "spotifycdn.com",
+    "spotifycdn.net",
+    "lifeatspotify.com"
+   ],
+   "name": "Spotify",
+   "updated_at": "2026-06-17T03:00:00.242513",
+   "created_at": "2018-01-16T15:26:06.332058",
+   "slug": "spotify",
+   "rating": "E"
+  },
+  {
+   "id": 7902,
+   "is_comprehensively_reviewed": false,
+   "urls": [
+    "statsforspotify.com"
+   ],
+   "name": "Stats for spotify",
+   "updated_at": "2023-04-22T11:50:37.466207",
+   "created_at": "2023-04-03T21:02:42.431544",
+   "slug": "stats-for-spotify",
+   "rating": "N/A"
+  }
+ ]
+}

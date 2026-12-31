@@ -1,0 +1,45 @@
+{
+ "appid": "com.aurora.store",
+ "tags": {
+  "4.8.5": [
+   {
+    "appid": "com.aurora.store",
+    "version_code": 77,
+    "version_name": "4.8.5",
+    "tag": "4.8.5",
+    "commit": "5bfabd0192ee00d436a5fdaa0ca4ab20e2e3ee55",
+    "recipe": null,
+    "timestamp": 1795874146,
+    "cpu_count": 32,
+    "reproducible": true,
+    "error": null,
+    "build_log": null,
+    "upstream_signed_apk_sha256": "8de3fee45516ceff15564606adc63e1032c9460c49521aa0c2fee9065d0424a1",
+    "built_unsigned_apk_sha256": "0ac992a79a75c7ec06a89cff231c5de51982c823cd7dc0f79119c962e2f356da",
+    "signature_copied_apk_sha256": "8de3fee45516ceff15564606adc63e1032c9460c49521aa0c2fee9065d0424a1",
+    "maintainer_notes": null
+   }
+  ],
+  "4.8.4": [
+   {
+    "appid": "com.aurora.store",
+    "version_code": 76,
+    "version_name": "4.8.4",
+    "tag": "4.8.4",
+    "commit": "ad3d349edce82e119ba239f3a07b3afe028abd19",
+    "recipe": null,
+    "timestamp": 1785176945,
+    "cpu_count": 16,
+    "reproducible": true,
+    "error": null,
+    "build_log": null,
+    "upstream_signed_apk_sha256": "8a1ed9aa09631290da91cb793e0517b0f20dc70239ac94ae6682cd94f91a4bad",
+    "built_unsigned_apk_sha256": "bc87d8f82ab1ff839c81dc0d070c53fc9a3b13589901985ec4e1cdff6436cf24",
+    "signature_copied_apk_sha256": "8a1ed9aa09631290da91cb793e0517b0f20dc70239ac94ae6682cd94f91a4bad",
+    "maintainer_notes": null
+   }
+  ]
+ },
+ "version_codes": {},
+ "sha256": {}
+}

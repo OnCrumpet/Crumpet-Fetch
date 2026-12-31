@@ -591,6 +591,18 @@ fn aur_search_and_info_parse_the_documented_shape() {
     assert!(server.requests().iter().all(|(_, headers)| !headers.contains_key("authorization")));
 }
 
+/// The other names an app may be packaged under, all in one question.
+#[test]
+fn the_aur_is_asked_once_for_an_apps_other_packages() {
+    let asked = "/rpc/v5/info?arg[]=paru-bin&arg[]=paru-appimage&arg[]=paru-git&arg[]=paru-svn&arg[]=paru-hg";
+    let answer = fixture("aur_info.json").replace(r#""Name": "paru""#, r#""Name": "paru-bin""#);
+    let server = Server::start(vec![(asked, Reply::json(&answer))]);
+    let found = aur(&server).packagings("paru");
+    assert_eq!(found.iter().map(|app| app.id.to_string()).collect::<Vec<_>>(), ["aur:paru-bin"]);
+    assert_eq!(server.requests().len(), 1);
+    assert!(aur(&Server::start(vec![])).packagings("paru").is_empty(), "one that fails has nothing to say");
+}
+
 #[test]
 fn an_aur_search_costs_one_request() {
     let server = Server::start(vec![("/rpc/v5/search/paru?by=name-desc", Reply::json(&fixture("aur_search.json")))]);
@@ -988,7 +1000,7 @@ fn the_snap_store_is_searched_and_installs_are_left_to_snapd() {
     assert_eq!(hits[0].id, AppId::new(SourceKind::Snap, "vlc"));
     assert_eq!((hits[0].name.as_str(), hits[0].author.as_str()), ("VLC", "VideoLAN"));
     // Filed under Crumpet Market's kind for the Snap Store's "photo-and-video".
-    assert_eq!(hits[0].categories, ["graphics"]);
+    assert_eq!(hits[0].categories, ["photos"]);
     let release = &source.releases("vlc").unwrap()[0];
     assert!(!release.version.is_empty() && release.assets[0].size > 0);
     assert_eq!(release.assets[0].info.as_ref().unwrap().format, crumpet_fetch::asset::Format::SnapStore);
@@ -1171,10 +1183,11 @@ fn steam_apps_are_found_and_handed_to_steam() {
     assert_eq!(app.warning, None, "Portal 2 has a Linux build and Steam is here: nothing to warn about");
     assert_eq!(with_steam.pictures("620").len(), 2);
 
-    // Without Steam on the machine there is nothing to hand over to: the web page says how to get it.
+    // Without Steam on the machine it goes in first; the page to look at is the one on the web.
     let without = Steam::with_api(http(), &server.url("/st"), &linux, vec![], false);
     let release = &without.releases("620").unwrap()[0];
-    assert_eq!(release.assets[0].url, "https://store.steampowered.com/app/620");
+    let links: Vec<&str> = release.assets.iter().map(|a| a.url.as_str()).collect();
+    assert_eq!(links, ["steam://install/620", "https://store.steampowered.com/app/620"]);
     assert!(without.summary("620").unwrap().warning.unwrap().contains("Steam is not installed"));
 
     // A game made only for Windows: its page says how players find it on Linux, from
@@ -1214,6 +1227,17 @@ fn steam_apps_are_found_and_handed_to_steam() {
     assert!(!to_protondb());
     steam.summary("620").unwrap();
     assert!(to_protondb(), "its page does ask");
+
+    // Not where the person switched ProtonDB off: the page then says only that Proton
+    // is used.
+    let server = Server::start(vec![
+        ("/st/appdetails?appids=620&l=english&cc=US", Reply::json(&windows_only)),
+        ("/st/protondb/reports/summaries/620.json", Reply::json(r#"{"tier":"gold","total":2109}"#)),
+    ]);
+    let steam = Steam::with_api(Arc::new(client(&server, None)), &server.url("/st"), &linux, vec![], true)
+        .leaving_out_protondb(Arc::new(true.into()));
+    assert!(steam.summary("620").unwrap().warning.unwrap().contains("works for most games but not all"));
+    assert!(!server.requests().iter().any(|(path, _)| path.contains("protondb")));
 
     // Valve's own test on SteamOS comes first, and says why when it fails; a game that
     // needs another company's account says so, without Steam's remarks in brackets.
@@ -1577,8 +1601,11 @@ fn a_google_play_page_is_read_and_google_play_is_never_searched() {
     assert_eq!(app.downloads, Some(100_000_000));
     assert_eq!(app.popularity, Some(100_000_000));
     assert_eq!((app.min_age, app.adult), (Some(10), false), "\"Everyone 10+\", as its page says");
-    // Its page files it under Google Play's "GAME_ARCADE".
-    assert_eq!((app.categories.as_slice(), app.game_kind), (&["games"][..], Some("arcade")));
+    // Categories take nothing from it: neither the word its page files an app under, nor
+    // its lists, which its terms keep for personal, non-commercial use.
+    assert_eq!((app.categories.as_slice(), app.game_kind), (&[][..], None));
+    assert!(crumpet_fetch::categories::ALL.iter().all(|kind| !source.lists_kind(kind.key)));
+    assert!(source.browse("games", None, 10).is_none());
     assert!(app.icon_url.as_deref().unwrap().starts_with("https://play-lh.googleusercontent.com/"));
     let release = &source.releases("com.mojang.minecraftpe").unwrap()[0];
     assert_eq!(release.assets[0].url, "https://play.google.com/store/apps/details?id=com.mojang.minecraftpe");
@@ -2189,6 +2216,50 @@ fn a_project_that_only_goes_by_an_apps_name_never_stands_in_for_it() {
     // Named by the entry: one app, wherever it is found.
     assert_eq!(on("macos-arm64", "tern"), [["github:harbour/tern", "brew:tern"]]);
     assert_eq!(on("linux-x64-arch", "tern"), [["flathub:org.harbour.Tern", "github:harbour/tern"]]);
+}
+
+/// Flathub's lists are wider than a category: what is filed elsewhere is left out and
+/// another page read to make up for it, and what only says it of itself is found by the
+/// category's words, unless it is a game or a browser.
+#[test]
+fn a_category_leaves_out_what_flathub_files_elsewhere() {
+    use crumpet_fetch::source::{flathub::Flathub, Source};
+    let hit = |id: &str, main: &str, sub: &str, says: &str, installs: u32| {
+        format!(
+            r#"{{"app_id":"org.example.{id}","name":"{id}","summary":"{says}","main_categories":"{main}","sub_categories":["{sub}"],"installs_last_month":{installs}}}"#
+        )
+    };
+    let hits = |all: &[String]| format!(r#"{{"hits":[{}]}}"#, all.join(","));
+    let found = hits(&[
+        hit("Said", "utility", "", "A VPN for everyone", 5000),
+        hit("Played", "game", "ArcadeGame", "Escape the VPN", 9000),
+        hit("Unknown", "utility", "", "A VPN nobody uses", 3),
+        hit("Unrelated", "utility", "", "A clock", 9000),
+    ]);
+    let server = Server::start(vec![("/fh/search?locale=en", Reply::json(&found))]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said"]);
+    assert_eq!(list[0].categories[0], "privacy");
+    let asked: Vec<String> = server.requests().iter().map(|(path, _)| path.clone()).collect();
+    let page = asked.iter().find(|path| path.contains("/collection/category/")).unwrap().clone();
+
+    let first = hits(&[
+        hit("Vault", "utility", "Security", "Keeps passwords", 900),
+        hit("Chatty", "network", "Chat", "Talk", 8000),
+    ]);
+    let second = hits(&[hit("Keyring", "utility", "Security", "Keeps keys", 700)]);
+    let next = page.replace("page=1&", "page=2&");
+    let server = Server::start(vec![
+        (page.as_str(), Reply::json(&first)),
+        (next.as_str(), Reply::json(&second)),
+        ("/fh/search?locale=en", Reply::json(&found)),
+    ]);
+    let flathub = Flathub::with_api(Arc::new(client(&server, None)), &server.url("/fh"), Vec::new());
+    let list = flathub.browse("privacy", None, 10).unwrap().apps;
+    let names: Vec<&str> = list.iter().map(|app| app.name.as_str()).collect();
+    assert_eq!(names, ["Said", "Vault", "Keyring"], "the most installed first, and no chat");
 }
 
 /// A tag asks each store what it files under it: Steam by the tag's number, leaving out

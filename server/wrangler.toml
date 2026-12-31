@@ -1,0 +1,37 @@
+# Cloudflare's settings for this server (see README.md). The keys are never in here.
+name = "crumpet-server"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+
+# Nothing about who asked for what is written down.
+[observability]
+enabled = false
+
+# At most 30 questions a minute from one address, at each of Cloudflare's places.
+[[ratelimits]]
+name = "LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 60
+
+# And what is asked of Shopify at each of those places, by everybody together: a key may
+# search five times a second.
+[[ratelimits]]
+name = "TOGETHER"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 240
+  period = 60
+
+# YouTube counts by the day, not by the second: at most 30 channels a minute at each place, so
+# that a busy hour leaves something for the rest of the day.
+[[ratelimits]]
+name = "YOUTUBE"
+namespace_id = "1003"
+
+  [ratelimits.simple]
+  limit = 30
+  period = 60

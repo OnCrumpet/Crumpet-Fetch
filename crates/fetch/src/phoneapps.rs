@@ -3,10 +3,11 @@
 //! LinuxPhoneApps.org (<https://linuxphoneapps.org>) lists apps for Linux phones, each
 //! tried on one and rated for how well it works there. The apps it rates 4 or 5 of 5 come
 //! with Crumpet Fetch (`data/linuxphoneapps.json`, made by `scripts/linuxphoneapps.py`),
-//! by AppStream id and by the names their packages have at each family of distributions. Its content is under
-//! CC BY-SA 4.0; `data/NOTICES.md` credits it. Its maintainer said in 2026 that work on it
-//! would stop, so the list is taken as it is and not fetched again: someone else trying
-//! an app on a phone is a "works on phones", never a "made for phones".
+//! by AppStream id and by the names their packages have at each family of distributions.
+//! Its content is under CC BY-SA 4.0; `data/NOTICES.md` credits it. Its maintainer said in
+//! 2026 that work on it would stop, but apps were still being added in November: run the
+//! script again now and then. (Compared on 2026-12-29: nothing new.) Someone else trying an
+//! app on a phone is a "works on phones", never a "made for phones".
 
 use crate::model::{AppSummary, SourceKind};
 use std::collections::HashSet;

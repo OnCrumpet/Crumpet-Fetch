@@ -154,7 +154,7 @@ pub fn read_itad(answer: &Value, slug: &str, matched: Matched) -> Option<Prices>
 }
 
 /// `2025-09-17` for a Unix time.
-fn day_of(unix: u64) -> String {
+pub(super) fn day_of(unix: u64) -> String {
     let days = (unix / 86_400) as i64;
     // Howard Hinnant's days-to-civil.
     let z = days + 719_468;

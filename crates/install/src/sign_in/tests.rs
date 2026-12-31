@@ -5,13 +5,14 @@ use crate::legendary::tests as epics;
 use crumpet_fetch_accounts::secrets::{Place, Vault};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::Mutex;
 
 const CODE: &str = "0123456789abcdef0123456789abcdef";
 
+/// `true` for a keyring that is locked: it says what it has, and forgets nothing.
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, String>>);
+struct Memory(Mutex<BTreeMap<String, String>>, AtomicBool);
 impl Vault for Memory {
     fn place(&self) -> Place {
         Place::Keyring
@@ -24,6 +25,9 @@ impl Vault for Memory {
         Ok(())
     }
     fn forget(&self, name: &str) -> Result<()> {
+        if self.1.load(SeqCst) {
+            return Err(Error::Unsupported("The keyring is locked.".into()));
+        }
         self.0.lock().unwrap().remove(name);
         Ok(())
     }
@@ -60,8 +64,25 @@ struct App {
     window: Option<&'static str>,
     browser: Option<&'static str>,
     going: AtomicBool,
+    patience: Duration,
     steps: Mutex<Vec<Step>>,
     opened: Mutex<Vec<String>>,
+    /// What another device sends, after an answer that somebody made up.
+    phone: Option<&'static str>,
+}
+
+/// Another device, on the page of one store.
+struct Phone(&'static str, Mutex<Vec<Sent>>);
+impl OtherDevice for Phone {
+    fn address(&self) -> String {
+        format!("https://example.invalid/{}", self.0)
+    }
+    fn letters(&self) -> Option<String> {
+        Some("ABCD".into())
+    }
+    fn take(&self) -> Option<Sent> {
+        self.1.lock().unwrap().pop()
+    }
 }
 
 impl App {
@@ -72,8 +93,10 @@ impl App {
             window: None,
             browser: None,
             going: AtomicBool::new(true),
+            patience: Waits::default().answers_within,
             steps: Mutex::default(),
             opened: Mutex::default(),
+            phone: None,
         }
     }
     fn opened(&self) -> Vec<String> {
@@ -97,6 +120,9 @@ impl Asks for App {
     fn going(&self) -> bool {
         self.going.load(SeqCst)
     }
+    fn waits(&self) -> Waits {
+        Waits { starts_within: Duration::from_millis(300), answers_within: self.patience }
+    }
     fn step(&self, step: Step) {
         self.steps.lock().unwrap().push(step);
     }
@@ -110,6 +136,16 @@ impl Asks for App {
         assert!(window::signing_in(folder).is_none(), "another app would clear this one's session");
         self.opened.lock().unwrap().push(format!("window {site}"));
         Ok(self.window.map(str::to_string))
+    }
+    fn other_device(&self, what: What, look: &str, done: &str) -> Option<Box<dyn OtherDevice>> {
+        assert!(look.contains("Scan") && done.contains("Sent"));
+        let name = match what {
+            What::Gog => "gog",
+            What::Epic => "epic",
+            _ => panic!("nobody signs in to that one here"),
+        };
+        let sent = vec![Sent::Answer(self.phone?.to_string()), Sent::MadeUp];
+        Some(Box::new(Phone(name, sent.into())))
     }
     fn browser(&self) -> std::result::Result<TvBrowser, String> {
         Ok(TvBrowser { program: "crumpet-browser".into(), before: vec![] })
@@ -269,7 +305,7 @@ fn steams_key_is_never_used_for_another_account_and_the_hours_are_the_new_ones()
     let (keeper, shelf) = (keeper(), Shelf(Library::default().into(), true));
     let save = |change: &mut dyn FnMut(&mut Library)| shelf.save(change);
     let account = |steamid: &str, played: &[(u32, u64, u64)]| {
-        steams(SteamAccount {
+        SignedIn::from(SteamAccount {
             steamid: steamid.into(),
             owned: vec![440],
             played: played.to_vec(),
@@ -309,6 +345,39 @@ fn steams_key_is_never_used_for_another_account_and_the_hours_are_the_new_ones()
     assert!(!window::session_kept(&session));
 }
 
+/// Steam's key is owed a second try as the sign-ins are, whichever way the account goes; and a
+/// sign-out that did not happen leaves it.
+#[test]
+fn steams_key_that_a_locked_keyring_keeps_is_forgotten_at_the_next_start() {
+    let Some(dirs) = epics::device("one-locked") else { return };
+    let account = |steamid: &str| SteamAccount { steamid: steamid.into(), owned: vec![440], ..Default::default() };
+    let there = |locked: bool, writes: bool| {
+        let memory = Arc::new(Memory::default());
+        memory.set(secrets::STEAM_KEY, "its key").unwrap();
+        memory.1.store(locked, SeqCst);
+        steam_key::keep(&dirs.config, "1", false).unwrap();
+        let library = Library { steam: Some(account("1")), ..Default::default() };
+        (Keeper::new(memory), Shelf(library.into(), writes))
+    };
+    let owed = |shelf: &Shelf| shelf.0.borrow().sign_ins.signed_out.clone();
+
+    let (keeper, shelf) = there(true, true);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap();
+    assert_eq!(owed(&shelf), [secrets::STEAM_KEY]);
+    let (keeper, shelf) = there(true, true);
+    keep(account("2").into(), &dirs, &keeper, &|change| shelf.save(change)).unwrap();
+    assert_eq!(owed(&shelf), [secrets::STEAM_KEY]);
+    // A keyring that does as it is told: nothing is owed.
+    let (keeper, shelf) = there(false, true);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap();
+    assert!(owed(&shelf).is_empty() && keeper.take(secrets::STEAM_KEY).is_none());
+    // Not written down: the account and its key are there still.
+    let (keeper, shelf) = there(false, false);
+    sign_out(Shop::Steam, &dirs, &keeper, &SignInWindow::new(), &|change| shelf.save(change)).unwrap_err();
+    assert!(shelf.0.borrow().steam.is_some() && keeper.take(secrets::STEAM_KEY).is_some());
+    assert!(steam_key::kept(&dirs.config).is_some());
+}
+
 #[test]
 fn a_game_claimed_since_is_news_and_a_sign_out_meanwhile_is_not_undone() {
     let Some(dirs) = epics::device("one-again") else { return };
@@ -332,18 +401,165 @@ fn what_a_stopped_sign_in_left_goes_unless_another_app_signed_in() {
     if cfg!(target_os = "macos") {
         return;
     }
-    let session = Shop::Epic.session(&dirs);
-    let left = || {
+    let file = dirs.config.join("library.json");
+    let left = |shop: Shop| {
+        let session = shop.session(&dirs);
+        window::begin(&session).unwrap();
         std::fs::create_dir_all(&session).unwrap();
         std::fs::write(session.join("cookies"), "half a sign-in").unwrap();
+        session
     };
-    left();
+    let theirs = Library {
+        steam: Some(SteamAccount::default()),
+        gog: Some(GogAccount::default()),
+        epic: Some(EpicAccount::default()),
+        ..Default::default()
+    };
+    for shop in Shop::ALL {
+        let session = left(shop);
+        theirs.save(&file).unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.exists(), "{shop:?}: it is that sign-in's");
+        Library::default().save(&file).unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(!session.exists() && !window::was_begun(&session), "{shop:?}");
+    }
+}
+
+/// A review is posted on the store's own page, with nobody signed in under Settings: the
+/// person goes on using that session, whatever else happens.
+#[test]
+fn the_session_a_review_was_posted_with_is_no_sign_ins() {
+    let Some(dirs) = epics::device("one-review") else { return };
+    if cfg!(target_os = "macos") {
+        return;
+    }
     let file = dirs.config.join("library.json");
-    let theirs = Library { epic: Some(EpicAccount::default()), ..Default::default() };
-    theirs.save(&file).unwrap();
-    came_to_nothing(Shop::Epic, &dirs, &file, &SignInWindow::new()).unwrap();
-    assert!(session.exists(), "it is that sign-in's");
     Library::default().save(&file).unwrap();
-    came_to_nothing(Shop::Epic, &dirs, &file, &SignInWindow::new()).unwrap();
+    for shop in [Shop::Steam, Shop::Gog] {
+        let session = shop.session(&dirs);
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("cookies"), "the reviewer's").unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.join("cookies").exists(), "{shop:?}");
+        // A sign-in opened over it, and closed.
+        let app = App::new(dirs.clone(), Arc::new(Gog));
+        assert_eq!(ask(shop, Way::Window, &app).answer.unwrap(), None);
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(session.join("cookies").exists(), "{shop:?}: it was there before");
+    }
+}
+
+/// Signed out with no network: the session stays, for the key Steam made to be taken away with.
+/// Whoever signs in next does not come in as the one before, and is not asked for their own.
+#[test]
+fn the_session_kept_for_steams_key_is_not_for_the_next_person() {
+    let Some(dirs) = epics::device("one-next") else { return };
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let file = dirs.config.join("library.json");
+    Library::default().save(&file).unwrap();
+    steam_key::keep(&dirs.config, "1", true).unwrap();
+    assert!(steam_key::forget(&dirs.config));
+    let session = Shop::Steam.session(&dirs);
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("cookies"), "Ada's").unwrap();
+    came_to_nothing(Shop::Steam, &dirs, &file, &SignInWindow::new()).unwrap();
+    assert!(session.exists(), "the key goes first, as that account");
+    let app = App::new(dirs.clone(), Arc::new(Gog));
+    assert_eq!(ask(Shop::Steam, Way::Window, &app).answer.unwrap(), None);
+    assert!(!window::session_kept(&session), "the window clears it before it opens");
+    // Somebody else's, half signed in.
+    SignInWindow::new().settle("steam", &session).unwrap();
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::write(session.join("cookies"), "Grace's").unwrap();
+    assert_eq!(steam_key::owed(&dirs.config, None, true), steam_key::Owed::Tell);
+    came_to_nothing(Shop::Steam, &dirs, &file, &SignInWindow::new()).unwrap();
     assert!(!session.exists());
+}
+
+/// Steam, whose code changes once, is scanned, and is approved.
+#[derive(Default)]
+struct Steam(AtomicUsize);
+impl Http for Steam {
+    fn get(&self, url: &str) -> Result<String> {
+        Err(Error::NotFound(url.to_string()))
+    }
+    fn post_form(&self, url: &str, _: &str) -> Result<String> {
+        if url.contains("BeginAuthSession") {
+            return Ok(
+                r#"{"response":{"client_id":"1","request_id":"r","challenge_url":"https://s.team/q/1/1"}}"#.into()
+            );
+        }
+        Ok(match self.0.fetch_add(1, SeqCst) {
+            0 => r#"{"response":{"had_remote_interaction":false,"new_client_id":"2","new_challenge_url":"https://s.team/q/1/2"}}"#,
+            1 | 2 => r#"{"response":{"had_remote_interaction":true}}"#,
+            _ => r#"{"response":{"access_token":"aaa.eyJzdWIiOiI3NjU2MTE5ODAwMDAwMDAwMSJ9.signature"}}"#,
+        }
+        .into())
+    }
+    fn get_private(&self, url: &str) -> Result<String> {
+        match url.contains("GetOwnedGames") {
+            true => Ok(r#"{"response":{"games":[{"appid":570}]}}"#.into()),
+            false => Err(Error::NotFound(url.to_string())),
+        }
+    }
+    fn download(&self, url: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        panic!("{url} is not fetched")
+    }
+}
+
+#[test]
+fn with_the_steam_app_every_new_code_is_shown_and_stopping_is_heard() {
+    let Some(dirs) = epics::device("one-steam-app") else { return };
+    let app = App::new(dirs, Arc::new(Steam::default()));
+    let new = signed_in(ask(Shop::Steam, Way::Elsewhere, &app));
+    let Account::Steam(account) = &new.account else { panic!("{new:?}") };
+    assert_eq!((account.steamid.as_str(), &account.owned[..]), ("76561198000000001", &[570][..]));
+    let code = |address: &str| Step::Codes { address: address.into(), letters: phone::steams_code(address) };
+    let steps = [code("https://s.team/q/1/1"), code("https://s.team/q/1/2"), Step::Scanned(true)];
+    assert_eq!(app.steps(), steps, "each said once");
+    app.going.store(false, SeqCst);
+    assert_eq!(ask(Shop::Steam, Way::Elsewhere, &app).answer.unwrap(), None);
+    assert_eq!(app.steps(), []);
+}
+
+#[test]
+fn what_another_device_sends_signs_in_and_what_somebody_made_up_does_not() {
+    let Some(dirs) = epics::device("one-phone-answers") else { return };
+    let mut app = App::new(dirs, Arc::new(Gog));
+    app.phone = Some("agoodcode");
+    let new = signed_in(ask(Shop::Gog, Way::Elsewhere, &app));
+    assert!(matches!(&new.account, Account::Gog(account) if account.owned.len() == 3), "{new:?}");
+    let codes =
+        |name: &str| Step::Codes { address: format!("https://example.invalid/{name}"), letters: Some("ABCD".into()) };
+    assert_eq!(app.steps(), [codes("gog"), Step::Answered]);
+    app.http = Arc::new(epics::NoNet);
+    app.phone = Some(CODE);
+    let new = signed_in(ask(Shop::Epic, Way::Elsewhere, &app));
+    assert!(matches!(&new.account, Account::Epic(_)), "{new:?}");
+    assert_eq!(app.steps(), [codes("epic"), Step::Answered]);
+}
+
+#[test]
+fn where_no_other_device_can_answer_that_is_said_before_anything_is_waited_for() {
+    let Some(dirs) = epics::device("one-phone") else { return };
+    let mut app = App::new(dirs, Arc::new(Gog));
+    app.patience = Duration::from_millis(20);
+    for shop in [Shop::Gog, Shop::Epic] {
+        let why = ask(shop, Way::Elsewhere, &app).answer.unwrap_err().to_string();
+        assert!(why.contains("Nothing came from your phone"), "{why}");
+        let steps = app.steps();
+        assert_eq!(steps, [Step::NoOtherDevice]);
+    }
+    app.going.store(false, SeqCst);
+    assert_eq!(ask(Shop::Gog, Way::Elsewhere, &app).answer.unwrap(), None);
+}
+
+#[test]
+fn a_key_is_never_printed_and_epics_word_that_it_ended_is_known() {
+    let new = SignedIn { account: Account::Gog(GogAccount::default()), key: Some("lasting".into()) };
+    assert!(!format!("{new:?}").contains("lasting"));
+    assert!(sign_in_again(&said::sign_in_to_epic_again()));
 }

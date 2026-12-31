@@ -182,17 +182,65 @@ fn helpers_in(folder: &Path) -> Result<PathBuf> {
     Ok(folder.join("run.py")) // (not shown)
 }
 
+#[cfg(target_os = "linux")]
 fn on_path(program: &str) -> Option<PathBuf> {
-    let folders = std::env::var_os("PATH")?;
-    std::env::split_paths(&folders).map(|folder| folder.join(program)).find(|path| path.is_file())
+    all_on_path(program).next()
+}
+
+/// Every one of that name on the path, in its order.
+fn all_on_path(program: &str) -> impl Iterator<Item = PathBuf> {
+    let folders = std::env::var_os("PATH").unwrap_or_default();
+    let all: Vec<PathBuf> = std::env::split_paths(&folders).map(|folder| folder.join(program)).collect();
+    all.into_iter().filter(|path| path.is_file())
 }
 
 /// Python, where the device has it.
 pub fn python() -> Option<PathBuf> {
-    on_path("python3")
-        .or_else(|| on_path("python"))
-        .or_else(|| on_path("python3.exe"))
-        .or_else(|| on_path("python.exe")) // (not shown)
+    let mut found = ["python3", "python", "python3.exe", "python.exe"].into_iter().flat_map(all_on_path); // (not shown)
+                                                                                                          // Windows itself puts both of those on the path, to open nothing but the Microsoft
+                                                                                                          // Store: a real one may come after them. And one installed since this program started
+                                                                                                          // is not on the path it was given.
+    #[cfg(windows)]
+    let found = found.find(|path| !is_only_an_offer(path)).or_else(put_in_since);
+    #[cfg(not(windows))]
+    let found = found.next();
+    found
+}
+
+/// Is this the stand-in Windows has where there is no Python? It fails at anything asked.
+#[cfg(windows)]
+fn is_only_an_offer(program: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    if !program.components().any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps")) {
+        return false;
+    }
+    let mut asked = std::process::Command::new(program);
+    asked.arg("--version").creation_flags(NO_WINDOW).stdin(std::process::Stdio::null());
+    !asked.output().is_ok_and(|answer| answer.status.success())
+}
+
+/// Where Python's own installer puts it, for one person or for all; the newest.
+#[cfg(windows)]
+fn put_in_since() -> Option<PathBuf> {
+    let own = std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("Programs").join("Python"));
+    let all = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let found: Vec<PathBuf> = own
+        .into_iter()
+        .chain(all)
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("Python3"))
+        .map(|entry| entry.path().join("python.exe"))
+        .filter(|program| program.is_file())
+        .collect();
+    // ("Python314" is newer than "Python39", and "Python313-32" the same as "Python313".)
+    let version = |program: &PathBuf| {
+        let folder = program.parent().and_then(|folder| folder.file_name()).unwrap_or_default().to_string_lossy();
+        let digits: String = folder.trim_start_matches("Python3").chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().unwrap_or(0)
+    };
+    found.into_iter().max_by_key(version)
 }
 
 /// Can programs be shut in on this system? Asked once: bubblewrap is tried on
@@ -463,7 +511,7 @@ fn search_for(
     let python = python().ok_or_else(|| {
         use crate::told::{Action, Helper, Told};
         Error::from(
-            Told::new("Install Python to use search plugins.")
+            Told::new("Search plugins need Python.")
                 .detail("Plugins are small Python programs, and Python isn't on this device.")
                 .action(Action::Install(Helper::Python)),
         )
