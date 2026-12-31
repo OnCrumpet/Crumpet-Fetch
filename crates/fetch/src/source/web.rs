@@ -428,6 +428,8 @@ mod tests {
     fn a_site_can_open_on_the_page_people_came_for() {
         // TSN's front page is news; what there is to watch is on its own page.
         assert_eq!(address("tsn.ca"), "https://tsn.ca/live");
+        // Xbox's front page sells consoles and games; its games in the cloud are on theirs.
+        assert_eq!(address("xbox.com"), "https://xbox.com/play");
         assert_eq!(address("netflix.com"), "https://netflix.com/");
         assert_eq!(address("unlisted.example"), "https://unlisted.example/");
         let files = Websites { tv: true, os: Os::Linux }.releases("tsn.ca").unwrap().remove(0).assets;
