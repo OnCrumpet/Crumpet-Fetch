@@ -4,10 +4,11 @@
 
 use crumpet_fetch::meta::{self, Ask, Choice, Credit, Known, Meta};
 use crumpet_fetch::model::AppId;
+use crumpet_fetch::switches::Switches;
 use crumpet_fetch::Catalog;
 use std::path::Path;
 
-pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> Result<(), String> {
+pub fn run(catalog: &Catalog, cache: &Path, config: &Path, switches: &Switches, args: &[String]) -> Result<(), String> {
     let json = args.iter().any(|arg| arg == "--json");
     let args: Vec<&String> = args.iter().filter(|arg| *arg != "--json").collect();
     let Some(id) = args.first() else { return Err("meta needs an app's id".into()) };
@@ -26,6 +27,8 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> R
     let mut known = Known::of(&details.summary);
     if let Some(release) = details.release.as_ref().or(details.versions.first()) {
         known.version = release.version.clone();
+        let offered = release.options.first();
+        known.apk = offered.and_then(|offered| meta::Apk::of(&details.summary, &offered.asset, &offered.info));
     }
     // A Steam game's own store has its pictures; SteamGridDB is for those without.
     known.has_art = id.source == crumpet_fetch::model::SourceKind::Steam;
@@ -39,11 +42,14 @@ pub fn run(catalog: &Catalog, cache: &Path, config: &Path, args: &[String]) -> R
         country: crumpet_fetch::region::from_env().unwrap_or_else(|| "US".to_string()),
         steamgriddb_key: key("STEAMGRIDDB_KEY"),
         itad_key: key("ITAD_KEY"),
+        // This command shows all there is, on any system.
+        apple_chips: true,
         choices,
         price_record: meta::price_record_file(config),
+        leave_out: switches.left_out(),
     };
     let http = catalog.http();
-    let found = meta::gather(http.as_ref(), &cache.join("meta"), &known, &ask, &|_| {});
+    let found = meta::gather(http.as_ref(), &meta::folder(cache), &known, &ask, &|_| {});
     if json {
         println!("{}", serde_json::to_string_pretty(&found).map_err(|e| e.to_string())?);
     } else {
@@ -72,11 +78,26 @@ fn print(known: &Known, found: &Meta) {
         list("Developer", &identity.developers);
         list("Publisher", &identity.publishers);
         list("Series", &identity.series);
+        list("Genre", &identity.genres);
+        list("Ways to play", &identity.modes);
+        if let Some(players) = &identity.players {
+            let fewest = players.fewest.filter(|n| *n < players.most).map(|n| format!("{n} to ")).unwrap_or_default();
+            println!("  {:<14} {fewest}{}", "Players", players.most);
+        }
+        list("Made with", &identity.engines);
+        list("Music", &identity.composers);
+        if !identity.trailer.is_empty() {
+            println!("  {:<14} {}", "Trailer", identity.trailer);
+        }
         if !identity.released.is_empty() {
             println!("  {:<14} {}", "Released", identity.released);
         }
         if !identity.website.is_empty() {
             println!("  {:<14} {}", "Website", identity.website);
+        }
+        if let Some(score) = &identity.score {
+            let reviews = score.reviews.map(|n| format!(", {n} reviews")).unwrap_or_default();
+            println!("  {:<14} {}/100 at {}{reviews}", "Critics", score.score, score.by);
         }
         for rating in &identity.ratings {
             println!("  {:<14} {}", rating.board, rating.rating);
@@ -119,6 +140,7 @@ fn print(known: &Known, found: &Meta) {
             );
         }
     }
+    print_safety(found);
     if let Some(card) = &found.scorecard {
         println!("\nOpenSSF Scorecard {}/10 ({})", card.score, card.date);
         for check in &card.checks {
@@ -164,6 +186,15 @@ fn print(known: &Known, found: &Meta) {
             credit(&proton.credit)
         );
     }
+    if let Some(report) = &found.apple_chips {
+        let since = if report.since.is_empty() { String::new() } else { format!(" (version {})", report.since) };
+        println!(
+            "\nOn Macs with Apple's chips: {}{since}\n  \"{}\"\n  from {}",
+            report.runs.describe(),
+            report.said,
+            credit(&report.credit)
+        );
+    }
     if let Some(art) = &found.art {
         for (kind, picture) in [("poster", &art.poster), ("hero", &art.hero), ("logo", &art.logo), ("icon", &art.icon)]
         {
@@ -192,7 +223,106 @@ fn print(known: &Known, found: &Meta) {
         }
         println!("  from {}", credit(&prices.credit));
     }
+    if let Some(funding) = &found.funding {
+        println!("\nTakes donations:");
+        for way in &funding.ways {
+            println!("  {:<20} {}", way.place, way.link);
+        }
+        println!("  from {}", funding.credit.link);
+    }
+    if let Some(views) = &found.views {
+        println!("\nWikipedia: opened {} times in {} ({})", views.views, views.month, views.language);
+        println!("  from {}", credit(&views.credit));
+    }
     if let Some(seen) = &found.seen {
         println!("\nLowest seen: {} on {}", seen.lowest, seen.lowest_on);
+    }
+}
+
+/// What is known of its safety, and of the service it belongs to.
+fn print_safety(found: &Meta) {
+    if let Some(attacked) = &found.attacked {
+        let flaws = attacked.here.iter().map(|flaw| ("in this version", flaw));
+        for (which, flaw) in flaws.chain(attacked.before.iter().map(|flaw| ("in the app, version not known", flaw))) {
+            let ransom = if flaw.ransom { ", for ransom too" } else { "" };
+            println!(
+                "\nUsed by attackers ({which}): {} since {}{ransom}\n  from {}",
+                flaw.id,
+                flaw.since,
+                credit(&flaw.credit)
+            );
+        }
+    }
+    for breach in found.breaches.iter().flat_map(|breaches| &breaches.found) {
+        println!(
+            "\nLeaked: {} on {}, {} accounts ({})\n  from {}",
+            breach.site,
+            breach.date,
+            breach.accounts,
+            breach.kinds.join(", "),
+            credit(&breach.credit)
+        );
+    }
+    if let Some(terms) = &found.terms {
+        println!(
+            "\nTerms of {} ({}): grade {} as of {}, {} points for, {} against\n  {}\n  from {}",
+            terms.name,
+            terms.site,
+            terms.grade,
+            terms.date,
+            terms.good,
+            terms.bad,
+            terms.worst.join("\n  "),
+            credit(&terms.credit)
+        );
+    }
+    if let Some(two_step) = &found.two_step {
+        let methods = if two_step.methods.is_empty() { "none".to_string() } else { two_step.methods.join(", ") };
+        println!(
+            "\nTwo-step sign-in at {}: {methods}  {}\n  from {}",
+            two_step.site,
+            two_step.how,
+            credit(&two_step.credit)
+        );
+    }
+    if let Some(leaving) = &found.leaving {
+        println!(
+            "\nDeleting an account at {}: {:?}  {}\n  from {}",
+            leaving.site,
+            leaving.difficulty,
+            leaving.link,
+            credit(&leaving.credit)
+        );
+    }
+    if let Some(rebuilt) = &found.rebuilt {
+        let same = if rebuilt.same { "the same" } else { "not the same" };
+        println!(
+            "\nBuilt again from its code: {same} ({}, {})\n  from {}",
+            rebuilt.version,
+            rebuilt.date,
+            credit(&rebuilt.credit)
+        );
+    }
+    let trackers = |trackers: &crumpet_fetch::trackers::Trackers, of: &str| {
+        let names: Vec<String> =
+            trackers.found.iter().map(|one| format!("{} ({})", one.name, one.kinds.join(", "))).collect();
+        let names = if names.is_empty() { "none".to_string() } else { names.join(", ") };
+        println!(
+            "\nTrackers {of}, of {} looked for: {names}\n  from {}",
+            trackers.looked_for,
+            credit(&trackers.credit)
+        );
+    };
+    if let Some(found) = &found.trackers {
+        trackers(found, "its manifest names");
+    }
+    if let Some(looked) = &found.looked {
+        println!("\nLooked at {} on {}: signature {:?}", looked.file, looked.date, looked.signature);
+        if let Some(found) = &looked.trackers {
+            trackers(found, "in the file");
+        }
+    }
+    if let Some(recommended) = &found.recommended {
+        println!("\nRecommended by {}", credit(&recommended.credit));
     }
 }

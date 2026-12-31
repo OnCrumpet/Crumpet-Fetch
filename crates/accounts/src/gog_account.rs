@@ -491,8 +491,16 @@ pub fn fetch(
     access: &str,
     folder: &std::path::Path,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<Vec<std::path::PathBuf>> {
+) -> Result<Fetched> {
     fetch_parts(http, id, installer, access, folder, progress, false)
+}
+
+/// The files of a download, in the order GOG lists them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fetched {
+    pub files: Vec<std::path::PathBuf>,
+    /// GOG gave a sum for every one of them, and each adds up to it.
+    pub checked: bool,
 }
 
 /// The same for what comes with a game (see [`Extra`]): GOG names a sum for each of
@@ -508,7 +516,7 @@ pub fn fetch_extra(
     folder: &std::path::Path,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
 ) -> Result<Vec<std::path::PathBuf>> {
-    fetch_parts(http, id, extra, access, folder, progress, true)
+    fetch_parts(http, id, extra, access, folder, progress, true).map(|fetched| fetched.files)
 }
 
 fn fetch_parts(
@@ -519,12 +527,13 @@ fn fetch_parts(
     folder: &std::path::Path,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
     no_sum_is_none: bool,
-) -> Result<Vec<std::path::PathBuf>> {
+) -> Result<Fetched> {
     std::fs::create_dir_all(folder)?;
     let listed = installer.files.iter().fold(0u64, |sum, part| sum.saturating_add(part.size));
     let whole = listed.max(installer.total_size).max(1);
     let mut before = 0u64;
     let mut fetched: Vec<std::path::PathBuf> = Vec::new();
+    let mut checked = true;
     for part in &installer.files {
         // Asked for just before it is wanted: the answer is good for a short while.
         let place = place_of(http, id, part, access)?;
@@ -559,6 +568,7 @@ fn fetch_parts(
                 }
             },
         };
+        checked &= wanted.is_some();
         let mut tell = |here: u64| progress(before.saturating_add(here).min(whole), Some(whole));
         // As long as GOG says it is, to the byte, and adding up: where GOG gives a sum.
         let whole_file = |file: &std::path::Path, tell: &mut dyn FnMut(u64) -> bool| -> Result<bool> {
@@ -593,7 +603,7 @@ fn fetch_parts(
         fetched.push(dest);
     }
     progress(whole, Some(whole));
-    Ok(fetched)
+    Ok(Fetched { files: fetched, checked })
 }
 
 #[cfg(test)]
@@ -888,11 +898,12 @@ mod tests {
             }],
         };
         let mut seen = Vec::new();
-        let files = fetch(&gog, 7, &installer, "WORKING", &folder, &mut |done, of| {
+        let Fetched { files, checked } = fetch(&gog, 7, &installer, "WORKING", &folder, &mut |done, of| {
             seen.push((done, of));
             true
         })
         .unwrap();
+        assert!(checked);
         assert_eq!(files, [folder.join("setup_game_1.0_(64bit)_(12345).exe")]);
         assert_eq!(std::fs::read(&files[0]).unwrap(), b"hello world");
         assert_eq!(seen.last(), Some(&(11, Some(11))));
@@ -970,7 +981,7 @@ mod tests {
         rounded.files[0].size = 1024 * 1024;
         *gog.sends.lock().unwrap() = b"hello world".to_vec();
         *gog.md5.lock().unwrap() = SUM.to_string();
-        let files = fetch(&gog, 7, &rounded, "WORKING", &folder, &mut |_, _| true).unwrap();
+        let files = fetch(&gog, 7, &rounded, "WORKING", &folder, &mut |_, _| true).unwrap().files;
         assert_eq!(std::fs::read(&files[0]).unwrap(), b"hello world");
         std::fs::remove_file(&files[0]).unwrap();
 

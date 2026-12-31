@@ -278,7 +278,7 @@ fn run(
     let mut command = if cfg!(target_os = "linux") {
         let python = crate::winrun::python(dirs).ok_or_else(|| {
             crate::said::needs(
-                "Install Python 3 to use your Epic games.",
+                "Epic games need Python 3.",
                 "Legendary, which downloads them, needs Python 3, and it isn't on this device.",
                 crumpet_fetch::told::Helper::Python,
             )

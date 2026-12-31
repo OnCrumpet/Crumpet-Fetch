@@ -1,7 +1,8 @@
 //! Opening a game in its maker's own launcher (Battle.net, Ubisoft Connect, the EA app,
 //! Rockstar's): see `crumpet_fetch::launchers`.
 //!
-//! The launcher has to be on the device: where it is not, the person is led to its own page.
+//! The launcher has to be on the device: where it is not, the error names it, for a client
+//! to put it in and ask again.
 //! What it is told as it starts is the one word its maker's program knows the game by. It
 //! signs the person in, installs the game and starts it; nothing here does any of that.
 //!
@@ -82,7 +83,7 @@ pub fn carry_out(dirs: &Dirs, asset: &Asset) -> Result<Outcome> {
     let (program, code) = asked_in(&asset.url)
         .ok_or_else(|| Error::Unsupported("That is not a game of a launcher known here.".into()))?;
     let words = program.words(code);
-    let missing = || crate::said::launcher_first(&asset.name, program.page(&Platform::detect()));
+    let missing = || crate::said::needs_launcher(&asset.name, program.page(&Platform::detect()));
     match std::env::consts::OS {
         "linux" => {
             let (folder, file) = set_up(dirs, program).ok_or_else(missing)?;
@@ -141,6 +142,34 @@ mod tests {
         Asset { name: name.into(), url: address(launcher, code), ..Asset::default() }
     }
 
+    /// Asked before an install starts: the launcher where it is not here, nothing once it is.
+    #[test]
+    fn a_launcher_that_is_missing_is_named_before_the_install_starts() {
+        use crumpet_fetch::asset::{AssetInfo, Format};
+        let folder = std::env::temp_dir().join(format!("crumpet-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let dirs = dirs(&folder);
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let asset = game("battle-net", "Battle.net", "WTCG");
+        let info = AssetInfo { format: Format::LauncherGame, ..crumpet_fetch::asset::classify("a.AppImage").unwrap() };
+        let plan = crumpet_fetch::plan::plan(&asset, &info, &platform);
+        let verdict = crumpet_fetch::compat::evaluate(&info, &platform);
+        let option = crumpet_fetch::model::InstallOption { asset, info, verdict, plan };
+        let first = crate::needs::first(&platform, &dirs, &option).unwrap();
+        assert_eq!(
+            (first.name.as_str(), first.any[0].to_string().as_str()),
+            ("Battle.net", "winget:Blizzard.BattleNet")
+        );
+
+        let own = crate::winrun::root(&dirs).join("somewhere");
+        let here = own.join("prefix/drive_c/Program Files (x86)/Battle.net");
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("Battle.net.exe"), "MZ").unwrap();
+        std::fs::write(own.join("run"), "#!/bin/sh\n").unwrap();
+        assert_eq!(crate::needs::first(&platform, &dirs, &option), None);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// As the EA app keeps itself (seen on Arch, 2026-12-24).
     #[test]
     fn a_launcher_kept_by_version_is_found_in_its_newest() {
@@ -169,8 +198,9 @@ mod tests {
             Err(e) => e.told("Hearthstone"),
             Ok(_) => panic!("it is not here"),
         };
-        assert_eq!(missing.summary, "Install Battle.net first.");
-        assert!(matches!(&missing.action, Action::OpenPage(id) if id.to_string() == "winget:Blizzard.BattleNet"));
+        assert_eq!(missing.summary, "Hearthstone needs Battle.net.");
+        assert!(matches!(&missing.action, Action::InstallFirst(first)
+            if first.any[0].to_string() == "winget:Blizzard.BattleNet" && first.name == "Battle.net"));
 
         // Set up as its run recipe does: another program starts it, with a word of its own.
         let own = crate::winrun::root(&dirs).join("somewhere-battle.net-setup");

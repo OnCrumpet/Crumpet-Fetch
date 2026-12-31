@@ -10,6 +10,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod listen;
+
 struct DemoApp {
     owner: &'static str,
     repo: &'static str,
@@ -589,11 +591,13 @@ fn packaged_from(name: &str) -> String {
 }
 
 fn aur_json(p: &DemoAurPackage) -> Value {
+    // (One package of an app or another: they are in each other's way.)
+    let made = p.name.strip_suffix("-bin").or_else(|| p.name.strip_suffix("-git"));
     json!({
         "Name": p.name, "PackageBase": p.name, "Version": p.version, "Description": p.summary,
         "URL": packaged_from(p.name), "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
         "OutOfDate": if p.out_of_date { json!(1_792_000_000i64) } else { Value::Null }, "LastModified": 1_793_000_000i64, "URLPath": format!("/cgit/aur.git/snapshot/{}.tar.gz", p.name),
-        "License": ["MIT"],
+        "License": ["MIT"], "Provides": made.map(|made| vec![made]), "Conflicts": made.map(|made| vec![made]),
     })
 }
 
@@ -613,6 +617,65 @@ pub(crate) fn url_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Made-up AI models: the name, how many numbers it is made of, its downloads, and its
+/// licence's short name. The last has terms of its own.
+const AI_MODELS: [(&str, u64, u64, &str); 3] = [
+    ("heronmark/Heron-1.2B-Instruct-GGUF", 1_200_000_000, 1_900_000, "apache-2.0"),
+    ("heronmark/Heron-8B-Instruct-GGUF", 8_000_000_000, 640_000, "apache-2.0"),
+    ("heronmark/Heron-3B-Instruct-GGUF", 3_000_000_000, 410_000, "other"),
+];
+
+const MODELS_MADE: &str = "2026-06-14T09:00:00.000Z"; // (not shown)
+
+/// What a made-up Hugging Face says at this address.
+fn ai_models(rest: &str) -> Option<String> {
+    let short = |id: &str| id.split_once('/').map(|(_, name)| name.trim_end_matches("-GGUF").to_string());
+    let model = |&(id, numbers, downloads, licence): &(&str, u64, u64, &str)| {
+        json!({
+            "id": id, "sha": "0123456789abcdef0123456789abcdef01234567", "createdAt": MODELS_MADE,
+            "downloads": downloads, "gated": false, "pipeline_tag": "text-generation",
+            "tags": ["gguf", "conversational", format!("license:{licence}")],
+            "gguf": { "total": numbers },
+            "cardData": match licence {
+                "other" => json!({
+                    "license": licence, "license_name": "Heron Community License",
+                    "license_link": "https://example.com/heron-license",
+                }),
+                _ => json!({ "license": licence }),
+            },
+        })
+    };
+    if let Some(asked) = rest.strip_prefix("/api/models?") {
+        let words = asked.split('&').find_map(|part| part.strip_prefix("search=")).map(url_decode);
+        let found: Vec<Value> = AI_MODELS
+            .iter()
+            .filter(|(id, ..)| words.as_deref().is_none_or(|words| matches(words, &[&id.replace('-', " ")])))
+            .map(model)
+            .collect();
+        return Some(Value::from(found).to_string());
+    }
+    let one = |id: &str| AI_MODELS.iter().find(|model| model.0 == id);
+    if let Some(id) = rest.strip_suffix("/raw/main/README.md").and_then(|id| id.strip_prefix('/')) {
+        let name = short(one(id)?.0)?.replace('-', " ");
+        return Some(format!(
+            "# {name}\n\nA small model to talk with: it answers questions, helps with writing and sums up long texts. It can be wrong, so check what matters.\n\n(Fictional model: this is demo data.)\n"
+        ));
+    }
+    let asked = rest.strip_prefix("/api/models/")?;
+    let (id, files) = asked.split_once("/tree/").map_or((asked, false), |(id, _)| (id, true));
+    let this = one(id.split('?').next()?)?;
+    if !files {
+        return Some(model(this).to_string());
+    }
+    // (Four bits for each number, or eight, and a little.)
+    let file = |ending: &str, bits: u64| {
+        let name = format!("{}-{ending}.gguf", short(this.0).unwrap_or_default());
+        let sum = hex(&Sha256::digest(payload_of(&name)));
+        json!({ "type": "file", "path": name, "size": this.1 * bits / 80, "lfs": { "oid": sum }, "lastCommit": { "date": MODELS_MADE } })
+    };
+    Some(Value::from(vec![file("Q4_K_M", 49), file("Q5_K_M", 57), file("Q8_0", 85)]).to_string())
 }
 
 fn matches(query: &str, haystacks: &[&str]) -> bool {
@@ -778,6 +841,39 @@ const FLATPAKS: &[DemoFlatpak] = &[
     },
 ];
 
+/// Two that are real: they are known by their ids, and each page shows the other one. Not
+/// in any list or search here.
+const PAIR: &[DemoFlatpak] = &[
+    DemoFlatpak {
+        id: "dev.lizardbyte.app.Sunshine",
+        name: "Sunshine",
+        summary: "Play this computer's games on your other devices.",
+        developer: "LizardByte",
+        license: "GPL-3.0-only",
+        version: "2026.914.233613",
+        date_unix: 1_789_428_973,
+        size: 61_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+    DemoFlatpak {
+        id: "com.moonlight_stream.Moonlight",
+        name: "Moonlight",
+        summary: "Play games from another computer.",
+        developer: "Moonlight Game Streaming Project",
+        license: "GPL-3.0-only",
+        version: "6.2.0",
+        date_unix: 1_789_000_000,
+        size: 34_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+];
+
+fn flatpak(id: &str) -> Option<&'static DemoFlatpak> {
+    FLATPAKS.iter().chain(PAIR).find(|app| app.id == id)
+}
+
 /// An app as Flathub's search and its lists describe it.
 fn flatpak_hit(a: &DemoFlatpak) -> Value {
     json!({
@@ -802,12 +898,13 @@ fn flatpak_kinds(id: &str) -> [&'static str; 2] {
 
 fn flatpak_appstream(app: &DemoFlatpak) -> Value {
     let media = format!("https://dl.flathub.org/media/{}", app.id);
+    let real = PAIR.iter().any(|one| one.id == app.id);
     json!({
         "type": "desktop-application",
         "id": app.id,
         "name": app.name,
         "summary": app.summary,
-        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>(Fictional app: this is demo data.)</p>", app.name, app.summary.trim_end_matches('.')),
+        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>({}his is demo data.)</p>", app.name, app.summary.trim_end_matches('.'), if real { "T" } else { "Fictional app: t" }),
         "developer_name": app.developer,
         "icon": format!("{media}/icon.png"),
         "project_license": app.license,
@@ -827,6 +924,12 @@ fn flatpak_appstream(app: &DemoFlatpak) -> Value {
             Value::Null
         },
     })
+}
+
+thread_local! {
+    /// How often the made-up server was asked for videos, on this thread: for tests, of
+    /// what must not be asked before somebody agreed to it.
+    pub static VIDEOS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
@@ -884,7 +987,7 @@ impl crate::source::Source for NewOnFDroid {
 
 /// The made-up Epic's games: key, name, what it is, the usual price and today's, in cents,
 /// and whether it is given away right now.
-const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
+const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 4] = [
     (
         "d1f00000000000000000000000000001",
         "Saltmarsh Couriers",
@@ -908,6 +1011,15 @@ const EPIC_GAMES: [(&str, &str, &str, u64, u64, bool); 3] = [
         999,
         999,
         true,
+    ),
+    // Given away by its maker, not by Epic itself.
+    (
+        "d1f00000000000000000000000000004",
+        "Paper Lanterns",
+        "Light the way home along a river, one lantern at a time.",
+        799,
+        0,
+        false,
     ),
 ];
 
@@ -979,6 +1091,39 @@ const STEAM_GAMES: &[(u64, &str, &str, &str, u64, u64, bool)] = &[
     ),
 ];
 
+/// And one its maker gives away, to keep. (Not on the front page: Steam lists those apart.)
+const STEAM_GIVEN: (u64, &str, &str, &str, u64, u64, bool) = (
+    4_100_060,
+    "Ferry Nights",
+    "Low Tide Games",
+    "Keep the last boat of the night company until morning. (Fictional game.)",
+    1499,
+    0,
+    true,
+);
+
+/// What is sold to add to one of them: its number, its name, what it is, and the game's.
+const STEAM_ADD_ON: (u64, &str, &str, u64) =
+    (4_100_041, "Lantern Season", "Night work among the apple trees, by lamplight. (Fictional add-on.)", 4_100_040);
+
+/// The add-on and its game as Steam lists several things at once, where that is asked about
+/// the add-on or about nothing but the game. `None`: neither.
+fn steam_add_on(asked: &str) -> Option<Value> {
+    let (id, name, summary, of) = STEAM_ADD_ON;
+    let has = |id: u64| asked.contains(&format!("\"appid\":{id}}}"));
+    let everywhere = json!({ "windows": true, "mac": true, "steamos_linux": true });
+    let add_on = json!({ "appid": id, "name": name, "type": 4, "platforms": everywhere,
+        "related_items": { "parent_appid": of }, "basic_info": { "short_description": summary },
+        "best_purchase_option": { "formatted_final_price": "$4.99" }, "release": { "steam_release_date": 1_796_000_000i64 },
+        "reviews": { "summary_filtered": { "review_count": 812, "percent_positive": 94 } } });
+    let game = json!({ "appid": of, "name": "Small Orchard", "type": 0, "platforms": everywhere,
+        "best_purchase_option": { "formatted_final_price": "$9.99" } });
+    let items: Vec<Value> =
+        [(id, add_on), (of, game)].into_iter().filter(|(id, _)| has(*id)).map(|one| one.1).collect();
+    (has(id) || has(of) && asked.matches("\"appid\":").count() == 1)
+        .then(|| json!({ "response": { "store_items": items } }))
+}
+
 /// A made-up game as Steam's front page lists it.
 fn steam_special(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
     let (id, name, _, _, usual, now, linux) = *game;
@@ -993,18 +1138,38 @@ fn steam_picture(id: u64) -> String {
     format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/docs/screenshot-1.png")
 }
 
+/// What every made-up game asks of a computer: little at least, more to look its best.
+fn steam_needs(system: &str) -> Value {
+    let list = |memory: u64, space: u64| {
+        format!(
+            "<ul class=\"bb_ul\"><li><strong>OS:</strong> {system}<br></li>\
+             <li><strong>Processor:</strong> Dual core at 2.0 GHz<br></li>\
+             <li><strong>Graphics:</strong> 512 MB video memory, OpenGL 3.3<br></li>\
+             <li><strong>Memory:</strong> {memory} GB RAM<br></li>\
+             <li><strong>Storage:</strong> {space} GB available space</li></ul>"
+        )
+    };
+    json!({ "minimum": list(2, 1), "recommended": list(4, 1) })
+}
+
 /// A made-up game's page, as Steam's `appdetails` gives it.
 fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
     let (id, name, maker, summary, usual, now, linux) = *game;
     let money = |cents: u64| format!("${}.{:02}", cents / 100, cents % 100);
+    let marks = [2, 13, 64, 61, 62, 57].map(|id| json!({ "id": id, "description": "" }));
     json!({ id.to_string(): { "success": true, "data": {
         "name": name, "steam_appid": id, "is_free": false, "short_description": summary,
         "about_the_game": summary, "developers": [maker],
         "platforms": { "windows": true, "mac": true, "linux": linux },
+        // Captions, a text size of one's own, HDR, a family to share it with, a controller.
+        "categories": marks,
+        "pc_requirements": steam_needs("Windows 10 64-bit"), "mac_requirements": steam_needs("macOS 12"),
+        "linux_requirements": if linux { steam_needs("Ubuntu 22.04") } else { json!([]) },
         "price_overview": { "currency": "USD", "final": now, "final_formatted": money(now),
             "initial": usual, "initial_formatted": money(usual), "discount_percent": ((usual - now) * 100 + usual / 2) / usual },
         "release_date": { "coming_soon": false, "date": "3 Oct, 2026" },
         "header_image": steam_picture(id),
+        "dlc": if id == STEAM_ADD_ON.3 { vec![STEAM_ADD_ON.0] } else { Vec::new() },
         "recommendations": { "total": id % 9_000 + 400 },
         // Steam's screenshots are JPEGs by name; the demo's are drawn as PNGs, which
         // the picture fetcher tells by their first bytes.
@@ -1014,6 +1179,14 @@ fn steam_details(game: &(u64, &str, &str, &str, u64, u64, bool)) -> Value {
         "movies": if (id / 10) % 2 == 1 { json!([ { "name": "Trailer", "thumbnail": format!("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/{id}/docs/screenshot-3.jpg"),
                      "mp4": { "max": format!("https://video.akamai.steamstatic.com/store_trailers/{id}/movie_max.mp4") } } ]) } else { json!([]) },
     } } })
+}
+
+/// The drawn stand-in for a screenshot that this is the address of.
+fn drawn(url: &str) -> Option<Vec<u8>> {
+    let at = url.find("/docs/screenshot-")?;
+    let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
+    let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    Some(mock_screenshot(seed, variant))
 }
 
 pub struct DemoHttp;
@@ -1248,8 +1421,147 @@ fn meadow_says(question: &str) -> Option<String> {
     Some(said.to_string())
 }
 
+/// Where the pictures of made-up boxes are (drawn as the screenshots are).
+const BOXES: &str = "https://shop.example.com/boxes/";
+
+/// Copies of a game in shops that do not exist, as Crumpet's server answers.
+fn copies(game: &str, currency: &str) -> Value {
+    let amount = |amount: u64| json!({ "amount": amount, "currency": currency });
+    let one = |on: &str, seller: &str, price: u64, condition: &str| {
+        json!({ "title": format!("{game} - {on}"), "seller": seller, "price": amount(price), "condition": condition,
+            "link": format!("https://shop.example.com/{price}?_gsid=demo"), "from": "Shopify",
+            "picture": format!("{BOXES}{price}.png") })
+    };
+    let mut sale = one("Nintendo Switch", "Corner Cartridges", 3499, "new");
+    sale["usual"] = amount(4999);
+    sale["shipping"] = json!([{ "name": "Standard", "amount": 599, "currency": currency }]);
+    let mut abroad = one("PlayStation 5", "Discs by the Sea", 2999, "new");
+    abroad["price"]["currency"] = json!(if currency == "USD" { "EUR" } else { "USD" });
+    json!({ "listings": [
+        sale,
+        one("PlayStation 5 (Collector's Edition with an Art Book and a Cloth Map)", "The Second Shelf", 8999, "new"),
+        one("PlayStation 5", "The Second Shelf", 2499, "used"),
+        abroad,
+        one("Nintendo Switch", "Example Games", 4499, "new"),
+        one("Xbox Live Key", "24EXAMPLEKEYS", 999, "new"),
+    ] })
+}
+
+/// A made-up Wikidata, which knows Steam's made-up games and two things of each: its
+/// number at IGDB, here the same as Steam's, and its channel at YouTube, named by the same
+/// number. Copper Road has none: its maker does.
+fn wikidata(url: &str) -> Option<Value> {
+    let asked = url.strip_prefix(crate::meta::wikidata::API)?;
+    let game = |id: &str| STEAM_GAMES.iter().find(|game| game.0.to_string() == id);
+    if let Some((_, id)) = asked.split_once("haswbstatement%3AP1733%3D") {
+        let game = game(id.split('&').next()?)?;
+        return Some(json!({ "query": { "search": [{ "title": format!("Q{}", game.0) }] } }));
+    }
+    let text = |property: &str, value: &str| json!({ "snaktype": "value", "property": property, "datavalue": { "value": value, "type": "string" } });
+    let channel = |whose: &str| {
+        let id = format!("UC{whose:0>22}");
+        json!([{ "mainsnak": text("P2397", &id), "type": "statement", "rank": "normal" }])
+    };
+    if asked.starts_with("?action=wbgetclaims&entity=Q41&") {
+        return Some(json!({ "claims": { "P2397": channel("41") } }));
+    }
+    let item = asked.strip_prefix("?action=wbgetentities&ids=")?.split('&').next()?;
+    if item == "Q41" {
+        return Some(json!({ "entities": { item: { "type": "item", "id": item, "labels": {} } } }));
+    }
+    let game = game(item.strip_prefix('Q')?)?;
+    let mut number = json!({ "mainsnak": text("P5794", "example"), "type": "statement", "rank": "normal" });
+    number["qualifiers"]["P9043"] = json!([text("P9043", &game.0.to_string())]);
+    let points = |property: &str, to: &str| {
+        json!([{ "mainsnak": { "snaktype": "value", "property": property,
+            "datavalue": { "value": { "entity-type": "item", "id": to }, "type": "wikibase-entityid" } },
+            "type": "statement", "rank": "normal" }])
+    };
+    let mut claims = json!({ "P5794": [number], "P31": points("P31", "Q7889") });
+    match game.0 {
+        // (The second of these is in none of their videos.)
+        4100020 | 4100040 => claims["P178"] = points("P178", "Q41"),
+        steam => claims["P2397"] = channel(&steam.to_string()),
+    }
+    Some(json!({ "entities": { item: { "type": "item", "id": item,
+        "labels": { "en": { "language": "en", "value": game.1 } }, "claims": claims } } }))
+}
+
+/// Who streams a made-up game, as Crumpet's server answers. Nobody streams Copper Road,
+/// and the server does not answer for Tidewright. (Fictional channels.)
+fn live(igdb: &str, language: &str) -> Option<Value> {
+    if igdb == "4100030" {
+        return None;
+    }
+    let one = |n: usize, name: &str, title: &str, viewers: u64, language: &str, labels: &[&str]| {
+        let (service, pictures) = match name {
+            "Slow Sunday" => ("kick", "https://images.kick.com"),
+            _ => ("twitch", "https://static-cdn.jtvnw.net"),
+        };
+        json!({ "service": service, "channel": name.replace(' ', "").to_lowercase(), "name": name, "title": title, "viewers": viewers,
+            "language": language, "labels": labels,
+            "picture": format!("{pictures}/{name}/docs/screenshot-{n}.png").replace(' ', "") })
+    };
+    let all = if igdb == "4100020" {
+        Vec::new()
+    } else {
+        vec![
+            one(1, "Lantern Lena", "First time playing, no hints please!", 1_204, language, &[]),
+            one(
+                2,
+                "Trailmix",
+                "Every achievement, day 12 of a very long way round to the last one",
+                312,
+                language,
+                &["MatureGame"],
+            ),
+            one(3, "Slow Sunday", "Quiet morning run", 48, "en", &[]),
+            // (Left out by whoever reads the answer.)
+            one(1, "Dice Den", "Spin the wheel", 9_000, "en", &["Gambling"]),
+            one(2, "Nadia Plays", "", 7, "fr", &["ProfanityVulgarity"]),
+        ]
+    };
+    Some(json!({ "streams": all }))
+}
+
+/// The videos of a made-up channel, as Crumpet's server answers. It does not for
+/// Tidewright's. (Fictional videos.)
+fn videos(channel: &str) -> Option<Value> {
+    let whose = channel.trim_start_matches("UC").trim_start_matches('0');
+    if whose == "4100030" {
+        return None;
+    }
+    let one = |n: usize, title: &str, day: &str, seconds: u64| {
+        json!({ "id": format!("demo{:0>6}{n}", &whose[whose.len().saturating_sub(6)..]), "title": title, "published": format!("{day}T15:00:00Z"),
+            "channel": if whose == "41" { "Copperline Games" } else { "Tarn Studio" }, "live": false, "seconds": seconds,
+            "picture": format!("https://i.ytimg.com/{whose}{n}/docs/screenshot-{}.png", n % 3 + 1) })
+    };
+    let all = match whose {
+        "4100050" => Vec::new(),
+        "41" => vec![
+            one(1, "Our next game, a first look", "2026-11-30", 94),
+            one(2, "Copper Road: what the new bridges do", "2026-10-02", 412),
+        ],
+        _ => {
+            let mut live = one(1, "The team plays the new trail, with your questions", "2026-12-20", 0);
+            (live["live"], live["viewers"]) = (true.into(), 860.into());
+            vec![
+                one(2, "The way back down: every change in the winter update", "2026-12-11", 754),
+                live,
+                one(3, "How the weather was made", "2026-11-19", 1_322),
+                one(4, "Launch trailer", "2025-03-06", 88),
+                one(5, "Ten small things to look for near the summit", "2025-02-20", 301),
+            ]
+        }
+    };
+    Some(json!({ "videos": all }))
+}
+
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
+        if let Some(said) = listen::said(url) {
+            return Ok(said);
+        }
         // Harbor Linux's folder of torrents, and its checksum list of them.
         if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
             return Ok(match rest {
@@ -1268,6 +1580,10 @@ impl Http for DemoHttp {
                     .collect(),
                 _ => return Err(Error::NotFound(url.to_string())),
             });
+        }
+        // A made-up app for a home server, which goes with the made-up Reel.
+        if url == crate::servers::SHARED {
+            return Ok(include_str!("demo/servers.json").to_string());
         }
         // Arch's news: one item, about a made-up package nothing on the demo's Arch
         // waits on unless a test says so.
@@ -1321,6 +1637,25 @@ impl Http for DemoHttp {
                   "files": [ { "url": "https://dl.bramble.example/bramble_{version}_amd64.deb" } ] },
             ] })
             .to_string());
+        }
+        // Where a Mac app of that maker says its newest version is (see `source::sparkle`).
+        if url == "https://larkspur.example/mac.xml" {
+            return Ok("<rss><channel><item><sparkle:version>42</sparkle:version>\
+                <sparkle:shortVersionString>4.2.0</sparkle:shortVersionString>\
+                <sparkle:minimumAutoupdateVersion>40</sparkle:minimumAutoupdateVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-4.2.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item></channel></rss>"
+                .to_string());
+        }
+        // The same, with a still newer one that no Mac here is new enough for.
+        if url == "https://larkspur.example/mac-newer.xml" {
+            let one = self.get("https://larkspur.example/mac.xml")?;
+            let newer = "<channel><item><sparkle:version>50</sparkle:version>\
+                <sparkle:shortVersionString>5.0.0</sparkle:shortVersionString>\
+                <sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-5.0.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item>";
+            return Ok(one.replacen("<channel>", newer, 1));
         }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
@@ -1503,11 +1838,7 @@ impl Http for DemoHttp {
             // (Asked in another language, with `?locale=`: the same made-up app. In
             // any language but English its page would not load at all.)
             let id = id.split('?').next().unwrap_or(id);
-            return FLATPAKS
-                .iter()
-                .find(|a| a.id == id)
-                .map(|a| flatpak_appstream(a).to_string())
-                .ok_or_else(not_found);
+            return flatpak(id).map(|a| flatpak_appstream(a).to_string()).ok_or_else(not_found);
         }
         if let Some(rest) = url.strip_prefix("https://flathub.org/api/v2/collection/") {
             // The made-up Flathub files one app by kind, its least installed, as a handy
@@ -1522,7 +1853,14 @@ impl Http for DemoHttp {
             }
             if rest.starts_with("category/") {
                 let tool = FLATPAKS.iter().min_by_key(|a| a.installs).filter(|_| rest.starts_with("category/Utility"));
-                let hits: Vec<Value> = tool.into_iter().map(flatpak_hit).collect();
+                // (Filed there, as all that Flathub lists under a kind is.)
+                let as_a_tool = |app: &DemoFlatpak| {
+                    let mut hit = flatpak_hit(app);
+                    hit["main_categories"] = json!("utility");
+                    hit["sub_categories"] = json!([]);
+                    hit
+                };
+                let hits: Vec<Value> = tool.into_iter().map(as_a_tool).collect();
                 return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
             }
             // Popular: most installed first. The other lists: the same apps, turned round.
@@ -1535,11 +1873,11 @@ impl Http for DemoHttp {
             return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/stats/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(|| Error::NotFound(url.to_string()))?;
+            let app = flatpak(id).ok_or_else(|| Error::NotFound(url.to_string()))?;
             return Ok(json!({ "installs_total": app.installs * 31, "installs_last_month": app.installs }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/summary/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(not_found)?;
+            let app = flatpak(id).ok_or_else(not_found)?;
             return Ok(
                 json!({ "arches": ["x86_64", "aarch64"], "download_size": app.size, "installed_size": app.size * 3 })
                     .to_string(),
@@ -1588,6 +1926,10 @@ impl Http for DemoHttp {
             return Ok(json!({ "resultcount": results.len(), "results": results, "type": "multiinfo", "version": 5 })
                 .to_string());
         }
+        // The made-up AI models on a made-up Hugging Face.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(rest).ok_or_else(not_found);
+        }
         // What a made-up Epic gives away this week.
         if url.starts_with("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?") {
             let given: Vec<Value> = EPIC_GAMES.iter().filter(|game| game.5).map(epic_game).collect();
@@ -1602,6 +1944,16 @@ impl Http for DemoHttp {
             return Ok(
                 json!({ "specials": { "items": list(sale) }, "new_releases": { "items": list(new) } }).to_string()
             );
+        }
+        if url.contains("/IStoreQueryService/Query/v1?") && url_decode(url).contains("\"only_free_items\":true") {
+            let (id, name, _, _, usual, now, linux) = STEAM_GIVEN;
+            let usual_said = format!("${}.{:02}", usual / 100, usual % 100);
+            let ends = crate::library::now_unix() + 5 * 86_400 + 3_600;
+            return Ok(json!({ "response": { "store_items": [{ "appid": id, "name": name, "type": 0,
+                "platforms": { "windows": true, "mac": true, "steamos_linux": linux },
+                "best_purchase_option": { "final_price_in_cents": now.to_string(), "original_price_in_cents": usual.to_string(),
+                    "formatted_original_price": usual_said, "free_to_keep_ends": ends } }] } })
+            .to_string());
         }
         // Its one tag, "Roguelite", which every made-up game has.
         if url.contains("/IStoreService/GetTagList/v1/?") {
@@ -1622,8 +1974,9 @@ impl Http for DemoHttp {
         }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/storesearch/?term=") {
             let q = url_decode(rest.split('&').next().unwrap_or(""));
-            let items: Vec<Value> = STEAM_GAMES
+            let mut items: Vec<Value> = STEAM_GAMES
                 .iter()
+                .chain([&STEAM_GIVEN])
                 .filter(|game| matches(&q, &[game.1, game.3]))
                 .map(|&(id, name, _, _, usual, now, linux)| {
                     json!({ "type": "app", "name": name, "id": id,
@@ -1632,7 +1985,16 @@ impl Http for DemoHttp {
                         "tiny_image": steam_picture(id) })
                 })
                 .collect();
+            if matches(&q, &[STEAM_ADD_ON.1, STEAM_ADD_ON.2]) {
+                items.push(json!({ "type": "app", "name": STEAM_ADD_ON.1, "id": STEAM_ADD_ON.0,
+                    "platforms": { "windows": true, "mac": true, "linux": true } }));
+            }
             return Ok(json!({ "total": items.len(), "items": items }).to_string());
+        }
+        if url.contains("/IStoreBrowseService/GetItems/v1?") && url.contains("include_ratings") {
+            if let Some(answer) = steam_add_on(&url_decode(url)) {
+                return Ok(answer.to_string());
+            }
         }
         // Where the made-up games' pictures are, asked for many at once. (Only
         // that: their ages are not answered here, as they never were.)
@@ -1640,6 +2002,7 @@ impl Http for DemoHttp {
             let asked = url_decode(url);
             let items: Vec<Value> = STEAM_GAMES
                 .iter()
+                .chain([&STEAM_GIVEN])
                 .filter(|game| asked.contains(&format!("\"appid\":{}}}", game.0)))
                 .map(|game| {
                     json!({ "appid": game.0, "name": game.1, "tags": [{ "tagid": 3959, "weight": 1 }], "assets": {
@@ -1666,6 +2029,9 @@ impl Http for DemoHttp {
             }] } })
             .to_string());
         }
+        if let Some(answer) = wikidata(url) {
+            return Ok(answer.to_string());
+        }
         // A made-up ProtonDB, for the made-up games made for Windows only: what
         // players report of each on Linux. (Fictional reports.)
         if let Some(rest) = url.strip_prefix(&format!("{}/reports/summaries/", crate::meta::protondb::API)) {
@@ -1678,8 +2044,16 @@ impl Http for DemoHttp {
         }
         if let Some(rest) = url.strip_prefix("https://store.steampowered.com/api/appdetails?appids=") {
             let key = rest.split('&').next().unwrap_or("");
-            if let Some(game) = STEAM_GAMES.iter().find(|game| game.0.to_string() == key) {
+            if let Some(game) = STEAM_GAMES.iter().chain([&STEAM_GIVEN]).find(|game| game.0.to_string() == key) {
                 return Ok(steam_details(game).to_string());
+            }
+            let (id, name, summary, of) = STEAM_ADD_ON;
+            if key == id.to_string() {
+                return Ok(json!({ key: { "success": true, "data": { "type": "dlc", "name": name, "steam_appid": id,
+                    "short_description": summary, "about_the_game": summary, "developers": ["Quince"],
+                    "platforms": { "windows": true, "mac": true, "linux": true },
+                    "fullgame": { "appid": of.to_string(), "name": "Small Orchard" } } } })
+                .to_string());
             }
         }
         Err(not_found())
@@ -1879,7 +2253,40 @@ impl Http for DemoHttp {
         Err(Error::NotFound("that address".to_string()))
     }
 
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+        if let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) {
+            return Ok(mock_screenshot(seed, 0));
+        }
+        // Copies of a game in made-up shops: Kiln and Kettle when the server is busy, none of
+        // Small Orchard.
+        if let Some((_, asked)) = url.split_once("/v1/listings?q=") {
+            let currency = asked.split("&currency=").nth(1).unwrap_or("USD");
+            return match asked.split("%20video%20game").next().unwrap_or("").replace("%20", " ").as_str() {
+                "Kiln and Kettle" => Err(Error::Status { code: 429, url: url.to_string() }),
+                "Small Orchard" => Ok(json!({ "listings": [] }).to_string().into_bytes()),
+                game => Ok(copies(game, currency).to_string().into_bytes()),
+            };
+        }
+        let _ = max;
+        match drawn(url).filter(|_| fits(url)) {
+            Some(picture) => Ok(picture),
+            None => Ok(self.get_only(url, fits)?.0.into_bytes()),
+        }
+    }
+
     fn get_private(&self, url: &str) -> Result<String> {
+        if let Some((_, asked)) = url.split_once("/v1/live?igdb=") {
+            let language = asked.split("&language=").nth(1).unwrap_or("en");
+            return live(asked.split('&').next().unwrap_or(""), language)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
+        if let Some((_, channel)) = url.split_once("/v1/videos?channel=") {
+            VIDEOS_ASKED.with(|asked| asked.set(asked.get() + 1));
+            return videos(channel)
+                .map(|answer| answer.to_string())
+                .ok_or_else(|| Error::Status { code: 503, url: url.to_string() });
+        }
         // Which of a game's achievements the fictional Steam account has, asked with its
         // own key, and which of them are hidden until earned.
         if url.starts_with(crate::achievements::STEAM_PLAYER_URL)
@@ -1979,6 +2386,10 @@ impl Http for DemoHttp {
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        // The days of the made-up models' files, asked for where Jan may be older than they are.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(&rest.replace("/paths-info/", "/tree/")).ok_or_else(|| Error::NotFound(url.into()));
+        }
         if url.starts_with("https://flathub.org/api/v2/search") {
             let query = serde_json::from_str::<Value>(body)
                 .ok()
@@ -2003,6 +2414,7 @@ impl Http for DemoHttp {
                     .iter()
                     .filter(|game| words["keywords"].as_str().is_none_or(|said| matches(said, &[game.1, game.2])))
                     .filter(|game| words["sale"] != true || game.4 < game.3)
+                    .filter(|game| words["nothing"] != true || game.4 == 0)
                     .map(epic_game)
                     .collect();
                 parts.insert("searchStore".into(), json!({ "paging": { "total": found.len() }, "elements": found }));
@@ -2039,7 +2451,23 @@ impl Http for DemoHttp {
         Err(Error::NotFound(url.to_string()))
     }
 
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        crate::http::fitting(url, fits)?;
+        listen::listen(url, from, plain)
+    }
+
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        // The list of podcasts.
+        if url == crate::listen::podcasts::ADDRESS {
+            std::fs::write(dest, listen::list()?)?;
+            return Ok(String::new());
+        }
         // One of Harbor Linux's torrent files.
         if let Some(name) = url.strip_prefix(&format!("{HARBOR}amd64/")).and_then(|rest| rest.strip_suffix(".torrent"))
         {
@@ -2089,8 +2517,13 @@ impl Http for DemoHttp {
             std::fs::write(dest, b"")?;
             return Ok(hex(&Sha256::digest(b"")));
         }
-        // Icons: Flathub's, and the logo a fictional project's README shows.
-        if url.ends_with("/icon.png") || url.ends_with("/logo.png") {
+        // Icons: Flathub's, and the logo a fictional project's README shows. (And two for
+        // real apps from Google Play: one by its Flathub entry, one by its website.)
+        if url.ends_with("/icon.png")
+            || url.ends_with("/logo.png")
+            || url.ends_with("/128x128/org.mozilla.firefox.png")
+            || url == "https://netflix.com/apple-touch-icon.png"
+        {
             let seed = url.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -2105,13 +2538,10 @@ impl Http for DemoHttp {
             return Err(Error::NotFound(url.to_string()));
         }
         // Their READMEs do show the app: a drawn stand-in for a screenshot.
-        if let Some(at) = url.find("/docs/screenshot-") {
-            let variant = url[at..].bytes().filter(u8::is_ascii_digit).map(|d| (d - b'0') as usize).next().unwrap_or(1);
-            let seed = url.bytes().take(at).fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        if let Some(bytes) = drawn(url) {
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            let bytes = mock_screenshot(seed, variant);
             progress(bytes.len() as u64, Some(bytes.len() as u64));
             std::fs::write(dest, &bytes)?;
             return Ok(hex(&Sha256::digest(&bytes)));
@@ -2211,6 +2641,7 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                     "noble-updates/main",
                     "amd64",
                 ),
+                package("podman", "4.9.3-1", "Runs containers without a daemon.", "noble/universe", "amd64"),
             ],
             installed: vec![("harbor".into(), "5.0.3+ds1-2ubuntu1".into())],
         },
@@ -2245,7 +2676,7 @@ pub fn index() -> Index {
         tv_only: false,
         files: vec![],
     }));
-    Index { apps }
+    Index { apps, tv_row_only: false }
 }
 
 /// Arch's news feed in the demo (see `news`).
