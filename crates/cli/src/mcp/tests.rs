@@ -139,8 +139,12 @@ fn the_persons_own_things_are_not_told_of() {
     // (A file is named by its whole path, which begins differently on Windows.)
     let file = format!("retro:{}", std::env::temp_dir().join("game.sfc").display());
     let torrent = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
-    // (Sparkle knows only the apps on this Mac: an answer would say that one is there.)
-    for id in [&file, "own:mine/app", "elsewhere:lutris/5", torrent, "sparkle:org.example.app"] {
+    // (Sparkle knows only the apps on this Mac: an answer would say that one is there. So it
+    // would of a game from Amazon or in Xbox's cloud, which are known from the library alone.)
+    let library = ["amazon:tide-1", "xcloud:9AAAAAAAAAA1"];
+    for id in
+        [&file, "own:mine/app", "elsewhere:lutris/5", torrent, "sparkle:org.example.app"].into_iter().chain(library)
+    {
         let refused = lookup.answer("app_details", json!({ "id": id })).unwrap_err();
         assert!(refused.contains("the person's own"), "{id}: {refused}");
     }

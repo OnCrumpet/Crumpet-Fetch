@@ -592,6 +592,12 @@ impl Library {
         if !said.contains_key("itch") {
             theirs.itch = was.itch.clone();
         }
+        // A client from before a mark said what is for adults (0.14) drops that from every mark
+        // it writes. It is no word that one is not: of an app that is no longer installed,
+        // nothing else says it is.
+        for mark in &mut theirs.favourites {
+            mark.adult |= was.favourites.iter().any(|before| before.adult && before.id == mark.id);
+        }
         if theirs == *was {
             return false;
         }
@@ -1383,6 +1389,41 @@ mod tests {
         assert!(library.library[0].left_behind.is_empty());
         let favourites: Vec<_> = library.favourites.iter().map(|f| (f.name.as_str(), f.author.as_str())).collect();
         assert_eq!(favourites, [("Crumpet Market", ""), ("Crumpet Browser", "OnCrumpet")]);
+    }
+
+    #[test]
+    fn an_older_client_does_not_take_from_a_mark_that_it_is_for_adults() {
+        let path = folder("adult-mark").join("library.json");
+        let mark = |id: &str, adult: bool| {
+            let mut mark = serde_json::json!({ "id": id, "name": "Tidewater" });
+            if adult {
+                mark["adult"] = true.into();
+            }
+            mark
+        };
+        let write = |marks: &[serde_json::Value]| {
+            std::fs::write(&path, serde_json::json!({ "favourites": marks }).to_string()).unwrap();
+        };
+        write(&[mark("amazon:tide-1", true)]);
+        let mut mine = Library::open(&path).0;
+        let mut was = mine.clone();
+        // The older one marks something else, and writes what it knows of this one.
+        write(&[mark("github:a/b", false), mark("amazon:tide-1", false)]);
+        assert!(mine.take_in(&path, &mut was));
+        let adult = |library: &Library| -> Vec<(String, bool)> {
+            library.favourites.iter().map(|mark| (mark.id.clone(), mark.adult)).collect()
+        };
+        let both = [("github:a/b".to_string(), false), ("amazon:tide-1".to_string(), true)];
+        assert_eq!(adult(&mine), both);
+        // Saved, it is in the file again, also where this client changed its marks meanwhile.
+        write(&[mark("github:a/b", false), mark("amazon:tide-1", false)]);
+        mine.favourites[0].summary = "Changed here".into();
+        mine.save_beside(&path, &mut was).unwrap();
+        assert_eq!(adult(&Library::open(&path).0), both);
+        // Unmarked there, it is unmarked here.
+        write(&[mark("github:a/b", false)]);
+        assert!(mine.take_in(&path, &mut was));
+        assert_eq!(adult(&mine), both[..1]);
     }
 
     #[test]

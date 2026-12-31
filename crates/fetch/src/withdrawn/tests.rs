@@ -48,13 +48,19 @@ fn answers_of_google_play_and_game_pass_go_and_no_others() {
     let turned = r#"{"Products":[{"LocalizedProperties":[{}]}],"HasMorePages":false}"#;
     let microsoft = "https://displaycatalog.mp.microsoft.com/v7.0/products?bigIds=9AAAAAAAAAA1&market=CA";
     let play_list = "https://play.google.com/store/apps/category/GAME_WORD?hl=en&gl=NZ";
-    let pass_list =
-        "https://catalog.gamepass.com/sigls/v2?id=29a81209-df6f-41fd-a528-2ae6b91f719c&language=en-us&market=DE";
+    // Its four lists, as 0.12 to 0.14 asked for them.
+    let pass_list = |number: &str| {
+        let address = format!("https://catalog.gamepass.com/sigls/v2?id={number}&language=en-us&market=DE");
+        keep(&cache, &address, ids)
+    };
     let going = [
         keep(&cache, &format!("{app}US"), PLAY_PAGE),
         keep(&cache, &format!("{app}CA"), PLAY_PAGE),
         keep(&cache, play_list, "<html></html>"),
-        keep(&cache, pass_list, ids),
+        pass_list("609d944c-d395-4c0a-9ea4-e9f39b52c1ad"),
+        pass_list("163cdff5-442e-4957-97f5-1050a3546511"),
+        pass_list("29a81209-df6f-41fd-a528-2ae6b91f719c"),
+        pass_list("f13cf6b4-57e6-4459-89df-6aec18cf0538"),
         keep(&cache, microsoft, games),
         keep(&cache, &format!("{microsoft}&x"), turned),
     ];
@@ -130,6 +136,61 @@ fn screenshots_from_google_play_go_and_no_others() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// Nothing says where one from before there were notes is from.
+#[test]
+fn screenshots_from_before_there_were_notes_go() {
+    let cache = folder("unnamed");
+    let dir = cache.join("screenshots");
+    std::fs::create_dir(&dir).unwrap();
+    let (old, other) = (dir.join("0123456789abcdef01234567.jpg"), dir.join("app-play-x.jpg"));
+    std::fs::write(&old, "x").unwrap();
+    std::fs::write(&other, "x").unwrap();
+    forget(&cache);
+    assert!(!old.exists() && other.exists());
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// Without its note, a picture that could not be deleted would never be known again.
+#[test]
+fn the_note_stays_as_long_as_its_picture_does() {
+    let cache = folder("note");
+    let dir = cache.join("screenshots");
+    std::fs::create_dir(&dir).unwrap();
+    let (note, picture) = (dir.join("shot-a.from"), dir.join("shot-a.png"));
+    std::fs::write(&note, format!("{PLAY_PICTURES}x\n")).unwrap();
+    // (A folder in its place: what is no file cannot be deleted as one, on any system.)
+    std::fs::create_dir(&picture).unwrap();
+    forget(&cache);
+    assert!(note.exists() && picture.exists());
+    std::fs::remove_dir(&picture).unwrap();
+    std::fs::write(&picture, "x").unwrap();
+    forget(&cache);
+    assert!(!note.exists() && !picture.exists(), "it goes the next time");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The person may have put a link there: it is no answer of ours, and what it leads to is theirs.
+#[cfg(unix)]
+#[test]
+fn a_link_is_not_followed() {
+    let (cache, outside) = (folder("links"), folder("outside"));
+    let theirs = outside.join("mine");
+    std::fs::write(&theirs, "<html>").unwrap();
+    std::fs::create_dir(cache.join("http")).unwrap();
+    std::fs::create_dir(cache.join("screenshots")).unwrap();
+    let list = name_of("https://play.google.com/store/apps/category/TOOLS?hl=en&gl=US");
+    let link = cache.join("http").join(format!("{}.json", crate::http::hex(&list)));
+    std::os::unix::fs::symlink(&theirs, &link).unwrap();
+    let picture = cache.join("screenshots").join("shot-a.png");
+    std::fs::write(picture.with_extension("from"), format!("{PLAY_PICTURES}x\n")).unwrap();
+    std::os::unix::fs::symlink(&theirs, &picture).unwrap();
+    forget(&cache);
+    assert!(link.symlink_metadata().is_ok());
+    assert!(picture.symlink_metadata().is_err(), "the link goes");
+    assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "<html>", "and what it led to stays");
+    let _ = (std::fs::remove_dir_all(&cache), std::fs::remove_dir_all(&outside));
+}
+
 #[test]
 fn a_cache_that_is_missing_or_unreadable_is_no_error() {
     let cache = folder("unreadable");
@@ -158,12 +219,15 @@ fn making_the_catalog_forgets_them() {
     let cache = folder("catalog");
     let play = keep(&cache, "https://play.google.com/store/apps/category/TOOLS?hl=en&gl=US", "x");
     let staying = keep(&cache, "https://tern.example/", PLAY_PAGE);
+    let names = cache.join("game-pass-names.json");
+    std::fs::write(&names, "{}").unwrap();
     let dirs = crate::dirs::Dirs {
         cache: cache.clone(),
         config: cache.join("settings"),
         ..crate::dirs::Dirs::for_current_user()
     };
     let _catalog = crate::Catalog::live_for(crate::Platform::detect(), None, &dirs, "US");
+    assert!(!names.exists());
     let until = std::time::Instant::now() + Duration::from_secs(60);
     while play.exists() && std::time::Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
