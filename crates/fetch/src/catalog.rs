@@ -1681,18 +1681,26 @@ impl Catalog {
     /// kept to the same rules as the home page's lists. Not what a store's own list says is
     /// on the device already: what else the person has, the app knows (its library).
     pub fn giveaways(&self, limit: usize) -> Vec<crate::giveaways::Giveaway> {
-        let until = std::sync::Mutex::new(std::collections::HashMap::new());
+        let said = std::sync::Mutex::new(std::collections::HashMap::new());
         let lists = self.lists_of(|source| {
+            // (With an age chosen, nothing of itch.io's would be left below. It takes many
+            // questions to find what is given away there.)
+            if self.parental.nobody_vouches_for(&AppId::new(source.kind(), "")) {
+                return Vec::new();
+            }
             // (More than are asked for: some of them may be left out below.)
             let given = source.giveaways(limit.max(50));
-            until.lock().unwrap().extend(given.iter().map(|one| (one.app.id.clone(), one.until)));
+            said.lock().unwrap().extend(given.iter().map(|one| (one.app.id.clone(), (one.until, one.keeps))));
             vec![(String::new(), given.into_iter().map(|one| one.app).collect())]
         });
-        let until = until.into_inner().unwrap();
+        let said = said.into_inner().unwrap();
         let now = crate::library::now_unix();
         crate::source::in_turn(lists.into_iter().map(|list| list.apps.into_iter()).collect())
             .filter(|app| app.installed_version.is_none())
-            .map(|app| crate::giveaways::Giveaway { until: until.get(&app.id).copied().flatten(), app })
+            .map(|app| {
+                let (until, keeps) = said.get(&app.id).copied().unwrap_or_default();
+                crate::giveaways::Giveaway { app, until, keeps }
+            })
             .filter(|one| one.lasts(now))
             .take(limit)
             .collect()
@@ -6179,7 +6187,7 @@ mod tests {
             let mut app = AppSummary::new(id(key), key);
             app.min_age = Some(3);
             change(&mut app);
-            Giveaway { app, until: Some(until) }
+            Giveaway { app, until: Some(until), keeps: crate::giveaways::Keeps::WhileItLasts }
         };
         let far = 4_000_000_000;
         let epic = vec![
@@ -6206,6 +6214,8 @@ mod tests {
         assert_eq!(said(&catalog), of(&[("epic:aa", far), ("steam:1", far + 2), ("epic:dd", far + 1)]));
         // Three are three, whatever was left out before them.
         assert_eq!(catalog.giveaways(3).len(), 3);
+        // What the store says of keeping it comes along.
+        assert!(catalog.giveaways(3).iter().all(|one| one.keeps == crate::giveaways::Keeps::WhileItLasts));
         catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
         assert_eq!(said(&catalog), of(&[("epic:aa", far), ("steam:1", far + 2)]));
     }

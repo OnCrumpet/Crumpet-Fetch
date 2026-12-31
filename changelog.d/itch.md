@@ -5,6 +5,10 @@
   age limit leaves out all of itch.io, which gives no ratings. Buying is on itch.io's own page.
 - `Catalog::giveaways` has itch.io's games too whose makers take the whole price off until a
   day they named, with that day and the usual price. On Android too, where itch.io is.
+- `Giveaway` has a new field, `keeps` (`giveaways::Keeps`): whether whoever gets the game now
+  keeps it. At Epic and Steam they do. At itch.io a maker may also let people download it only
+  while it costs nothing, and itch.io does not tell programs which: it is `Unsaid` there, so do
+  not write "keep it" beside such a game.
 - `my_games::Places` has a new field, `itch`. `itch_account` signs in to itch.io on itch.io's
   own page, in the browser (`InBrowser`) or for a TV on a phone (`OnPhone`), and reads what
   the account owns. `Catalog::set_itch` gives that
@@ -16,6 +20,7 @@
   where the new version looks for it (see the entry on GOG's games for Linux),
   and is refused while the game runs (on Linux, where that can be seen). Where the new version is
   another kind of thing and does not look there, the message says where it still is.
+- `install::game_folder` knows where a game from itch.io is.
 - While a game from itch.io is installed or updated, `install::remove_app` and `remove_placed`
   remove nothing of it and answer `false`. Clients keep the library's entry then:
   `install::itch::is_still_here` says whether to.

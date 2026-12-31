@@ -581,6 +581,172 @@ fn a_game_given_away_for_a_while_has_its_usual_price_and_its_end() {
     assert_eq!(read_feed(&feed(&[item("glasswing/reef", "Reef", "$0.00", "", "")]))[0].discount, None);
 }
 
+/// A game in the list of sales whose whole price is taken off, and its page. `day`: where its
+/// end is said, of the list and of the page.
+fn given_away(id: u64, key: &str, name: &str, was: &str, day: (bool, bool)) -> (String, Value) {
+    let end = crate::library::now_unix() as i64 + 5 * 86_400;
+    let end = crate::model::date_from_unix(end);
+    let in_list = if day.0 { format!("<saleends>{end} 18:00:00</saleends>") } else { String::new() };
+    let more = format!("<discountpercent>100</discountpercent><fullPrice>{was}</fullPrice>{in_list}{}", on("linux"));
+    let mut said = data(id, name, Some("$0.00"), &[]);
+    said["original_price"] = was.into();
+    said["sale"] = serde_json::json!({ "id": 5, "rate": 100 });
+    if day.1 {
+        said["sale"]["end_date"] = format!("{end} 18:00:00").into();
+    }
+    (item(key, name, "$0.00", "", &more), said)
+}
+
+/// `count` of those, one after another.
+fn many_given_away(site: Site, name: &str, count: usize, day: (bool, bool)) -> (Site, Vec<String>) {
+    (0..count).fold((site, Vec::new()), |(site, mut lines), at| {
+        let key = format!("stranger/{}-{at}", name.to_lowercase());
+        let (line, said) = given_away(100 + at as u64, &key, &format!("{name} {at}"), "$4.99", day);
+        lines.push(line);
+        (site.game(&key, said), lines)
+    })
+}
+
+fn names_given(source: &Itch, limit: usize) -> Vec<String> {
+    source.giveaways(limit).into_iter().map(|one| one.app.name).collect()
+}
+
+const SALES: [&str; 3] = [
+    "https://itch.io/games/on-sale.xml",
+    "https://itch.io/games/on-sale.xml?page=2",
+    "https://itch.io/games/on-sale.xml?page=3",
+];
+
+/// Neither the list nor the page says whether its maker lets people keep it.
+#[test]
+fn a_giveaway_is_not_said_to_be_kept() {
+    let (line, said) = given_away(7, "glasswing/tidewater", "Tidewater", "$4.99", (true, true));
+    let site = Site::default().with(SALES[0], feed(&[line])).game("glasswing/tidewater", said);
+    let (source, _) = itch(site, &linux());
+    assert_eq!(source.giveaways(10)[0].keeps, Keeps::Unsaid);
+}
+
+/// One that never cost anything can be in the list of sales too: nothing is taken off it.
+#[test]
+fn a_game_that_usually_costs_nothing_is_not_given_away() {
+    let (line, said) = given_away(7, "glasswing/reef", "Reef", "$0.00", (true, true));
+    // (Also where only its page says so.)
+    let (other, _) = given_away(8, "glasswing/orchard", "Orchard", "$4.99", (true, true));
+    let site = Site::default()
+        .with(SALES[0], feed(&[line, other]))
+        .game("glasswing/reef", said.clone())
+        .game("glasswing/orchard", said);
+    let (source, site) = itch(site, &linux());
+    assert_eq!(names_given(&source, 10), [""; 0]);
+    assert_eq!(source.summary("glasswing/reef").unwrap().discount, None);
+    assert!(site.asked.lock().unwrap().iter().any(|address| address.contains("orchard")));
+}
+
+/// One entry nobody can read does not make a full page the last.
+#[test]
+fn a_page_is_counted_with_what_could_not_be_read_of_it() {
+    let (line, said) = given_away(7, "glasswing/tidewater", "Tidewater", "$4.99", (true, true));
+    let small = |at: usize| item(&format!("stranger/game-{at}"), &format!("Game {at}"), "$3.99", "", &on("linux"));
+    let mut first: Vec<String> = (0..PAGE).map(small).collect();
+    first[7] = "<item><title>broken</title></item>".into();
+    let site =
+        Site::default().with(SALES[0], feed(&first)).with(SALES[1], feed(&[line])).game("glasswing/tidewater", said);
+    let (source, _) = itch(site, &linux());
+    assert_eq!(names_given(&source, 10), ["Tidewater"]);
+    // Nor its last third, or a third of which nothing could be read, the end of a shelf.
+    assert!(!source.shelf("sale", 3).unwrap().unwrap().1);
+    let nothing = "<item><title>broken</title></item>".to_string();
+    let mut first: Vec<String> = (0..2 * ROW).map(small).collect();
+    first.resize(PAGE, nothing);
+    let (source, _) = itch(Site::default().with(SALES[0], feed(&first)), &linux());
+    assert_eq!(source.shelf("sale", 3).unwrap(), Some((Vec::new(), false)));
+}
+
+/// Of a page of those that say no end, most may cost nothing for good.
+#[test]
+fn those_with_an_end_are_looked_at_first() {
+    let (site, lines) = many_given_away(Site::default(), "Endless", PAGE, (false, false));
+    let (line, said) = given_away(7, "glasswing/tidewater", "Tidewater", "$4.99", (true, true));
+    let site = site.with(SALES[0], feed(&lines)).with(SALES[1], feed(&[line])).game("glasswing/tidewater", said);
+    let (source, site) = itch(site, &linux());
+    assert_eq!(names_given(&source, 50), ["Tidewater"]);
+    let pages = |site: &Site| site.asked.lock().unwrap().iter().filter(|url| url.ends_with("data.json")).count();
+    assert!(pages(&site) <= PAGE + 1, "{}", pages(&site));
+}
+
+/// Each takes a question of its own: a row is enough, whatever the list holds. What is for
+/// adults, which most people are not shown, fills none.
+#[test]
+fn no_more_are_looked_up_than_fill_a_row() {
+    let (mut site, mut lines) = many_given_away(Site::default(), "Game", PAGE, (true, true));
+    let looked_up = |site: &Site| {
+        let asked = site.asked.lock().unwrap();
+        let mut pages: Vec<&String> = asked.iter().filter(|url| url.ends_with("data.json")).collect();
+        pages.sort();
+        pages.dedup();
+        (asked.iter().filter(|url| url.contains("on-sale")).count(), pages.len())
+    };
+    let (source, asked) = itch(site.with(SALES[0], feed(&lines)), &linux());
+    assert_eq!(names_given(&source, 50).len(), ROW);
+    assert_eq!(looked_up(&asked), (1, ROW), "a whole page of them is enough to look at");
+
+    site = Site::default();
+    lines.clear();
+    for at in 0..2 * ROW {
+        let key = format!("stranger/game-{at}");
+        let (line, mut said) = given_away(100 + at as u64, &key, &format!("Game {at}"), "$4.99", (true, true));
+        if at < ROW {
+            said["tags"] = serde_json::json!(["Adult"]);
+        }
+        lines.push(line);
+        site = site.game(&key, said);
+    }
+    let (source, _) = itch(site.with(SALES[0], feed(&lines)), &linux());
+    assert_eq!(source.giveaways(50).iter().filter(|one| !one.app.adult).count(), ROW);
+}
+
+/// Three pages are looked through, and a game that is on two of them is one game. One that is
+/// over by the list's own word is not asked about.
+#[test]
+fn three_pages_are_looked_through_and_each_game_is_told_of_once() {
+    let small = |at: usize| item(&format!("stranger/game-{at}"), &format!("Game {at}"), "$3.99", "", &on("linux"));
+    let (line, said) = given_away(7, "glasswing/tidewater", "Tidewater", "$4.99", (false, true));
+    let (third, third_said) = given_away(8, "glasswing/windmill", "Windmill", "$4.99", (false, true));
+    let (over, over_said) = given_away(9, "glasswing/reef", "Reef", "$4.99", (true, true));
+    let year = over.split_once("<saleends>").unwrap().1[..4].to_string();
+    let over = over.replace(&format!("<saleends>{year}"), "<saleends>2020");
+    let mut pages: [Vec<String>; 2] = std::array::from_fn(|page| (1..PAGE).map(|at| small(page * PAGE + at)).collect());
+    pages[0].extend([line.clone(), over]);
+    pages[1].push(line);
+    let site = Site::default()
+        .with(SALES[0], feed(&pages[0]))
+        .with(SALES[1], feed(&pages[1]))
+        .with(SALES[2], feed(&[third]))
+        .game("glasswing/tidewater", said)
+        .game("glasswing/reef", over_said)
+        .game("glasswing/windmill", third_said);
+    let (source, site) = itch(site, &linux());
+    assert_eq!(names_given(&source, 50), ["Tidewater", "Windmill"]);
+    assert!(!site.asked.lock().unwrap().iter().any(|address| address.contains("reef")));
+}
+
+/// Nothing of itch.io's is shown with an age chosen in Family mode: it is not asked either.
+#[test]
+fn what_is_given_away_is_not_asked_for_with_an_age_chosen() {
+    let (line, said) = given_away(7, "glasswing/tidewater", "Tidewater", "$4.99", (true, true));
+    let site = Site::default().with(SALES[0], feed(&[line])).game("glasswing/tidewater", said);
+    let (source, site) = itch(site, &linux());
+    let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source)];
+    let mut shop = crate::Catalog::with_sources(linux(), site.clone(), sources, Default::default());
+    let family = crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() };
+    shop.set_parental(family);
+    assert!(shop.giveaways(10).is_empty());
+    assert_eq!(*site.asked.lock().unwrap(), [""; 0]);
+    // Without one it is.
+    shop.set_parental(crate::parental::Policy { up_to_age: None, ..family });
+    assert_eq!(shop.giveaways(10).len(), 1);
+}
+
 /// The list of sales says which games to look at, and each game's own page what is so.
 #[test]
 fn what_is_given_away_until_a_day_is_listed_as_that() {
@@ -591,10 +757,12 @@ fn what_is_given_away_until_a_day_is_listed_as_that() {
     };
     let mut site = Site::default();
     let mut lines = Vec::new();
+    // (One whose sale is whole by its page, which has a price all the same.)
+    let odd = "Odd";
     let mut add = |name: &str, listed: u8, systems: &str, rate: Option<(u8, Option<i64>)>, tags: &[&str]| {
         let key = format!("glasswing/{}", name.to_lowercase());
         lines.push(item(&key, name, "$0.00", "", &cut(listed, systems)));
-        let price = if rate.is_some_and(|(rate, _)| rate == 100) { "$0.00" } else { "$2.49" };
+        let price = if rate.is_some_and(|(rate, _)| rate == 100) && name != odd { "$0.00" } else { "$2.49" };
         let mut said = data(lines.len() as u64, name, Some(price), tags);
         if let Some((rate, ends)) = rate {
             said["original_price"] = "$4.99".into();
@@ -608,6 +776,8 @@ fn what_is_given_away_until_a_day_is_listed_as_that() {
     add("Tidewater", 100, "linux", Some((100, Some(5))), &["Puzzle"]);
     add("Windmill", 100, "windows", Some((100, Some(2))), &[]);
     add("Half", 50, "linux", Some((50, Some(5))), &[]);
+    add("Nearly", 90, "linux", Some((90, Some(5))), &[]);
+    add(odd, 100, "linux", Some((100, Some(5))), &[]);
     add("Endless", 100, "linux", Some((100, None)), &[]);
     add("Ended", 100, "linux", Some((100, Some(-3))), &[]);
     add("Raised", 100, "linux", None, &[]);
@@ -626,10 +796,10 @@ fn what_is_given_away_until_a_day_is_listed_as_that() {
     assert_eq!(first.app.discount, Some(Discount { percent: 100, was: "$4.99".into() }));
     assert_eq!(first.until, moment(&at(5)));
     assert_eq!(source.giveaways(1).len(), 1);
-    assert!(
-        !site.asked.lock().unwrap().iter().any(|address| address.contains("half")),
-        "nothing is asked of the others"
-    );
+    let asked = site.asked.lock().unwrap().clone();
+    for other in ["half", "nearly"] {
+        assert!(!asked.iter().any(|address| address.contains(other)), "nothing is asked of {other}");
+    }
 
     // By way of the catalog, what is for adults is left out as everywhere.
     let sources: Vec<Arc<dyn Source>> = vec![Arc::new(source)];

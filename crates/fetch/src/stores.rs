@@ -747,6 +747,9 @@ mod tests {
         assert!(offer.about.starts_with("Ours. Yes. Long Long") && offer.by.starts_with("'Ada' and others"));
         assert!(is_taken("workshop OF ada", &Have { lists: vec![list_of("Workshop of Ada")], ..Default::default() }));
         assert!(!is_taken("Workshop of Ada", &Have::default()) && is_taken("FIathub", &Have::default()));
+        for own in ["itch.io", "FreeToGame"] {
+            assert!(is_taken(own, &Have::default()), "{own}");
+        }
         for offer in [offer, look("https://b.example/a.flatpakrepo")] {
             assert!(offer.about.chars().count() <= 300 && offer.by.chars().count() <= 60, "{offer:?}");
             for own in [&offer.name, &offer.about, &offer.by] {

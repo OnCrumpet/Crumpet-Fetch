@@ -23,7 +23,7 @@ use super::{Browsed, Searches, Source};
 use crate::account::{ItchDownload, ItchFiles, ItchGame, ItchSystems, ItchUpload};
 use crate::asset::{classify, AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
-use crate::giveaways::Giveaway;
+use crate::giveaways::{Giveaway, Keeps};
 use crate::http::Http;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
 use crate::platform::{Os, Platform};
@@ -100,6 +100,11 @@ fn price(said: &str) -> Option<String> {
     }
 }
 
+/// What a game on sale usually costs. (Nothing: then nothing is taken off it, whatever is said.)
+fn usual_price(said: &str) -> Option<String> {
+    price(said).filter(|was| was != "Free") // (not shown)
+}
+
 /// A day itch.io says, as `YYYY-MM-DD`.
 fn day(said: &str) -> String {
     crate::indexers::unix_of_date(said).map(crate::model::date_from_unix).unwrap_or_default()
@@ -145,6 +150,12 @@ fn read_feed(text: &str) -> Vec<Listed> {
     found
 }
 
+/// Is there a page after this one? It is as long as a page is, counted by what is on it and
+/// not by what of that could be read.
+fn is_full(text: &str) -> bool {
+    text.matches("<item>").count() >= PAGE
+}
+
 /// The text of the first element of this name.
 fn element(item: &str, name: &str) -> String {
     let inside = || {
@@ -175,7 +186,7 @@ fn read_item(item: &str) -> Option<Listed> {
     let marks = title.split('[').skip(1).filter_map(|mark| mark.split_once(']')).map(|(mark, _)| mark);
     let genre = marks.into_iter().find(|mark| crate::categories::map::game_kind(mark).is_some());
     let cut: u8 = element(item, "discountpercent").parse().ok().filter(|cut| (1..=100).contains(cut)).unwrap_or(0);
-    let was = price(&element(item, "fullPrice")).filter(|_| cut > 0);
+    let was = usual_price(&element(item, "fullPrice")).filter(|_| cut > 0);
     let has = |system: &str| item.contains(&format!("<{system}>yes</{system}>"));
     // (The picture is in the text a second time, as HTML.)
     let about = element(item, "description");
@@ -218,7 +229,7 @@ fn read_data(text: &str) -> Option<Data> {
     };
     let sale = &said["sale"];
     let cut = sale["rate"].as_f64().filter(|rate| (1.0..=100.0).contains(rate)).unwrap_or(0.0) as u8;
-    let was = price(&text_of(&said, "original_price")).filter(|_| cut > 0);
+    let was = usual_price(&text_of(&said, "original_price")).filter(|_| cut > 0);
     let makers =
         said["authors"].as_array().into_iter().flatten().take(6).map(|maker| line(&text_of(maker, "name"), 60));
     Some(Data {
@@ -411,7 +422,8 @@ impl Itch {
         format!("https://itch.io/games/{path}.xml{page}")
     }
 
-    fn feed(&self, address: &str) -> Result<Vec<Listed>> {
+    /// The games of a page of a feed that can be read, and whether another page follows.
+    fn feed(&self, address: &str) -> Result<(Vec<Listed>, bool)> {
         let text = self.http.get(address)?;
         if !text.contains("<rss") && !text.contains("<channel>") {
             return Err(Error::Parse("itch.io did not answer with a list of games.".to_string()));
@@ -422,7 +434,7 @@ impl Itch {
             listed.clear();
         }
         listed.extend(found.iter().map(|game| (game.key.clone(), game.clone())));
-        Ok(found)
+        Ok((found, is_full(&text)))
     }
 
     /// These games as they are shown, each with its tags read: without those that could not
@@ -435,7 +447,7 @@ impl Itch {
 
     /// The first of a list's games that run here.
     fn some_of(&self, list: &str, limit: usize) -> Vec<AppSummary> {
-        let mut games = self.feed(&self.address(list, 1)).unwrap_or_default();
+        let (mut games, _) = self.feed(&self.address(list, 1)).unwrap_or_default();
         games.retain(|game| self.runs_here(game.systems, game.html));
         games.truncate(limit.min(PAGE));
         self.looked_up(&games)
@@ -639,33 +651,51 @@ impl Source for Itch {
     /// The games whose makers take the whole price off until a day they named. (One without
     /// such a day may cost nothing for good, and is not said to be given away.) The list only
     /// says which to look at: the price and the day are as the game's own `data.json` has them.
+    ///
+    /// Neither says whether one keeps it. Its maker chooses between letting people have it for
+    /// good and letting them download it only until that day (as itch.io's own people wrote at
+    /// itch.io/post/1765581), which only its page tells.
+    ///
+    /// Looked up a row at a time, and no more than fill one: each takes a question of its own.
     /// [Tried with made-up answers in the shape of smaller cuts, which were seen on 2026-12-29:
     /// no whole one was.]
     fn giveaways(&self, limit: usize) -> Vec<Giveaway> {
         let whole = |cut: &Option<Discount>| cut.as_ref().is_some_and(|cut| cut.percent == 100);
-        let mut given: Vec<Listed> = Vec::new();
+        let now = crate::library::now_unix();
+        let mut free: Vec<Listed> = Vec::new();
         for page in 1..=SALE_PAGES {
-            let Ok(games) = self.feed(&self.address(SALE, page)) else { break };
-            let last = games.len() < PAGE;
+            let Ok((games, more)) = self.feed(&self.address(SALE, page)) else { break };
             for game in games {
-                let new = !given.iter().any(|seen| seen.key == game.key);
+                let new = !free.iter().any(|seen| seen.key == game.key);
                 let theirs = self.owned(&game.key).is_some();
-                if new && !theirs && whole(&game.discount) && self.runs_here(game.systems, game.html) {
-                    given.push(game);
+                let over = game.sale_ends.is_some_and(|end| end <= now);
+                if new && !theirs && !over && whole(&game.discount) && self.runs_here(game.systems, game.html) {
+                    free.push(game);
                 }
             }
-            if last || given.len() >= limit {
+            if !more || free.iter().filter(|game| game.sale_ends.is_some()).count() >= PAGE {
                 break;
             }
         }
-        given.truncate(limit.min(PAGE));
-        let now = crate::library::now_unix();
+        // Those with a day in the list first: of the others most may have none at all, and no
+        // more than a page of them is asked for.
+        free.sort_by_key(|game| game.sale_ends.is_none());
+        free.truncate(PAGE);
         let ends = |app: &AppSummary| self.data(&app.id.key).ok()?.sale_ends.filter(|end| *end > now);
-        self.looked_up(&given)
-            .into_iter()
-            .filter(|app| whole(&app.discount) && app.price.as_deref() == Some("Free"))
-            .filter_map(|app| Some(Giveaway { until: Some(ends(&app)?), app }))
-            .collect()
+        let mut given: Vec<Giveaway> = Vec::new();
+        for some in free.chunks(ROW) {
+            let apps = self.looked_up(some).into_iter();
+            given.extend(
+                apps.filter(|app| whole(&app.discount) && app.price.as_deref() == Some("Free"))
+                    .filter_map(|app| Some(Giveaway { until: Some(ends(&app)?), app, keeps: Keeps::Unsaid })),
+            );
+            // (What is for adults is left out for most people: it fills no row.)
+            if given.iter().filter(|one| !one.app.adult).count() >= limit.min(ROW) {
+                break;
+            }
+        }
+        given.truncate(limit);
+        given
     }
 
     fn shelves(&self) -> Vec<Shelf> {
@@ -686,13 +716,13 @@ impl Source for Itch {
             },
         };
         let (thirds, page) = (PAGE / ROW, page.max(1) - 1);
-        let games = self.feed(&self.address(list, page / thirds + 1))?;
+        let (games, more) = self.feed(&self.address(list, page / thirds + 1))?;
         let at = page % thirds;
         let part: Vec<Listed> = games.iter().skip(at * ROW).take(ROW).cloned().collect();
-        if part.is_empty() {
+        if part.is_empty() && !more {
             return Ok(None);
         }
-        let last = games.len() < PAGE && games.len() <= (at + 1) * ROW;
+        let last = !more && games.len() <= (at + 1) * ROW;
         let here: Vec<Listed> = part.into_iter().filter(|game| self.runs_here(game.systems, game.html)).collect();
         Ok(Some((self.looked_up(&here), last)))
     }
@@ -706,7 +736,7 @@ impl Source for Itch {
             "gba" => "tag-gba-rom",    // (not shown)
             _ => return Vec::new(),
         };
-        let mut games = self.feed(&format!("https://itch.io/games/free/{tag}.xml")).unwrap_or_default();
+        let (mut games, _) = self.feed(&format!("https://itch.io/games/free/{tag}.xml")).unwrap_or_default();
         games.truncate(limit.min(PAGE));
         self.looked_up(&games)
     }

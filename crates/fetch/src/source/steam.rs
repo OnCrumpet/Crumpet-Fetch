@@ -2606,7 +2606,11 @@ impl Source for Steam {
                 app.categories = vec!["games"]; // (not shown)
                 let offered = item.best_purchase_option;
                 let ends = offered.active_discounts.iter().filter_map(|cut| cut.discount_end_date).min();
-                crate::giveaways::Giveaway { app: self.mark_installed(app), until: offered.free_to_keep_ends.or(ends) }
+                crate::giveaways::Giveaway {
+                    app: self.mark_installed(app),
+                    until: offered.free_to_keep_ends.or(ends),
+                    keeps: crate::giveaways::Keeps::ForGood,
+                }
             })
             .collect();
         // What most have an opinion of, first.

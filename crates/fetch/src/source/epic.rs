@@ -19,7 +19,7 @@ use super::Source;
 use crate::account::EpicGame;
 use crate::asset::{AssetInfo, Format, TargetArch, TargetOs};
 use crate::error::{Error, Result};
-use crate::giveaways::Giveaway;
+use crate::giveaways::{Giveaway, Keeps};
 use crate::http::Http;
 use crate::library::now_unix;
 use crate::model::{AppId, AppSummary, Asset, Discount, Release, SourceKind};
@@ -843,7 +843,7 @@ impl Source for Epic {
                     Some(gift) => Some(gift.until),
                     None => offer.price.as_ref().and_then(Price::ends),
                 };
-                Some(Giveaway { app: offer.summary(now, &gifts, &self.country)?, until })
+                Some(Giveaway { app: offer.summary(now, &gifts, &self.country)?, until, keeps: Keeps::ForGood })
             })
             // (A game that never costs anything can be what a gift's page leads to.)
             .filter(|given| given.app.discount.is_some() && seen.insert(given.app.id.clone()))

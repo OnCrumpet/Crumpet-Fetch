@@ -1,6 +1,9 @@
-//! Games their own store gives away for a while: their usual price is taken off whole, and
-//! whoever gets one while it lasts keeps it. (Not a game that never costs anything, nor one
-//! that may be played for a weekend.)
+//! Games their own store gives away for a while: their usual price is taken off whole. (Not a
+//! game that never costs anything, nor one that may be played for a weekend.)
+//!
+//! At most stores whoever gets one while it lasts keeps it. At itch.io its maker may also let
+//! people download it only for as long as it costs nothing, and what itch.io tells programs
+//! does not say which: see [`Keeps`], and promise nobody more than that.
 //!
 //! It is each store's own word (see `Source::giveaways`), with when it ends where the store
 //! says so. A game is got at its store, with the person's account there.
@@ -14,6 +17,20 @@ pub struct Giveaway {
     pub app: AppSummary,
     /// When it costs its usual price again, in seconds since 1970, where the store says.
     pub until: Option<u64>,
+    /// Whether it stays theirs who get it now.
+    pub keeps: Keeps,
+}
+
+/// Does whoever gets a game while it is given away keep it?
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Keeps {
+    /// The store does not say: to be seen on the game's page there.
+    #[default]
+    Unsaid,
+    /// It is in their account from then on, as if they had bought it.
+    ForGood,
+    /// It can be downloaded only while it is given away.
+    WhileItLasts,
 }
 
 /// How long a giveaway still lasts, in the largest measure that says something, and never
@@ -53,7 +70,11 @@ mod tests {
 
     #[test]
     fn what_is_left_is_never_said_to_be_more_than_it_is() {
-        let given = |until| Giveaway { app: AppSummary::new(AppId::new(SourceKind::Epic, "a"), "A"), until };
+        let given = |until| Giveaway {
+            app: AppSummary::new(AppId::new(SourceKind::Epic, "a"), "A"),
+            until,
+            keeps: Keeps::ForGood,
+        };
         let now = 1_000_000;
         let left = |seconds: u64| given(Some(now + seconds)).left(now);
         assert_eq!(left(59 * 60), Left::Soon);
