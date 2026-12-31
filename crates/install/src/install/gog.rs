@@ -661,8 +661,8 @@ pub(super) fn remove(game: &Path) -> bool {
     let aside = set_aside(game);
     for rest in aside.iter().chain(begun.iter().filter(|rest| is_there(rest))) {
         if let Err(e) = std::fs::remove_dir_all(rest) {
-            super::journal::note(format!("{} is still there: {e}", rest.display()));
-            // (not shown)
+            let still = "is still there"; // (not shown)
+            super::journal::note(format!("{} {still}: {e}", rest.display()));
         }
     }
     gone || !aside.is_empty()
