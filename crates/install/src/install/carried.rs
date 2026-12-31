@@ -713,12 +713,18 @@ done
 exec "$here/.crumpet-start" "$@"
 "#; // (not shown)
 
+/// (Also one that another version of Crumpet worded: taken for the start itself, it would take
+/// the place of that.)
+fn is_stand_in(start: &Path) -> std::io::Result<bool> {
+    Ok(String::from_utf8_lossy(&std::fs::read(start)?).contains(START_HELD))
+}
+
 /// Let nobody start the version in this folder until `let_it_start`. There is always something
 /// that starts it, whenever this is cut short.
 pub(super) fn hold_the_start(game: &Path) -> std::io::Result<()> {
     let (start, held, coming) = (game.join(START), game.join(START_HELD), game.join(START_COMING));
     let is_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file());
-    if !is_file(&start) || (is_file(&held) && std::fs::read(&start)? == STAND_IN.as_bytes()) {
+    if !is_file(&start) || (is_file(&held) && is_stand_in(&start)?) {
         return Ok(());
     }
     let there = std::fs::metadata(&start)?;

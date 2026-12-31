@@ -1137,6 +1137,10 @@ fn what_starts_a_game_is_never_gone() {
             let what = [place.read("start.sh"), place.read(START_HELD)];
             assert!(what[0] == "one" || (what[0] == STAND_IN && what[1] == "one"), "{one} {two} {what:?}");
         }
+        if place.read("start.sh") == STAND_IN {
+            write(&place.game().join("start.sh"), "exec ./.crumpet-start, as another version says it");
+            holds(9);
+        }
         let_it_start(&place.game()).unwrap();
         assert_eq!(place.read("start.sh"), "one", "{one} {two}");
         assert!(!is_there(&place.game().join(START_HELD)) && !is_there(&place.game().join(START_COMING)));
