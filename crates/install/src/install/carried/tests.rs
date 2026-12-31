@@ -1087,6 +1087,79 @@ fn the_new_version_is_not_started_before_what_was_saved_is_in_it() {
     }
 }
 
+/// A program that is started as it is, on Windows, where no script can stand in for it: nobody
+/// can open it, and so not start it, before everything is there.
+#[cfg(windows)]
+#[test]
+fn a_program_is_not_started_before_what_was_saved_is_beside_it() {
+    let place = Place::new("shut");
+    let update = |files: Files| {
+        let (fresh, brought) = place.unpacked(files);
+        super::super::gog::put_in_place_held(&fresh, &place.game(), brought, &starts)
+    };
+    let mut was_shut = 0;
+    for after in 0.. {
+        let _ = std::fs::remove_dir_all(place.game());
+        update(&[("run", "one"), ("save.dat", "new game")]).unwrap();
+        place.play("save.dat", "forty hours", 40);
+        write(&place.0.join("7.kept-1").join("two.dat"), "ten hours");
+        let (game, happened) = (place.game(), std::rc::Rc::new(Cell::new((false, false))));
+        let happens = happened.clone();
+        THEN.set(Some((
+            after,
+            Box::new(move || {
+                let program = std::fs::read_to_string(game.join("run"));
+                happens.set((true, program.is_err() && game.join("run").is_file()));
+                if program.is_ok() {
+                    assert_eq!(std::fs::read_to_string(game.join("save.dat")).unwrap(), "forty hours", "at {after}");
+                }
+            }),
+        )));
+        let kept = update(&[("run", "two"), ("save.dat", "new game")]).unwrap();
+        THEN.set(None);
+        assert_eq!(
+            [place.read("run"), place.read("save.dat"), place.read("two.dat")],
+            ["two", "forty hours", "ten hours"]
+        );
+        assert!(kept.left.is_empty() && kept.parts.is_empty());
+        was_shut += u32::from(happened.get().1);
+        if !happened.get().0 {
+            break;
+        }
+    }
+    assert!(was_shut > 1, "{was_shut}");
+}
+
+/// Such a program runs: nothing comes into its folder.
+#[cfg(windows)]
+#[test]
+fn what_was_set_aside_does_not_come_into_a_game_that_runs() {
+    let place = Place::new("shut-runs");
+    let (fresh, _) = place.unpacked(&[("level.pak", "one")]);
+    let put = |fresh: &Path| {
+        let starts = |_: &Path| Some(PathBuf::from("Play.exe"));
+        super::super::gog::put_in_place_held(fresh, &place.game(), Brought::default(), &starts)
+    };
+    std::fs::copy(std::env::current_exe().unwrap(), fresh.join("Play.exe")).unwrap();
+    put(&fresh).unwrap();
+    write(&place.0.join("7.kept-1").join("one.dat"), "an hour");
+    let mut runs = std::process::Command::new(place.game().join("Play.exe"));
+    runs.args(["--ignored", "--exact", "install::carried::tests::a_program_that_waits"]);
+    let mut runs = runs.current_dir(std::env::temp_dir()).spawn().unwrap();
+    let refused = put(&place.unpacked(&[("Play.exe", "three")]).0);
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    assert!(refused.unwrap_err().to_string().contains("Close the game first"));
+    assert!(place.0.join("7.kept-1").join("one.dat").is_file() && place.read("level.pak") == "one");
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "what the test above starts"]
+fn a_program_that_waits() {
+    std::thread::sleep(Duration::from_secs(60));
+}
+
 /// The same of an update after one that was cut short, or that could not move everything.
 #[test]
 fn the_version_that_is_there_is_not_started_while_saves_come_back_into_it() {
