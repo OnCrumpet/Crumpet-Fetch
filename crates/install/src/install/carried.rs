@@ -33,6 +33,7 @@
 //! with its name, and only then deleted.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -54,7 +55,13 @@ const CAME: &str = "came with the game"; // (not shown)
 pub(super) const GAME_INFO: &str = "gameinfo"; // (not shown)
 
 /// What starts a game, and what it says of itself: these are always the game's own.
-const GAMES_OWN: [&str; 2] = ["start.sh", GAME_INFO]; // (not shown)
+const GAMES_OWN: [&str; 2] = [START, GAME_INFO]; // (not shown)
+const START: &str = "start.sh"; // (not shown)
+
+/// What starts the game while what the person saved is not in its folder yet: see
+/// `hold_the_start`.
+const START_HELD: &str = ".crumpet-start"; // (not shown)
+const START_COMING: &str = ".crumpet-start-coming"; // (not shown)
 
 /// The most a file can hold that the game brought, the person's changes are in, and that is
 /// still used in place of the new version's: a larger one is not a save, but a part of the
@@ -207,7 +214,8 @@ impl Brought {
             }
         }
         let mut list = std::io::BufWriter::new(std::fs::File::create(&coming)?);
-        writeln!(list, "files {}", self.files.values().map(Vec::len).sum::<usize>() + self.links.len())?;
+        let all = self.files.values().map(Vec::len).sum::<usize>() + self.links.len();
+        writeln!(list, "files {all}")?; // (not shown)
         for (place, all) in &self.files {
             for Came { size, written, sum } in all {
                 let sum = sum.map_or("?".to_string(), |sum| format!("{sum:08x}"));
@@ -268,7 +276,10 @@ impl Brought {
         let Ok(there) = std::fs::symlink_metadata(&file) else { return Known::No };
         let (place, written) = (place_in_list(inside), nanoseconds(&there));
         let mut here = self.files.get(&place).into_iter().flatten();
-        match here.find(|came| (came.size, came.written) == (there.len(), written)) {
+        // (With no time, as an installer says it or a lost clock leaves it, it has to be read.)
+        let is_it =
+            |came: &&Came| (came.size, came.written) == (there.len(), written) && (written != 0 || came.sum.is_none());
+        match here.find(is_it) {
             Some(came) if came.sum.is_some() => Known::Yes,
             Some(_) => Known::NobodyKnows,
             // (A folder that was copied has other times.)
@@ -632,7 +643,11 @@ impl Moving<'_> {
     /// Both versions have a file (or a link) by this name: the old one's is `here`, and the new
     /// one's is at `there`.
     fn either(&mut self, here: &Path, there: &Path) {
-        let (from, to) = (self.was.folder.join(here), self.is.folder.join(there));
+        let (from, mut to) = (self.was.folder.join(here), self.is.folder.join(there));
+        let held = self.is.folder.join(START_HELD);
+        if there == Path::new(START) && is_there(&held) {
+            to = held;
+        }
         let was = self.was.whose(here);
         if was == Whose::TheGames || is_same(&from, &to) {
             return;
@@ -729,12 +744,7 @@ impl Moving<'_> {
     fn free_name(&self, here: &Path, there: &Path, behind: &str) -> Option<PathBuf> {
         let own = there.file_name()?;
         (1..1000).find_map(|number: u32| {
-            let mut name = own.to_os_string();
-            name.push(match number {
-                1 => format!(" ({behind})"),
-                _ => format!(" ({behind} {number})"),
-            });
-            let aside = there.with_file_name(name);
+            let aside = there.with_file_name(name_behind(own, behind, number));
             let place = self.is.folder.join(&aside);
             let free = !is_there(&place) || behind == OLDER && is_same(&self.was.folder.join(here), &place);
             free.then_some(aside)
@@ -752,6 +762,116 @@ impl Moving<'_> {
     fn is_moved(&self, inside: &Path) -> bool {
         inside.ancestors().any(|part| self.moved.contains(part))
     }
+}
+
+/// What the person has in a game's folder, for extra content that is laid over the game.
+pub(super) struct Theirs<'a>(Version<'a>);
+
+impl<'a> Theirs<'a> {
+    pub(super) fn of(game: &'a Path) -> Theirs<'a> {
+        Theirs(Version::of(game, None))
+    }
+
+    pub(super) fn game(&self) -> &Path {
+        self.0.folder
+    }
+
+    /// Give the file `there` another name if it is the person's and not the same as the `new`
+    /// one that takes its place. That name, or `None` where it is no loss.
+    pub(super) fn keep(&self, there: &Path, new: &Path) -> std::io::Result<Option<PathBuf>> {
+        let (Some(folder), Some(name)) = (there.parent(), there.file_name()) else { return Ok(None) };
+        // (Its own place: a folder of the game's can be a link to another one of it.)
+        let inside = std::fs::canonicalize(folder)?;
+        let inside = inside.strip_prefix(std::fs::canonicalize(self.game())?).unwrap_or(Path::new("")).join(name);
+        if self.0.whose(&inside) == Whose::TheGames || is_empty(there) || is_same(there, new) {
+            return Ok(None);
+        }
+        for number in 1..1000 {
+            let place = there.with_file_name(name_behind(name, OLDER, number));
+            if is_there(&place) && is_same(there, &place) {
+                return Ok(None);
+            }
+            if !is_there(&place) {
+                std::fs::rename(there, &place)?;
+                step();
+                return Ok(Some(place));
+            }
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    }
+}
+
+/// "save.dat (older)", "save.dat (older 2)".
+fn name_behind(own: &OsStr, behind: &str, number: u32) -> OsString {
+    let mut name = own.to_os_string();
+    name.push(match number {
+        1 => format!(" ({behind})"),
+        _ => format!(" ({behind} {number})"),
+    });
+    name
+}
+
+/// What stands in for `start.sh` in a version that what the person saved is still being moved
+/// into. Nobody has the turn at the game any more where that was cut short: it starts then, as
+/// a game does that was never updated, and the next update brings the rest. It starts too where
+/// nobody can say who has the turn.
+const STAND_IN: &str = r#"#!/bin/sh
+# Crumpet is moving what was saved into this version of the game, and holds the lock beside
+# this folder until it has. What starts the game is .crumpet-start until then.
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+# (The folder can be a link to another disk, and there can be a link to the folder.)
+for game in "$here" "$(cd -- "$here" && pwd -P)"; do
+    [ -e "$game.lock" ] || continue
+    flock -n "$game.lock" true 2>/dev/null
+    if [ $? -eq 1 ]; then
+        echo "This game is being updated. Start it again in a moment." >&2 # (not shown)
+        exit 1
+    fi
+done
+exec "$here/.crumpet-start" "$@"
+"#; // (not shown)
+
+/// (Also one that another version of Crumpet worded: taken for the start itself, it would take
+/// the place of that.)
+fn is_stand_in(start: &Path) -> std::io::Result<bool> {
+    Ok(String::from_utf8_lossy(&std::fs::read(start)?).contains(START_HELD))
+}
+
+/// Let nobody start the version in this folder until `let_it_start`. There is always something
+/// that starts it, whenever this is cut short.
+pub(super) fn hold_the_start(game: &Path) -> std::io::Result<()> {
+    let (start, held, coming) = (game.join(START), game.join(START_HELD), game.join(START_COMING));
+    let is_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file());
+    if !is_file(&start) || (is_file(&held) && is_stand_in(&start)?) {
+        return Ok(());
+    }
+    let there = std::fs::metadata(&start)?;
+    let put = |text: &[u8], to: &Path| {
+        let _ = std::fs::remove_file(&coming);
+        let mut file = std::fs::File::create_new(&coming)?;
+        file.write_all(text)?;
+        // (Who may start the game may start this.)
+        file.set_permissions(there.permissions())?;
+        file.set_modified(there.modified()?)?;
+        file.sync_all()?;
+        std::fs::rename(&coming, to)?;
+        sync_names_beside(to)?;
+        step();
+        Ok::<(), std::io::Error>(())
+    };
+    put(&std::fs::read(&start)?, &held)?;
+    put(STAND_IN.as_bytes(), &start)
+}
+
+/// Everything is in the game's folder: what starts it has its own name again.
+pub(super) fn let_it_start(game: &Path) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(game.join(START_COMING));
+    let held = game.join(START_HELD);
+    if !std::fs::symlink_metadata(&held).is_ok_and(|there| there.is_file()) {
+        return Ok(());
+    }
+    std::fs::rename(held, game.join(START))?;
+    sync_names_beside(&game.join(START))
 }
 
 fn came_with(file: &Path) -> bool {

@@ -155,7 +155,7 @@ fn a_save_the_game_came_with_stays_the_one_that_was_played() {
         "7/run=two",
     ];
     assert_eq!(place.all(), wanted);
-    let save = place.game().join("data/save.dat");
+    let save = place.game().join("data").join("save.dat");
     let said = format!("Done. Your own version of a file is used, and the game's is beside it: {}.", save.display());
     assert_eq!(kept.said("Done."), said);
     // Again and again, and each time there is one of the game's beside it and not one more.
@@ -447,6 +447,16 @@ fn cut_short(place: &Place, files: Files, after: u32) -> bool {
     }
 }
 
+/// For hundreds of installs, each written through to the disk: in memory, where there is that.
+fn quick_disk() -> PathBuf {
+    let memory = Path::new("/dev/shm");
+    if memory.is_dir() {
+        memory.to_path_buf()
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 /// Elsewhere than on Linux each file is waited for on its own, on a real disk.
 const EVERY: u32 = if cfg!(target_os = "linux") { 4 } else { 16 };
 
@@ -454,15 +464,31 @@ const EVERY: u32 = if cfg!(target_os = "linux") { 4 } else { 16 };
 /// or not, and with the folders on one disk or on two.
 #[test]
 fn an_update_cut_short_anywhere_and_done_again_loses_nothing() {
-    let first: Files =
-        &[("run", "one"), ("save.dat", "new game"), ("tool", "#!one"), ("old/a", "one"), ("lib/a", "one")];
-    let second: Files =
-        &[("run", "two"), ("save.dat", "new game"), ("tool", "#!two"), ("lib/a", "two"), ("ini", "two")];
-    let third: Files =
-        &[("run", "three"), ("save.dat", "newer"), ("tool", "#!three"), ("lib/a", "three"), ("ini", "three")];
-    // (Hundreds of installs, each written through to the disk: in memory, where there is that.)
-    let memory = Path::new("/dev/shm");
-    let disk = if memory.is_dir() { memory.to_path_buf() } else { std::env::temp_dir() };
+    let first: Files = &[
+        ("start.sh", "one"),
+        ("run", "one"),
+        ("save.dat", "new game"),
+        ("tool", "#!one"),
+        ("old/a", "one"),
+        ("lib/a", "one"),
+    ];
+    let second: Files = &[
+        ("start.sh", "two"),
+        ("run", "two"),
+        ("save.dat", "new game"),
+        ("tool", "#!two"),
+        ("lib/a", "two"),
+        ("ini", "two"),
+    ];
+    let third: Files = &[
+        ("start.sh", "three"),
+        ("run", "three"),
+        ("save.dat", "newer"),
+        ("tool", "#!three"),
+        ("lib/a", "three"),
+        ("ini", "three"),
+    ];
+    let disk = quick_disk();
     let mut tried = 0;
     for (on_two_disks, played) in [(false, false), (false, true), (true, false), (true, true)] {
         let (mut from, mut then) = (0, 0);
@@ -506,7 +532,9 @@ fn an_update_cut_short_anywhere_and_done_again_loses_nothing() {
             assert!(theirs.iter().all(is_right), "each of {theirs:?}, and once: {what}");
             assert!(kept.left.is_empty() && all.iter().all(|file| file.starts_with("7/")), "{what}");
             assert_eq!(std::fs::read_dir(&place.0).unwrap().count(), 1, "{what}");
-            assert!(!all.iter().any(|file| file.contains(COMING)), "{what}");
+            assert!(!all.iter().any(|file| file.contains(COMING) || file.contains(START_HELD)), "{what}");
+            let starts = all.iter().filter(|file| file.contains("start.sh")).collect::<Vec<_>>();
+            assert_eq!(starts, ["7/start.sh=three"], "{what}");
             assert_eq!(
                 [place.read("run"), place.read("lib/a"), place.read("tool")],
                 ["three", "three", "#!three"],
@@ -879,15 +907,310 @@ fn what_is_new_is_written_through_before_what_is_old_goes() {
 fn extra_content_is_written_through_before_what_it_takes_the_place_of_goes() {
     let place = Place::new("synced-extra");
     place.install(&[("start.sh", "one"), ("level.pak", "one")]);
-    let extra = place.0.join("extra.sh");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&extra).unwrap());
-    let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    zip.start_file("data/noarch/level.pak", plain).unwrap();
-    zip.write_all(b"a skin").unwrap();
-    zip.finish().unwrap();
+    let extra = extra_with(&place, &[("level.pak", "a skin")]);
     super::super::gog::unpack_over(&extra, &place.game(), &mut |_, _| true).unwrap();
     assert_eq!(place.read("level.pak"), "a skin");
     assert!(is_synced(&place.0.join("7.adding"), "level.pak"));
+}
+
+/// An installer of extra content that holds these.
+fn extra_with(place: &Place, files: Files) -> PathBuf {
+    let extra = place.0.join("extra.sh");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&extra).unwrap());
+    let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, text) in files {
+        zip.start_file(format!("data/noarch/{name}"), plain).unwrap();
+        zip.write_all(text.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    extra
+}
+
+#[test]
+fn extra_content_does_not_take_what_the_person_changed() {
+    let place = Place::new("extra-theirs");
+    place.install(&[("start.sh", "one"), ("level.pak", "one"), ("data/config.ini", "plain"), ("data/save.dat", "")]);
+    place.play("data/config.ini", "my keys", 40);
+    place.play("data/save.dat", "forty hours", 40);
+    let content: Files = &[("level.pak", "a skin"), ("data/config.ini", "with a skin"), ("data/save.dat", "a start")];
+    let extra = extra_with(&place, content);
+    // Added, and added once more: each of theirs is there once.
+    for _ in 0..2 {
+        super::super::gog::unpack_over(&extra, &place.game(), &mut |_, _| true).unwrap();
+        std::fs::rename(&extra, place.0.join("kept.sh")).unwrap();
+        let _ = std::fs::remove_file(place.0.join("7.lock"));
+        let all: Vec<String> = place.all().into_iter().filter(|file| file.starts_with("7/")).collect();
+        let wanted = [
+            "7/data/config.ini (older)=my keys",
+            "7/data/config.ini=with a skin",
+            "7/data/save.dat (older)=forty hours",
+            "7/data/save.dat=a start",
+            "7/level.pak=a skin",
+            "7/start.sh=one",
+        ];
+        assert_eq!(all, wanted);
+        std::fs::rename(place.0.join("kept.sh"), &extra).unwrap();
+    }
+    // Played on, it is another one of theirs, and both stay.
+    place.play("data/save.dat", "fifty hours", 50);
+    super::super::gog::unpack_over(&extra, &place.game(), &mut |_, _| true).unwrap();
+    assert_eq!(place.read("data/save.dat (older)"), "forty hours");
+    assert_eq!(place.read("data/save.dat (older 2)"), "fifty hours");
+}
+
+/// A clock that was lost, or a copy that kept no times, gives a file the first day there is.
+#[test]
+fn a_save_without_a_time_is_read_and_not_taken_for_the_games() {
+    let place = Place::new("no-time");
+    let version: Files = &[("gameinfo", "1"), ("run", "one"), ("save.dat", "new game")];
+    place.install(version);
+    std::fs::remove_file(place.game().join(LIST)).unwrap();
+    // As large as the one the game came with.
+    place.play("save.dat", "40 hours", 40);
+    let file = std::fs::File::options().write(true).open(place.game().join("save.dat")).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    // (Windows moves no folder with an open file in it.)
+    drop(file);
+    let mut said = Brought::default();
+    version.iter().for_each(|(name, text)| {
+        let mut sum = flate2::Crc::new();
+        sum.update(text.as_bytes());
+        said.add_said(Path::new(name), text.len() as u64, sum.sum());
+    });
+    assert!(write_down(&place.game(), &[said]).unwrap());
+    place.install(&[("gameinfo", "2"), ("run", "two"), ("save.dat", "newer one")]);
+    assert_eq!(place.read("save.dat"), "40 hours", "{:#?}", place.all());
+}
+
+/// It is asked whether the game runs, and then it is written through to the disk for minutes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_that_is_started_while_it_is_updated_keeps_its_folder() {
+    let place = Place::new("started");
+    let (mut refused, mut done) = (0, 0);
+    let aside = place.0.join("7.kept-1").join("save.dat");
+    // Also with a save of the version before that could not be moved until now.
+    for (after, has_aside) in (0..40).flat_map(|after| [(after, false), (after, true)]) {
+        let _ = std::fs::remove_dir_all(place.game());
+        place.install(&[("start.sh", "one"), ("run", "one")]);
+        let game = place.game();
+        let _ = std::fs::remove_dir_all(aside.parent().unwrap());
+        if has_aside {
+            write(&aside, "ten hours");
+        }
+        let was_aside = std::rc::Rc::new(Cell::new(false));
+        let (is_aside, there) = (was_aside.clone(), aside.clone());
+        let started = std::rc::Rc::new(RefCell::new(None));
+        let (begins, happened) = (started.clone(), std::rc::Rc::new(Cell::new(false)));
+        let happens = happened.clone();
+        let (fresh, brought) = place.unpacked(&[("start.sh", "two"), ("run", "two")]);
+        THEN.set(Some((
+            after,
+            Box::new(move || {
+                happens.set(true);
+                // (Only the version that goes: whether the new one can be started is another test.)
+                if std::fs::read_to_string(game.join("start.sh")).is_ok_and(|text| text == "one") {
+                    is_aside.set(there.is_file());
+                    let mut plays = std::process::Command::new("sh");
+                    plays.args(["-c", "read wait; echo forty hours > save.dat"]).current_dir(&game);
+                    *begins.borrow_mut() = Some(plays.stdin(std::process::Stdio::piped()).spawn().unwrap());
+                }
+            }),
+        )));
+        let update = put_in_place(&fresh, &place.game(), brought, &starts);
+        THEN.set(None);
+        let playing = started.borrow_mut().take();
+        if let Some(mut playing) = playing {
+            drop(playing.stdin.take());
+            assert!(playing.wait().unwrap().success(), "{after}: it saved into a folder that is gone");
+            assert!(update.unwrap_err().to_string().contains("Close the game first"), "{after}");
+            assert_eq!([place.read("run"), place.read("save.dat")], ["one", "forty hours\n"], "{after}");
+            assert_eq!(was_aside.get(), aside.is_file(), "{after}: it came into a game that runs");
+            refused += 1;
+        } else {
+            update.unwrap();
+            assert_eq!([place.read("run"), place.read("start.sh")], ["two", "two"], "{after}");
+            done += 1;
+        }
+        if !happened.get() && has_aside {
+            break;
+        }
+    }
+    assert!(refused > 0 && done > 1, "{refused} {done}");
+}
+
+/// Started before what was saved is there, the game would begin anew, and save that over it.
+#[test]
+fn the_new_version_is_not_started_before_what_was_saved_is_in_it() {
+    for on_two_disks in [false, true] {
+        let place = Place::new("held");
+        for after in 0.. {
+            let _ = std::fs::remove_dir_all(place.game());
+            place.install(&[("start.sh", "one"), ("save.dat", "new game")]);
+            place.play("save.dat", "forty hours", 40);
+            place.play("saves/one", "own one", 40);
+            let game = place.game();
+            let happened = std::rc::Rc::new(Cell::new(false));
+            let happens = happened.clone();
+            let (fresh, brought) = place.unpacked(&[("start.sh", "two"), ("save.dat", "new game")]);
+            ON_TWO_DISKS.set(on_two_disks);
+            THEN.set(Some((
+                after,
+                Box::new(move || {
+                    happens.set(true);
+                    let read = |name: &str| std::fs::read_to_string(game.join(name)).unwrap_or_default();
+                    let saves = [read("save.dat"), read("saves/one")];
+                    if ["one", "two"].contains(&read("start.sh").as_str()) {
+                        assert_eq!(saves, ["forty hours", "own one"], "at {after}, two disks {on_two_disks}");
+                    }
+                }),
+            )));
+            put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+            THEN.set(None);
+            ON_TWO_DISKS.set(false);
+            assert_eq!([place.read("start.sh"), place.read("save.dat")], ["two", "forty hours"]);
+            assert!(!place.all().iter().any(|file| file.contains(START_HELD) || file.contains("start.sh (")));
+            if !happened.get() {
+                assert!(after > 3, "{after}");
+                break;
+            }
+        }
+    }
+}
+
+/// The same of an update after one that was cut short, or that could not move everything.
+#[test]
+fn the_version_that_is_there_is_not_started_while_saves_come_back_into_it() {
+    let place = Place::on(&quick_disk(), "held-again");
+    let mut cuts = 0;
+    let every = if cfg!(target_os = "linux") { 1 } else { 5 };
+    for (cut, on_two_disks) in (0..60).step_by(every).flat_map(|cut| [(cut, false), (cut, true)]) {
+        let mut was_whole = false;
+        for after in 0.. {
+            let _ = std::fs::remove_dir_all(&place.0);
+            place.install(&[("start.sh", "one"), ("save.dat", "new game")]);
+            place.play("save.dat", "forty hours", 40);
+            place.play("saves/one", "own one", 40);
+            ON_TWO_DISKS.set(on_two_disks);
+            was_whole = cut_short(&place, &[("start.sh", "two"), ("save.dat", "new game")], cut);
+            let game = place.game();
+            let happened = std::rc::Rc::new(Cell::new(false));
+            let happens = happened.clone();
+            let (fresh, brought) = place.unpacked(&[("start.sh", "three"), ("save.dat", "new game")]);
+            THEN.set(Some((
+                after,
+                Box::new(move || {
+                    happens.set(true);
+                    let read = |name: &str| std::fs::read_to_string(game.join(name)).unwrap_or_default();
+                    if ["one", "two", "three"].contains(&read("start.sh").as_str()) {
+                        let saves = [read("save.dat"), read("saves/one")];
+                        assert_eq!(saves, ["forty hours", "own one"], "cut at {cut}, at {after}, {on_two_disks}");
+                    }
+                }),
+            )));
+            put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+            THEN.set(None);
+            ON_TWO_DISKS.set(false);
+            assert_eq!([place.read("start.sh"), place.read("save.dat")], ["three", "forty hours"]);
+            assert!(!place.all().iter().any(|file| file.contains(START_HELD) || file.contains("start.sh (")));
+            if !happened.get() {
+                break;
+            }
+        }
+        cuts += 1;
+        if was_whole && on_two_disks {
+            break;
+        }
+    }
+    assert!(cuts > 10 / every, "{cuts}");
+}
+
+/// Cut short anywhere, there is something that starts the game, and it is not mistaken for it.
+#[test]
+fn what_starts_a_game_is_never_gone() {
+    let place = Place::new("never-gone");
+    let holds = |after: u32| {
+        THEN.set(Some((after, Box::new(|| std::panic::resume_unwind(Box::new(()))))));
+        let game = place.game();
+        let _ = std::panic::catch_unwind(|| hold_the_start(&game));
+        THEN.set(None);
+    };
+    for (one, two) in [(0, 0), (0, 1), (0, 9), (1, 0), (1, 1), (9, 0), (9, 9)] {
+        let _ = std::fs::remove_dir_all(place.game());
+        place.install(&[("start.sh", "one")]);
+        for after in [one, two] {
+            holds(after);
+            let what = [place.read("start.sh"), place.read(START_HELD)];
+            assert!(what[0] == "one" || (what[0] == STAND_IN && what[1] == "one"), "{one} {two} {what:?}");
+        }
+        if place.read("start.sh") == STAND_IN {
+            write(&place.game().join("start.sh"), "exec ./.crumpet-start, as another version says it");
+            holds(9);
+        }
+        let_it_start(&place.game()).unwrap();
+        assert_eq!(place.read("start.sh"), "one", "{one} {two}");
+        assert!(!is_there(&place.game().join(START_HELD)) && !is_there(&place.game().join(START_COMING)));
+    }
+}
+
+/// It is compared with what will start the game, not with what stands in for that.
+#[test]
+fn a_start_that_is_the_same_as_the_new_one_is_not_kept_beside_it() {
+    let place = Place::new("same-start");
+    place.install(&[("start.sh", "one")]);
+    place.play("start.sh", "two", 40);
+    let kept = place.install(&[("start.sh", "two")]);
+    assert!(kept.parts.is_empty() && kept.beside.is_empty(), "{kept:?}");
+    assert!(!place.all().iter().any(|file| file.contains("start.sh (")), "{:#?}", place.all());
+}
+
+/// What stands in for `start.sh` meanwhile says to wait, and starts the game where the update
+/// was cut short and nobody goes on with it.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_stands_in_for_the_start_starts_a_game_whose_update_was_cut_short() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new("stand in's");
+    let (fresh, brought) = place.unpacked(&[("start.sh", "#!/bin/sh\necho \"plays $1\"\n")]);
+    std::fs::set_permissions(fresh.join("start.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    brought.write_with(&place.game(), &fresh).unwrap();
+    hold_the_start(&fresh).unwrap();
+    std::fs::rename(&fresh, place.game()).unwrap();
+    let start = || {
+        let out =
+            std::process::Command::new(place.game().join("start.sh")).arg("a b").current_dir("/").output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let turn = crumpet_fetch::turn::Turn::now(&place.game()).unwrap();
+    assert!(turn.is_held());
+    assert_eq!(start(), (false, String::new()));
+    // The folder can be a link, and there can be one to it.
+    let link = place.0.join("a link");
+    std::os::unix::fs::symlink(place.game(), &link).unwrap();
+    let through = std::process::Command::new(link.join("start.sh")).output().unwrap();
+    assert!(!through.status.success() && through.stdout.is_empty(), "{through:?}");
+    assert!(!is_there(&place.0.join("a link.lock")));
+    let other = place.0.join("other disk");
+    std::fs::rename(place.game(), &other).unwrap();
+    std::os::unix::fs::symlink(&other, place.game()).unwrap();
+    assert_eq!(start(), (false, String::new()));
+    std::fs::remove_file(place.game()).unwrap();
+    std::fs::rename(&other, place.game()).unwrap();
+    // A system that has no `flock` cannot say, and starts it.
+    let tools = place.0.join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    for tool in ["sh", "dirname"] {
+        let real = [format!("/bin/{tool}"), format!("/usr/bin/{tool}")].into_iter().find(|at| Path::new(at).is_file());
+        std::os::unix::fs::symlink(real.unwrap(), tools.join(tool)).unwrap();
+    }
+    let without = std::process::Command::new(place.game().join("start.sh")).env("PATH", &tools).output().unwrap();
+    assert!(without.status.success(), "{without:?}");
+    drop(turn);
+    assert_eq!(start(), (true, "plays a b\n".to_string()));
+    // And the next update knows it for what it is.
+    let kept = place.install(&[("start.sh", "two")]);
+    assert!(kept.parts.is_empty() && kept.beside.is_empty(), "{kept:?}");
+    assert_eq!(place.read("start.sh"), "two");
 }
 
 /// A copy that was cut short is thrown away where what it is a copy of is there, and only then.

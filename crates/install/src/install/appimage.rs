@@ -165,16 +165,18 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
         return folders.iter().any(|folder| folder.is_dir()).then(|| said.to_string());
     }
     let program = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new)?;
-    let for_linux = super::gog::folder_of(dirs, program);
-    let own = match AppId::parse(&entry.id)?.source {
-        SourceKind::Gog => for_linux.clone(),
+    let app = AppId::parse(&entry.id)?;
+    let own = match app.source {
+        SourceKind::Gog => super::gog::folder_of(dirs, program),
         SourceKind::Epic => super::epic::folder_of(dirs, program),
         SourceKind::Amazon => super::amazon::folder_of(dirs, program),
         _ => return None,
     };
     // (One for Windows has a folder with a whole Windows of its own.)
     own.or_else(|| crate::winrun::folder_of(dirs, program))?;
-    let more = for_linux.and_then(|folder| super::gog::goes_too(&folder));
+    // (GOG's for Linux may be here still where its version for Windows is: see `remove_replaced`.
+    // It goes as well.)
+    let more = (app.source == SourceKind::Gog).then(|| super::gog::goes_too(dirs, &app.key, program)).flatten();
     Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
 }
 

@@ -192,6 +192,16 @@ mod tests {
         assert_eq!(packages.len(), all);
     }
 
+    /// Nobody can ask Google Play for the name of one that no list has.
+    #[test]
+    fn what_goes_with_a_server_has_a_name() {
+        let servers = include_str!("../../data/servers.json");
+        let of_servers = servers.split('"').filter_map(|text| text.strip_prefix("play:"));
+        for package in of_servers.chain(["com.pocketpalai"]) {
+            assert!(listed(package).is_some_and(|(name, _)| name != package), "{package}");
+        }
+    }
+
     #[test]
     fn a_device_without_google_play_is_offered_none_of_its_apps() {
         let play = GooglePlay;

@@ -2574,6 +2574,8 @@ mod gog_games {
     #[test]
     fn removing_a_game_removes_what_updates_left_and_says_so_before() {
         let (dirs, _, into) = kept_and_unpacked("gog-remove");
+        // (As the folder is read, with this system's own sign between two names.)
+        let into: std::path::PathBuf = into.components().collect();
         let entry = |id: &str, path: &Path| crumpet_fetch::library::InstalledApp {
             id: id.to_string(),
             path: Some(path.display().to_string()),
@@ -2623,8 +2625,22 @@ mod gog_games {
             store_managed: true,
             ..Default::default()
         };
+        // The person is told before it that both go, and what an update of that one left.
+        let aside = into.with_extension("kept-1");
+        std::fs::create_dir_all(&aside).unwrap();
+        let into: std::path::PathBuf = into.components().collect();
+        let aside: std::path::PathBuf = aside.components().collect();
+        let said = crate::install::saves_go_too(&dirs, &entry).unwrap();
+        let both = format!("So is what is left in {}, {}.", into.display(), aside.display());
+        assert!(said.ends_with(&both), "{said}");
+        // And where the one for Linux took the place of the one for Windows.
+        let start = Some(into.join("start.sh").display().to_string());
+        let other = crumpet_fetch::library::InstalledApp { path: start, ..entry.clone() };
+        let said = crate::install::saves_go_too(&dirs, &other).unwrap();
+        let both = format!("So is what is left in {}, {}.", aside.display(), windows.display());
+        assert!(said.ends_with(&both), "{said}");
         assert!(crate::install::remove_app(&dirs, &library, &entry));
-        assert!(!into.exists() && !windows.exists());
+        assert!(!into.exists() && !windows.exists() && !aside.exists());
         let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
     }
 
