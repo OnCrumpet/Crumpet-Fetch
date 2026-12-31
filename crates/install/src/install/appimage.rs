@@ -150,7 +150,11 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
             all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
-    all.and(gone)
+    let gone = all.and(gone);
+    if gone.is_ok() {
+        crate::nile::game_removed(dirs, library, &entry.id);
+    }
+    gone
 }
 
 /// All that goes with a program the store placed: its folder, where it has one of its own,

@@ -117,6 +117,11 @@ pub struct Favourite {
     /// vets its source, since whoever wrote the list chose it, not the person.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub brought: bool,
+    /// Its source, or its entry in the library until that was removed, said it is for adults
+    /// (see [`InstalledApp::adult`]): of a game from a place that is no source any more,
+    /// nothing else says so (see `source::theirs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub adult: bool,
 }
 
 impl Favourite {
@@ -127,6 +132,7 @@ impl Favourite {
             author: app.author.clone(),
             summary: app.summary.clone(),
             brought: false,
+            adult: app.adult,
         }
     }
 }
@@ -210,6 +216,22 @@ impl InstalledApp {
         self.bytes = 0;
         self.sha256.clear();
         self.left_behind.clear();
+    }
+
+    /// Does nobody here look for newer versions of it? So of what is from a place that is no
+    /// source any more (see [`crate::model::SourceKind::lists_nothing`]): a client leaves it
+    /// out when it looks for updates, offers no choice of them, and does not say that it is up
+    /// to date.
+    pub fn without_updates(&self) -> bool {
+        AppId::parse(&self.id).is_some_and(|id| id.source.lists_nothing())
+    }
+
+    /// Its version, to be shown; empty where what was noted down is none ("latest", "web").
+    pub fn version_to_show(&self) -> &str {
+        match self.without_updates() {
+            true => "",
+            false => &self.version,
+        }
     }
 
     /// Did the store put a file in place for it?
@@ -362,7 +384,7 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
-    /// The Amazon account the person signed in to, and the games it owns.
+    /// An Amazon account the person signed in to once, until it is forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amazon: Option<crate::account::AmazonAccount>,
     pub library: Vec<InstalledApp>,
@@ -905,6 +927,10 @@ impl Library {
     pub fn remove(&mut self, id: &str) -> Option<InstalledApp> {
         let index = self.library.iter().position(|a| same_app(&a.id, id))?;
         let removed = self.library.remove(index);
+        // Still marked: that it is for adults is not forgotten with the entry.
+        for favourite in self.favourites.iter_mut().filter(|marked| removed.adult && same_app(&marked.id, id)) {
+            favourite.adult = true;
+        }
         // What was put into it went with it: no longer in the library either.
         self.library.retain(|a| a.inside.is_empty() || !a.inside.eq_ignore_ascii_case(id));
         Some(removed)
@@ -1190,6 +1216,17 @@ mod tests {
         assert_eq!((entry.bytes, entry.sha256.as_str()), (0, ""));
     }
 
+    /// One app has forgotten the sign-in to Amazon; another that is open still has it in memory.
+    #[test]
+    fn an_account_one_app_forgot_is_not_brought_back_by_another() {
+        let had = Library { amazon: Some(Default::default()), ..Default::default() };
+        let gone = Library::default();
+        assert!(Library::joined(&had, &had, &gone).amazon.is_none(), "the other saves something");
+        assert!(Library::joined(&had, &gone, &had).amazon.is_none(), "the one that forgot it does");
+        let played = Library { library: vec![app("github:a/b", "v1")], ..had.clone() };
+        assert!(Library::joined(&had, &played, &gone).amazon.is_none(), "after a change of its own");
+    }
+
     #[test]
     fn two_clients_saving_keep_what_each_changed() {
         let path = folder("beside").join("library.json");
@@ -1351,6 +1388,7 @@ mod tests {
             author: "ann".into(),
             summary: String::new(),
             brought: false,
+            adult: false,
         }];
         let before = library.clone();
         assert!(library.follow_rename(&old, &new));
