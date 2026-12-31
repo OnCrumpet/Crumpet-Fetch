@@ -1020,6 +1020,11 @@ fn tag_of_kind(kind: &str) -> Option<u32> {
         "simulation" => 599,
         "racing" => 699,
         "sports" => 701,
+        "fighting" => 1743,
+        "horror" => 1667,
+        "survival" => 1662,
+        "novel" => 3799,
+        "casual" => 597,
         "kids" => 5350,
         _ => return None,
     })

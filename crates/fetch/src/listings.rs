@@ -344,12 +344,14 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     }
     let (before, after_it) = around_the_name(&title, &name);
     // (A colour is a record's. Before a film's name it makes another film of it.)
-    let known = |word: &String| {
+    let known_before = |word: &String| {
         is_plain(word)
             || by.contains(word)
-            || SALE.contains(&word.as_str())
+            || (wanted.kind == Kind::Game && RANGES.contains(&word.as_str()))
             || (is_edition(word) && (wanted.kind == Kind::Album || !is_colour(word)))
     };
+    // (What a shop says of the sale it says at the end. "Only Example Night" is a film.)
+    let known = |word: &String| known_before(word) || SALE.contains(&word.as_str());
     // "Beyond Example Quest", "Example Quest Nightfall" and "Example Quest - Nightfall PS5" are
     // other games, "Example Quest Nightfall Edition" is not. Better a copy too few than another
     // game's on this one's page, so a word nobody knows is taken for its name, even where it is
@@ -359,13 +361,13 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     let last = after_it.iter().position(an_edition).map_or(after_it.len(), |at| at + 1);
     let of_it = after_it[..last]
         .iter()
-        .all(|part| is_of_it(part, &known) && (wanted.kind != Kind::Game || an_edition(part) || !names_another(part)));
+        .all(|part| is_of_it(part, &known) && !names_another(part, wanted.kind == Kind::Game && !an_edition(part)));
     // (And "Super Example Quest" is one that nobody would call an edition.)
     let greater = |word: &String| ["super", "ultra", "ultimate", "special"].contains(&word.as_str());
     let greater = wanted.kind == Kind::Game && before.iter().any(greater) && !an_edition(&before);
     // ("New Example Quest" is another as well, "New! Example Quest" is not.)
-    let another = greater || (wanted.kind == Kind::Game && is_called_new(&title, &name));
-    if wanted.kind != Kind::Album && (another || !before.iter().all(known) || !of_it) {
+    let another = greater || (wanted.kind == Kind::Game && is_called_new(&title, &wanted.title, &name));
+    if wanted.kind != Kind::Album && (another || !before.iter().all(known_before) || !of_it) {
         return None;
     }
     // ("Example Film: Part Two", wherever the title says so.)
@@ -376,12 +378,22 @@ fn look_at(given: Given, wanted: &Wanted, own: &str) -> Option<(bool, Listing)> 
     let plain = after_it.first().is_none_or(|part| part.iter().all(|word| is_plain(word)))
         && !(wanted.kind == Kind::Game && format.is_empty())
         && at <= 4;
+    // (Not by its maker's name: "Loose Ends" is a band.)
+    let mut said = rest.clone();
+    if let Some(at) = said.windows(by.len().max(1)).position(|some| some == by.as_slice()) {
+        said.drain(at..at + by.len());
+    }
+    let not = |at: usize| at > 0 && ["never", "not", "un"].contains(&said[at - 1].as_str()); // (not shown)
     let used = given.condition == "used"
-        || rest.iter().any(|word| is_used(word))
-        || rest.windows(2).any(|two| two == ["pre", "owned"] || two == ["second", "hand"] || two == ["open", "box"]);
+        || said.iter().enumerate().any(|(at, word)| is_used(word) && !not(at))
+        || said.windows(2).any(|two| USED_IN_TWO.iter().any(|used| two == used));
+    // (Nobody tests a new one, or says how well it was kept: that shop's "new" is not passed on.)
+    // ("Game Only" may be without its box, or "PS5 Game - Only on PlayStation".)
+    let handled = said.iter().any(|word| ["tested", "working", "condition"].contains(&word.as_str())) // (not shown)
+        || said.windows(2).any(|two| two == ["game", "only"]);
     let condition = match given.condition.as_str() {
         _ if used => Condition::Used,
-        "new" => Condition::New,
+        "new" if !handled => Condition::New,
         _ => Condition::Unsaid,
     };
     let usual = given.usual.as_ref().and_then(money).and_then(|usual| {
@@ -801,20 +813,32 @@ fn is_of_it(part: &[String], known: &dyn Fn(&String) -> bool) -> bool {
     fine.into_iter().all(|fine| fine)
 }
 
-/// Words of an edition's name that, without the word itself, make another game's: "Example
-/// Quest Collection". (A "Limited Run" is a shop's.)
-fn names_another(part: &[String]) -> bool {
+/// Does this make another game's name, or another film's, of words a shop uses too? "Limited
+/// Run" and "Open Box" are a shop's, "Example Run" is not. And without the word "edition"
+/// (`bare`), "Example Quest Collection" is another game.
+fn names_another(part: &[String], bare: bool) -> bool {
     const ONLY_WITH_IT: &[&str] = &["anniversary", "collection", "super", "master", "double"];
-    part.iter().any(|word| ONLY_WITH_IT.contains(&word.as_str()))
-        || part.iter().enumerate().any(|(at, word)| word == "run" && (at == 0 || part[at - 1] != "limited"))
+    let word = |at: usize| part.get(at).map(String::as_str);
+    (bare && part.iter().any(|word| ONLY_WITH_IT.contains(&word.as_str())))
+        || (0..part.len()).any(|at| match word(at) {
+            Some("run") => at == 0 || word(at - 1) != Some("limited"),
+            Some("open") => word(at + 1) != Some("box"),
+            _ => false,
+        })
 }
 
 /// Does "New" belong to the name? It does where nothing stands between them, but for "Brand
-/// New".
-fn is_called_new(title: &str, name: &[String]) -> bool {
+/// New", and for "NEW Example Quest", which is a shop shouting.
+fn is_called_new(title: &str, wanted: &str, name: &[String]) -> bool {
     let all: Vec<&str> = title.split_whitespace().collect();
     all.windows(2).enumerate().any(|(at, two)| {
-        two[0].eq_ignore_ascii_case("new")
+        // (It may be the first in a bracket or in quotes.)
+        let new = two[0].trim_start_matches(|c: char| !c.is_alphanumeric());
+        // (A name that is in capitals itself, as "DOOM" is, tells nothing: a shop's word then.)
+        let small = |word: &str| word.chars().any(char::is_lowercase);
+        let shouted = new == "NEW" && (small(two[1]) || !wanted.split_whitespace().next().is_some_and(small));
+        new.eq_ignore_ascii_case("new")
+            && !shouted
             && words(two[1]).first() == name.first()
             && !(at > 0 && all[at - 1].eq_ignore_ascii_case("brand"))
     })
@@ -824,7 +848,10 @@ fn is_called_new(title: &str, name: &[String]) -> bool {
 const NAMED_AFTER: &[&str] =
     &["édition", "edición", "edicion", "edizione", "edição", "edicao", "versión", "versione", "versão"];
 
-/// What shops say of a sale, and the ranges makers sell old games in ("PlayStation Hits").
+/// The ranges makers sell old games in: "PlayStation Hits", "Nintendo Selects".
+const RANGES: &[&str] = &["hits", "greatest", "platinum", "selects"];
+
+/// What shops say of a sale, and those ranges.
 const SALE: &[&str] = &[
     "hits",
     "greatest",
@@ -855,7 +882,6 @@ const SALE: &[&str] = &[
     "asia",
     "japan",
     "only",
-    "loose",
     "rated",
     "seller",
 ];
@@ -889,6 +915,12 @@ const USED: &[&str] = &[
     "preowned",
     "secondhand",
     "refurbished",
+    "preplayed",
+    "preloved",
+    "renewed",
+    "opened",
+    "loose",
+    "reconditionné",
     "occasion",
     "doccasion",
     "usado",
@@ -907,6 +939,85 @@ const USED: &[&str] = &[
     "中古",
     "二手",
     "중고",
+];
+
+/// Which edition it is, written in one word as Chinese, Japanese and Korean do: "通常版". Only
+/// with the kinds there are: a sequel's name or "体験版", a demo, may stand there too.
+fn is_kind_of_edition(word: &str) -> bool {
+    const KINDS: &[&str] = &[
+        "通常",
+        "限定",
+        "標準",
+        "限量",
+        "國際",
+        "国際",
+        "美",
+        "中英文",
+        "繁體中文",
+        "アジア中文",
+        "輸入",
+        "アルティメット",
+        "初回",
+        "初回限定",
+        "数量限定",
+        "豪華",
+        "豪华",
+        "特別",
+        "特装",
+        "完全",
+        "普通",
+        "标准",
+        "典藏",
+        "中文",
+        "繁中",
+        "简中",
+        "日",
+        "日本",
+        "日本語",
+        "日文",
+        "英文",
+        "国",
+        "港",
+        "北米",
+        "欧州",
+        "海外",
+        "アジア",
+        "亚洲",
+        "亞洲",
+        "デラックス",
+        "スタンダード",
+        "スペシャル",
+        "リミテッド",
+        "コレクターズ",
+        "디럭스",
+        "스탠다드",
+        "스페셜",
+        "리미티드",
+        "한정",
+    ];
+    // ("PS5版" is only what it is on, "PS5中文版" that and a kind. "PC版" is mostly a code.)
+    let consoles = ["ps3", "ps4", "ps5", "switch2", "switch", "xbox"];
+    ["版", "エディション", "에디션"].iter().filter_map(|edition| word.strip_suffix(edition)).any(|kind| {
+        let bare = consoles.iter().find_map(|console| kind.strip_prefix(console));
+        bare == Some("") || KINDS.contains(&bare.unwrap_or(kind))
+    })
+}
+
+/// What a shop says in two words of one that was somebody's.
+const USED_IN_TWO: &[[&str; 2]] = &[
+    ["pre", "owned"],
+    ["pre", "played"],
+    ["pre", "loved"],
+    ["ex", "rental"],
+    ["second", "hand"],
+    ["seconde", "main"],
+    ["segunda", "mano"],
+    ["open", "box"],
+    ["like", "new"],
+    ["disc", "only"],
+    ["disk", "only"],
+    ["cart", "only"],
+    ["cartridge", "only"],
 ];
 
 /// (Chinese, Japanese and Korean put nothing between words.)
@@ -1073,8 +1184,7 @@ fn is_plain(word: &str) -> bool {
     PLAIN.contains(&word)
         || PLAIN_ELSEWHERE.contains(&word)
         || is_used(word)
-        // (Written in one with what kind it is: "通常版".)
-        || ["版", "エディション", "에디션"].iter().any(|edition| word.contains(edition))
+        || is_kind_of_edition(word)
         || EDITION.contains(&word)
         || is_number(word)
         || ["ps", "lp", "cd", "playstation", "switch", "nsw", "xbox"]

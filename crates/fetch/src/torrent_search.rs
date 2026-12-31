@@ -225,7 +225,7 @@ fn is_only_an_offer(program: &Path) -> bool {
 fn put_in_since() -> Option<PathBuf> {
     let own = std::env::var_os("LOCALAPPDATA").map(|folder| PathBuf::from(folder).join("Programs").join("Python"));
     let all = std::env::var_os("ProgramFiles").map(PathBuf::from);
-    let mut found: Vec<PathBuf> = own
+    let found: Vec<PathBuf> = own
         .into_iter()
         .chain(all)
         .filter_map(|folder| std::fs::read_dir(folder).ok())
@@ -234,8 +234,13 @@ fn put_in_since() -> Option<PathBuf> {
         .map(|entry| entry.path().join("python.exe"))
         .filter(|program| program.is_file())
         .collect();
-    found.sort();
-    found.pop()
+    // ("Python314" is newer than "Python39", and "Python313-32" the same as "Python313".)
+    let version = |program: &PathBuf| {
+        let folder = program.parent().and_then(|folder| folder.file_name()).unwrap_or_default().to_string_lossy();
+        let digits: String = folder.trim_start_matches("Python3").chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<u32>().unwrap_or(0)
+    };
+    found.into_iter().max_by_key(version)
 }
 
 /// Can programs be shut in on this system? Asked once: bubblewrap is tried on

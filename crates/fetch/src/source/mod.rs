@@ -2,31 +2,42 @@
 //! winget, ...) means implementing [`Source`]; nothing else in the app changes.
 
 pub mod addons;
+pub mod appimagehub;
 pub mod appstore;
 pub mod apt_pin;
 pub mod aur;
+pub mod debget;
 pub mod epic;
 pub mod extensions;
 pub mod fdroid;
 pub mod flathub;
 pub mod flatpaks;
+pub mod fonts;
 pub mod forgejo;
 pub mod freetogame;
 pub mod github;
 pub mod gitlab;
 pub mod gog;
 pub mod homebrew;
+pub mod hosts;
+pub mod huggingface;
 pub mod itch;
+pub mod kept_list;
 pub mod launchers;
+pub mod linuxbrew;
 pub mod live;
 pub mod msstore;
+pub mod obtainium;
 pub mod openstore;
 pub mod own;
 pub mod play;
 pub mod recipes;
 pub mod repos;
+pub mod scoop;
+pub mod servers;
 pub mod signed;
 pub mod snap;
+pub mod sparkle;
 pub mod steam;
 pub mod system;
 pub mod theirs;
@@ -326,6 +337,13 @@ pub trait Source: Send + Sync {
         Vec::new()
     }
 
+    /// What a project calls each of its releases, beside the release's version: a list that
+    /// points at the project may tell the releases of its app by that. As many as it was
+    /// `among`, at least. Empty where none has a name.
+    fn release_titles(&self, _key: &str, _among: usize) -> Result<Vec<(String, String)>> {
+        Ok(Vec::new())
+    }
+
     /// What each of these costs now, for a watch on prices: the key, the price as the
     /// store words it, and the cut, for each the store answered for. A key left out
     /// was not answered (which is not "not on sale"). Stores that sell things ask only
@@ -474,6 +492,13 @@ pub trait Source: Send + Sync {
     /// can be brought up to date is, first, which may take seconds.
     fn up_to_date(&self, _key: &str) -> Result<()> {
         Ok(())
+    }
+
+    /// The other packages this source may have of the same app, packaged another way
+    /// ("brave" and "brave-bin"): asked for by name, and not yet known to be the same app
+    /// (see `merge::same_app`). Empty for a source that has one package of each app.
+    fn packagings(&self, _key: &str) -> Vec<AppSummary> {
+        Vec::new()
     }
 
     /// The newest version the source has of each of these, for the ones it knows.

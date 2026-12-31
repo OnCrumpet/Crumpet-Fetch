@@ -247,10 +247,16 @@ impl Source for Recipes {
         true
     }
 
-    /// The recipes filed under a category, by its name.
+    /// The recipes filed under a category, by its name or one it had before: a recipe
+    /// written then is still in it.
     fn collection(&self, title: &str, limit: usize) -> Vec<AppSummary> {
         let all = self.all();
-        let filed = all.iter().filter(|recipe| recipe.category.as_deref() == Some(title));
+        let known = |title: &str| crate::categories::find(title).map(|category| category.key);
+        let wanted = known(title);
+        let filed = all.iter().filter(|recipe| {
+            let said = recipe.category.as_deref();
+            said == Some(title) || (wanted.is_some() && said.and_then(known) == wanted)
+        });
         filed.take(limit.max(1)).map(|recipe| self.summary_of(recipe)).collect()
     }
 
@@ -306,6 +312,26 @@ mod tests {
             Some("sha256:abcdefabcdef0123456789abcdef0123456789abcdef0123456789abcdef0123")
         );
         assert!(recipes.releases("gone").is_err());
+    }
+
+    #[test]
+    fn a_recipe_filed_under_a_name_a_category_had_before_is_in_what_took_its_place() {
+        let tide = Recipes::new(Arc::new(tide_web())).shared_at(None);
+        let filed = |category: &str| {
+            let web = tide_web();
+            let recipe: Recipe = serde_json::from_str(TIDE).unwrap();
+            let mine = Recipe { id: "mine".into(), category: Some(category.into()), ..recipe };
+            Recipes::new(Arc::new(web)).shared_at(None).with_own(vec![mine])
+        };
+        let there = |recipes: &Recipes, title: &str| {
+            recipes.collection(title, 100).iter().any(|app| app.id.to_string() == "recipe:mine")
+        };
+        assert!(!there(&tide, "News and weather"));
+        assert!(there(&filed("News and reading"), "News and weather"));
+        assert!(there(&filed("News and weather"), "News and weather"));
+        assert!(!there(&filed("News and reading"), "Utilities"));
+        // A row that is no category goes by its name alone.
+        assert!(there(&filed("For the boat"), "For the boat") && !there(&filed("For the boat"), "For the car"));
     }
 
     #[test]

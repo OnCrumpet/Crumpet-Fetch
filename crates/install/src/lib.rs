@@ -5,6 +5,7 @@
 //! a store asks for one.
 
 pub mod addons;
+pub mod ai_models;
 pub mod carry;
 pub mod community;
 pub mod cores;
@@ -23,6 +24,7 @@ pub mod protons;
 pub mod qbittorrent;
 pub mod running;
 pub mod said;
+pub mod servers;
 mod side_program;
 pub mod sign_in;
 pub mod storage;

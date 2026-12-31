@@ -142,6 +142,7 @@ impl Carrier for Person {
         self.looked_up.borrow_mut().push(id.to_string());
         let option = self.package.clone().ok_or_else(|| Error::NotFound(id.to_string()))?;
         Ok(AppDetails {
+            marks: Vec::new(),
             summary: AppSummary::new(id.clone(), "fuse2"),
             release: Some(ResolvedRelease {
                 version: "2.9".into(),
@@ -198,6 +199,7 @@ fn wanted(id: &str, action: Action) -> Wanted {
     let info = crumpet_fetch::asset::classify(&asset.name).unwrap();
     let plan = crumpet_fetch::plan::InstallPlan { action, ..install::save_only() };
     Wanted {
+        replacing: Vec::new(),
         app: AppSummary::new(id, "kestrel"),
         option: InstallOption { asset, info, verdict: Verdict { level: Level::Native, note: None, score: 1 }, plan },
         version: "2.1.0".into(),
@@ -580,6 +582,7 @@ fn what_an_app_needs_is_lined_up_before_it() {
         let one = self::wanted(&first.any[0].to_string(), Action::RunCommand);
         Ok(first::Found {
             details: AppDetails {
+                marks: Vec::new(),
                 summary: one.app,
                 release: None,
                 unavailable_reason: None,
@@ -646,6 +649,13 @@ fn what_comes_through_flatpak_has_flatpak_before_it() {
     let mut catalog = Catalog::new(platform(false), http, Default::default());
     catalog.disabled = vec![SourceKind::Flathub];
     assert!(look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).is_err());
+    // The same for Python, before a Windows program; each is waited for once.
+    let without = platform(false);
+    let once = |helper, platform: &Platform| once_in(&told::Action::Install(helper), platform, false);
+    let with_python = once(Helper::Python, &without).unwrap();
+    assert!(with_python.runs_windows() && !without.runs_windows());
+    assert_eq!(once(Helper::Python, &with_python), None);
+    assert_eq!(once(Helper::Steam, &without), None);
     let brings = |id: &str| needs::brings_a_source(&AppId::parse(id).unwrap());
     assert_eq!((brings("apt:flatpak"), brings("apt:snapd")), (Some(Helper::Flatpak), Some(Helper::Snapd)));
     assert_eq!((brings("apt:steam"), brings("github:flatpak/flatpak")), (None, None));

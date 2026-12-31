@@ -94,6 +94,12 @@ fn names_a_publisher(kind: SourceKind) -> bool {
     )
 }
 
+/// Who owns the project an address leads to. Empty where it leads to none.
+fn owner_at(url: &str) -> String {
+    let project = crate::source::hosts::project_at(url);
+    project.and_then(|id| Some(id.key.rsplit_once('/')?.0.to_string())).unwrap_or_default()
+}
+
 /// What is true of the app now, to keep or to set against what was seen before.
 pub fn now(app: &AppSummary, build: Option<Build>) -> Seen {
     let publisher = match app.id.source {
@@ -101,6 +107,13 @@ pub fn now(app: &AppSummary, build: Option<Build>) -> Seen {
         // what a project that moves away is followed by.
         kind if kind.is_forge() => app.id.key.rsplit_once('/').map(|(owner, _)| owner.to_string()).unwrap_or_default(),
         kind if names_a_publisher(kind) => app.author.trim().to_string(),
+        // A list whose files come from a project: whoever's that is, by the same name.
+        // (Scoop's name a home page, which can move while the files come from where they did.)
+        SourceKind::AppImageHub | SourceKind::Obtainium => owner_at(&app.homepage),
+        SourceKind::DebGet => {
+            let code = app.links.iter().find(|(kind, _)| *kind == "source"); // (not shown)
+            code.map(|(_, url)| owner_at(url)).unwrap_or_default()
+        }
         _ => String::new(),
     };
     let project = app.project;
@@ -191,6 +204,31 @@ mod tests {
         let old: Seen = serde_json::from_str(r#"{"publisher":""}"#).unwrap();
         assert!(said(&old, &kept).is_empty());
         assert_eq!(project("gitlab:group/part/harbor", None).publisher, "group/part");
+    }
+
+    /// A list goes on pointing at a project, and that project becomes somebody else's.
+    #[test]
+    fn a_lists_entry_changes_hands_with_the_project_it_points_at() {
+        for id in ["appimage:Harbor", "obtainium:org.example.harbor", "debget:harbor"] {
+            let id = AppId::parse(id).unwrap();
+            let of = |owner: &str| {
+                let mut app = AppSummary::new(id.clone(), "Harbor");
+                let project = format!("https://github.com/{owner}/harbor");
+                match id.source {
+                    SourceKind::DebGet => app.links.push(("source", project)),
+                    _ => app.homepage = project,
+                }
+                now(&app, None)
+            };
+            assert_eq!(of("ann").publisher, "ann", "{id}");
+            assert!(changes(id.source, &of("ann"), &of("Ann")).is_empty());
+            let said = changes(id.source, &of("ann"), &of("bea"));
+            assert_eq!(said, ["Its publisher is now listed as bea. It was ann when you installed it."], "{id}");
+        }
+        // (A file on its maker's own site has nobody's name to it.)
+        let mut site = AppSummary::new(AppId::parse("appimage:Harbor").unwrap(), "Harbor");
+        site.homepage = "https://harbor.example/".into();
+        assert_eq!(now(&site, None).publisher, "");
     }
 
     fn package(maintainer: &str) -> AppSummary {

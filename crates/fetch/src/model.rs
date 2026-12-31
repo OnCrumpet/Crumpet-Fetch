@@ -90,6 +90,24 @@ pub enum SourceKind {
     /// FreeToGame's list of games for Windows and the browser that cost nothing to play:
     /// each opens its page there (see `source::freetogame`).
     FreeToGame,
+    /// Apps for a home server, which run by themselves and are used from other devices,
+    /// from a list kept by hand (see [`crate::servers`]).
+    Server,
+    /// Hugging Face: AI models that run on the person's own device.
+    HuggingFace,
+    /// Windows programs from Scoop's lists: `<list>/<name>` (see `source::scoop`).
+    Scoop,
+    /// The list of AppImages kept at AppImageHub (see `source::appimagehub`).
+    AppImageHub,
+    /// deb-get's list of the .deb files makers publish themselves (see `source::debget`).
+    DebGet,
+    /// The Android apps people share settings for in Obtainium's list, by package name
+    /// (see `source::obtainium`).
+    Obtainium,
+    /// Open fonts, from Fontsource (see `source::fonts`).
+    Fonts,
+    /// Newer versions of the apps already on a Mac, from their makers' own feeds.
+    Sparkle,
 }
 
 /// What kind of place a source is, for listing the many there are in a few groups.
@@ -119,7 +137,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 36] = {
+    pub const ALL: [SourceKind; 44] = {
         use SourceKind::*;
         [
             GitHub,
@@ -158,6 +176,14 @@ impl SourceKind {
             Extensions,
             Elsewhere,
             FreeToGame,
+            Server,
+            HuggingFace,
+            Scoop,
+            AppImageHub,
+            DebGet,
+            Obtainium,
+            Fonts,
+            Sparkle,
         ]
     };
 
@@ -198,10 +224,23 @@ impl SourceKind {
         matches!(self, SourceKind::Amazon | SourceKind::XboxCloud)
     }
 
+    /// Does this one only have newer versions of what is on the device already? Then there
+    /// is nothing in it to search or to browse, and a client offers neither.
+    pub fn only_updates(self) -> bool {
+        matches!(self, SourceKind::Sparkle)
+    }
+
     /// A code host whose projects publish release files (as opposed to a package repository).
     pub fn is_forge(self) -> bool {
         matches!(self, SourceKind::GitHub | SourceKind::Codeberg | SourceKind::GitLab)
     }
+
+    /// A list that people keep of what others make, each entry leading to its maker's own
+    /// file. Anybody's app can get on it, and nobody there says for whom it is.
+    pub fn is_a_kept_list(self) -> bool {
+        matches!(self, SourceKind::AppImageHub | SourceKind::Obtainium | SourceKind::DebGet | SourceKind::Scoop)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::GitHub => "GitHub",
@@ -240,6 +279,14 @@ impl SourceKind {
             SourceKind::Extensions => "App add-ons",
             SourceKind::Elsewhere => "Other launchers",
             SourceKind::FreeToGame => "FreeToGame",
+            SourceKind::Server => "Home server apps",
+            SourceKind::HuggingFace => "Hugging Face",
+            SourceKind::Scoop => "Scoop",
+            SourceKind::AppImageHub => "AppImageHub",
+            SourceKind::DebGet => "deb-get",
+            SourceKind::Obtainium => "Obtainium",
+            SourceKind::Fonts => "Fontsource",
+            SourceKind::Sparkle => "Mac app updates",
         }
     }
     /// What the source is, in a line, for where it is shown by itself with room for
@@ -258,7 +305,7 @@ impl SourceKind {
             SourceKind::Apk => "This system's own packages",
             SourceKind::Web => "Websites that open like apps",
             SourceKind::GitLab => "Open-source projects, from their makers' release pages",
-            SourceKind::Homebrew => "Mac apps, kept up to date by volunteers",
+            SourceKind::Homebrew => "Mac apps, and command-line tools for Linux, kept up to date by volunteers",
             SourceKind::Winget => "Windows apps, from Microsoft's community list",
             SourceKind::Snap => "Linux apps, sandboxed, from Canonical's store",
             SourceKind::OpenStore => "Apps made for Ubuntu Touch, by its community",
@@ -285,6 +332,14 @@ impl SourceKind {
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
             SourceKind::Elsewhere => "Games that other programs on this device installed",
             SourceKind::FreeToGame => "Free-to-play games for Windows and the browser, from FreeToGame.com",
+            SourceKind::Server => "Apps that run at home and are used from every device in the house",
+            SourceKind::HuggingFace => "AI models that run on your own device",
+            SourceKind::Scoop => "Windows programs that need no administrator password",
+            SourceKind::AppImageHub => "Linux apps that are one file each, from their makers",
+            SourceKind::DebGet => "Packages for Debian and Ubuntu, from the makers themselves",
+            SourceKind::Obtainium => "Android apps from their makers, by a list Obtainium's users keep",
+            SourceKind::Fonts => "Open-source fonts for every app on this device",
+            SourceKind::Sparkle => "Newer versions of the apps already on your Mac, from their makers",
         }
     }
     pub fn prefix(self) -> &'static str {
@@ -325,6 +380,14 @@ impl SourceKind {
             SourceKind::Extensions => "ext",
             SourceKind::Elsewhere => "elsewhere",
             SourceKind::FreeToGame => "freetogame",
+            SourceKind::Server => "server",
+            SourceKind::HuggingFace => "hf",
+            SourceKind::Scoop => "scoop",
+            SourceKind::AppImageHub => "appimage",
+            SourceKind::DebGet => "debget",
+            SourceKind::Obtainium => "obtainium",
+            SourceKind::Fonts => "font",
+            SourceKind::Sparkle => "sparkle",
         }
     }
 }
@@ -380,6 +443,14 @@ impl AppId {
             "ext" => SourceKind::Extensions,
             "elsewhere" => SourceKind::Elsewhere,
             "freetogame" => SourceKind::FreeToGame,
+            "server" => SourceKind::Server,
+            "hf" => SourceKind::HuggingFace,
+            "scoop" => SourceKind::Scoop,
+            "appimage" => SourceKind::AppImageHub,
+            "debget" => SourceKind::DebGet,
+            "obtainium" => SourceKind::Obtainium,
+            "font" => SourceKind::Fonts,
+            "sparkle" => SourceKind::Sparkle,
             _ => return None,
         };
         (!key.is_empty()).then(|| AppId::new(source, key))
@@ -515,10 +586,28 @@ impl AppId {
             let name = last(rest);
             return valid_key(SourceKind::Homebrew, &name).then(|| AppId::new(SourceKind::Homebrew, name));
         }
+        if let Some(rest) = stripped.strip_prefix("formulae.brew.sh/formula/") {
+            let name = format!("formula/{}", last(rest)); // (not shown)
+            return valid_key(SourceKind::Homebrew, &name).then(|| AppId::new(SourceKind::Homebrew, name));
+        }
+        if let Some(rest) = stripped.strip_prefix("fontsource.org/fonts/") {
+            let name = rest.split(['/', '?', '#']).next().unwrap_or("").to_string();
+            return valid_key(SourceKind::Fonts, &name).then(|| AppId::new(SourceKind::Fonts, name));
+        }
         if let Some(rest) = stripped.strip_prefix("codeberg.org/") {
             let mut parts = rest.split(['?', '#']).next().unwrap_or("").split('/').filter(|p| !p.is_empty());
             let key = format!("{}/{}", parts.next()?, parts.next()?.trim_end_matches(".git"));
             return valid_key(SourceKind::Codeberg, &key).then(|| AppId::new(SourceKind::Codeberg, key));
+        }
+        if let Some(rest) = stripped.strip_prefix("huggingface.co/").or_else(|| stripped.strip_prefix("hf.co/")) {
+            // huggingface.co/owner/model, and any page inside it. (Its data sets, its small
+            // websites and its own pages are no models.)
+            let mut parts = rest.split(['?', '#']).next().unwrap_or("").split('/').filter(|p| !p.is_empty());
+            let (owner, model) = (parts.next()?, parts.next()?);
+            let other = ["datasets", "spaces", "docs", "blog", "api", "collections", "papers", "models", "learn"]; // (not shown)
+            let key = format!("{owner}/{model}");
+            return (!other.contains(&owner) && valid_key(SourceKind::HuggingFace, &key))
+                .then(|| AppId::new(SourceKind::HuggingFace, key));
         }
         // One of a project's several apps, as an id has it. (After a web address a `#` is
         // a place on the page, and before a number an issue.)
@@ -553,12 +642,24 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::GitHub => format!("https://github.com/{key}"),
         SourceKind::Codeberg => format!("https://codeberg.org/{key}"),
         SourceKind::GitLab => format!("https://gitlab.com/{key}"),
+        SourceKind::HuggingFace => format!("https://huggingface.co/{key}"),
         SourceKind::Flathub => format!("https://flathub.org/apps/{key}"),
         SourceKind::Aur => format!("https://aur.archlinux.org/packages/{key}"),
         SourceKind::Snap => format!("https://snapcraft.io/{key}"),
         SourceKind::OpenStore => format!("https://open-store.io/app/{key}"),
         SourceKind::FDroid => format!("https://f-droid.org/packages/{key}"),
+        SourceKind::Homebrew if key.starts_with("formula/") => format!("https://formulae.brew.sh/{key}"),
         SourceKind::Homebrew => format!("https://formulae.brew.sh/cask/{key}"),
+        SourceKind::Scoop => {
+            let (list, name) = key.split_once('/')?;
+            format!("https://github.com/{}/blob/HEAD/bucket/{name}.json", crate::source::scoop::repository_of(list)?)
+        }
+        SourceKind::AppImageHub => format!("https://appimage.github.io/{key}/"),
+        SourceKind::DebGet => format!("https://github.com/wimpysworld/deb-get/blob/main/01-main/packages/{key}"),
+        SourceKind::Obtainium => "https://apps.obtainium.imranr.dev/".to_string(),
+        SourceKind::Fonts => format!("https://fontsource.org/fonts/{key}"),
+        // (An app's own feed is no page, and where its maker's site is it does not say.)
+        SourceKind::Sparkle => return None,
         SourceKind::Winget => format!("https://winget.run/pkg/{}", key.replacen('.', "/", 1)),
         SourceKind::Steam => format!("https://store.steampowered.com/app/{key}"),
         SourceKind::MacAppStore => format!("https://apps.apple.com/app/id{key}"),
@@ -595,6 +696,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::XboxCloud
         // (FreeToGame's pages go by a word, which its entries carry.)
         | SourceKind::FreeToGame
+        // (A server's page is its maker's, which its entry carries.)
+        | SourceKind::Server
         | SourceKind::Own
         | SourceKind::Recipe
         | SourceKind::Torrent
@@ -671,7 +774,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::GitHub if key.contains('#') => key
             .split_once('#')
             .is_some_and(|(project, program)| valid_key(source, project) && crate::several::valid_word(program)),
-        SourceKind::GitHub | SourceKind::Codeberg => {
+        SourceKind::GitHub | SourceKind::Codeberg | SourceKind::HuggingFace => {
             matches!(key.split_once('/'), Some((owner, repo)) if ok(owner, &[]) && ok(repo, &[]))
         }
         SourceKind::Recipe => crate::recipe::valid_id(key),
@@ -690,6 +793,24 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         // Arch and Debian package names may also contain `+` and `@`; so may cask names.
         // None begins with `-`: the name is handed to a package manager, which would
         // read it as an option.
+        // (A Homebrew program for the command line is `formula/<name>`: a cask can have
+        // the same name and be another thing.)
+        SourceKind::Homebrew if key.starts_with("formula/") => {
+            valid_key(source, &key["formula/".len()..]) && !key["formula/".len()..].starts_with("formula/")
+        }
+        // The list it is on, and its name there.
+        SourceKind::Scoop => matches!(key.split_once('/'), Some((list, name))
+            if crate::source::scoop::repository_of(list).is_some() && ok(name, &['+']) && !name.starts_with('-')),
+        SourceKind::AppImageHub | SourceKind::DebGet => {
+            key.len() <= 128 && ok(key, &['+']) && !key.starts_with('-') && !key.contains("..")
+        }
+        // A Mac app's bundle identifier.
+        SourceKind::Sparkle => key.len() <= 155 && ok(key, &[]) && !key.starts_with('-') && !key.contains(".."),
+        SourceKind::Fonts => {
+            key.len() <= 80
+                && key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && !key.is_empty()
+        }
         SourceKind::Aur
         | SourceKind::Pacman
         | SourceKind::Apt
@@ -707,6 +828,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Launchers => crate::launchers::key_ok(key),
         SourceKind::AddOns => crate::addons::games::Key::read(key).is_some(),
         SourceKind::Extensions => crate::addons::apps::Key::read(key).is_some(),
+        SourceKind::Server => crate::servers::key_ok(key),
         // A namespace of Epic's: 32 letters and digits, or a word for its oldest games.
         SourceKind::Epic => {
             (1..=64).contains(&key.len())
@@ -726,7 +848,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
             key.len() <= 128 && key.contains('.') && !key.starts_with('-') && !key.contains("..") && ok(key, &[])
         }
         // An Android package name: at least two dotted parts.
-        SourceKind::FDroid | SourceKind::GooglePlay => {
+        SourceKind::FDroid | SourceKind::GooglePlay | SourceKind::Obtainium => {
             key.len() <= 255 && key.split('.').count() >= 2 && key.split('.').all(|part| ok(part, &[]))
         }
         // The repository's short name, then the app's package name in it.
@@ -767,7 +889,7 @@ impl AppSummary {
     pub fn suits_tv(&self) -> bool {
         self.controls.remote
             || self.controls.gamepad
-            || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games"))
+            || self.categories.iter().any(|kind| matches!(*kind, "video" | "music" | "games" | "scores"))
             || matches!(
                 self.id.source,
                 SourceKind::Steam
@@ -833,8 +955,10 @@ impl AppSummary {
             Fit::TvReady
         } else if controls.gamepad || controls.partly || self.id.source == SourceKind::Web {
             Fit::TvWorkable
-        } else if matches!(self.id.source, SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo)
-            || controls.needs_touch
+        } else if matches!(
+            self.id.source,
+            SourceKind::GooglePlay | SourceKind::FDroid | SourceKind::Repo | SourceKind::Obtainium
+        ) || controls.needs_touch
         {
             Fit::Phone
         } else if controls.needs_mouse {
@@ -853,6 +977,8 @@ impl AppSummary {
     pub fn fit(&self, device: crate::platform::FormFactor) -> Option<Fit> {
         use crate::platform::FormFactor;
         match device {
+            // (Nobody drives a font.)
+            FormFactor::Tv if self.id.source == SourceKind::Fonts => None,
             FormFactor::Tv => Some(self.fit_for_tv()),
             FormFactor::Mobile => {
                 let controls = crate::merge::driven(self);
@@ -1476,6 +1602,7 @@ mod tests {
         // package once read so); from Android's stores, a phone app.
         assert_eq!(at(SourceKind::Flathub).fit_for_tv(), Fit::NotChecked);
         assert_eq!(at(SourceKind::FDroid).fit_for_tv(), Fit::Phone);
+        assert_eq!(at(SourceKind::Obtainium).fit_for_tv(), Fit::Phone);
         // Its makers say it needs a mouse: made for a desk. Touch alone: a phone's.
         let mut desk = at(SourceKind::Apk);
         desk.controls.needs_mouse = true;
@@ -1492,6 +1619,7 @@ mod tests {
         // where nothing says, nothing is said.
         assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Tv), Some(Fit::NotChecked));
         assert_eq!(at(SourceKind::Flathub).fit(FormFactor::Desktop), None);
+        assert_eq!(at(SourceKind::Fonts).fit(FormFactor::Tv), None, "a font is not driven");
         assert_eq!(desk.fit(FormFactor::Desktop), None);
         assert_eq!(at(SourceKind::FDroid).fit(FormFactor::Mobile), None);
         assert_eq!(at(SourceKind::GitHub).fit(FormFactor::Mobile), None);
@@ -1524,6 +1652,9 @@ mod tests {
         let mut player = app("flathub:org.example.Player");
         player.categories = vec!["video"];
         assert!(player.suits_tv());
+        let mut match_day = app("web:nhl.com");
+        match_day.categories = vec!["scores"];
+        assert!(match_day.suits_tv());
         assert!(app("steam:620").suits_tv());
         assert_eq!(app("play:com.example.notes").made_for_other_than_tv(), Some("For phones"));
         // A website opens in a TV's browser as well as anywhere.

@@ -172,6 +172,12 @@ pub struct Platform {
     /// has not (`msstore::store_here` asks the real machine). Always false elsewhere.
     /// A fact of its own so that a preset says it, never the machine a test runs on.
     pub windows_store: bool,
+    /// The device's memory and its graphics card's, for what needs a certain amount of it
+    /// (an AI model). `None` where the system does not say, and on a made-up device.
+    pub memory: Option<crate::memory::Memory>,
+    /// Jan, which runs AI models, where it is on the device as this is read. Always `None`
+    /// on a made-up device.
+    pub jan: Option<crate::jan::Jan>,
 }
 
 /// What an Android device is, as far as an app's own requirements go (see
@@ -351,10 +357,19 @@ impl Platform {
     /// for a desktop's window system, and a phone's has no place for its windows.
     /// [Not tried there: left out, since nothing was seen to work.]
     pub fn could_run_windows(&self) -> bool {
+        self.suits_windows() && (on_path("python3") || on_path("umu-run"))
+    }
+
+    /// Could they be, once Python is here? A client puts it in then, and calls
+    /// [`offer_windows`](Platform::offer_windows) again.
+    pub fn needs_python_for_windows(&self) -> bool {
+        self.suits_windows() && !self.runs_windows() && !self.could_run_windows()
+    }
+
+    fn suits_windows(&self) -> bool {
         self.os == Os::Linux
             && self.arch == Arch::X86_64
             && self.linux.as_ref().is_some_and(|linux| linux.libc == Libc::Gnu && !linux.ubuntu_touch)
-            && (on_path("python3") || on_path("umu-run"))
     }
 
     /// Offer Windows programs here from now on, or stop: only where they could run.
@@ -476,6 +491,8 @@ impl Platform {
             android: (os == Os::Android).then(AndroidDevice::default),
             // A made-up Windows is a desktop one, with the Store, but for the server's.
             windows_store: os == Os::Windows && !os_name.contains("Server"),
+            memory: None,
+            jan: None,
         };
         use Arch::*;
         use FormFactor::*;
@@ -600,6 +617,8 @@ impl Platform {
             macos,
             android,
             windows_store,
+            memory: crate::memory::Memory::here(os),
+            jan: crate::jan::Jan::here(&crate::dirs::Dirs::for_current_user()),
         }
     }
 }
@@ -871,6 +890,32 @@ fn windows_build_here() -> Option<u32> {
     windows_build(&String::from_utf8_lossy(&out.stdout))
 }
 
+/// Is this a Windows computer with an Arm processor? A program made for other processors
+/// is told that it runs on one of those (see `detect_arch`), but what Windows itself was
+/// installed for stands in the registry, the same to every program. Asked once.
+/// <https://learn.microsoft.com/en-us/windows/win32/winprog64/wow64-implementation-details>
+/// [Not run on Windows on Arm.]
+pub fn windows_on_arm(platform: &Platform) -> bool {
+    static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if platform.os != Os::Windows {
+        return false;
+    }
+    platform.arch == Arch::Aarch64
+        || cfg!(windows)
+            && *SAID.get_or_init(|| {
+                let key = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"; // (not shown)
+                let mut ask = std::process::Command::new("reg");
+                let out = no_window(ask.args(["query", key, "/v", "PROCESSOR_ARCHITECTURE"])).output(); // (not shown)
+                out.is_ok_and(|out| registry_says_arm(&String::from_utf8_lossy(&out.stdout)))
+            })
+}
+
+/// `    PROCESSOR_ARCHITECTURE    REG_SZ    ARM64`
+fn registry_says_arm(text: &str) -> bool {
+    text.lines().filter(|line| line.contains("REG_SZ")).any(|line| line.trim_end().ends_with("ARM64"))
+    // (not shown)
+}
+
 /// "Microsoft Windows [Version 10.0.22631.4460]" -> 22631.
 pub fn windows_build(text: &str) -> Option<u32> {
     let version = text.split("Version ").nth(1)?.trim_end().trim_end_matches(']');
@@ -895,7 +940,7 @@ pub fn has_controller_buttons(keys: &str) -> bool {
 }
 
 /// What the system says about itself.
-fn os_release() -> String {
+pub(crate) fn os_release() -> String {
     std::fs::read_to_string("/etc/os-release")
         .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
         .unwrap_or_default()
@@ -1060,6 +1105,17 @@ mod android {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_computer_with_an_arm_processor_is_known_by_what_its_registry_says() {
+        let said = |value: &str| {
+            format!("\r\nHKEY_LOCAL_MACHINE\\SYSTEM\r\n    PROCESSOR_ARCHITECTURE    REG_SZ    {value}\r\n\r\n")
+        };
+        assert!(registry_says_arm(&said("ARM64")));
+        assert!(!registry_says_arm(&said("AMD64")) && !registry_says_arm(""));
+        assert!(windows_on_arm(&Platform::preset("windows-arm64").unwrap()));
+        assert!(!windows_on_arm(&Platform::preset("linux-arm64-debian").unwrap()));
+    }
+
     #[test]
     fn a_linux_phone_is_told_by_its_desktop_or_its_chassis() {
         let with = |pairs: &'static [(&'static str, &'static str)]| {

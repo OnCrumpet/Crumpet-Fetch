@@ -838,7 +838,10 @@ fn a_manifest_that_leads_out_of_steams_folder_is_not_followed() {
     let game = device.unity();
     let steam = device.root.join("steamapps");
     let places = Places { os: Os::Linux, warcraft: vec![], steam: vec![steam.clone()], roaming: None, luanti: vec![] };
-    assert!(is_of(&game, crumpet_fetch::addons::games::game(&AppId::parse("steam:892970").unwrap()).unwrap()));
+    let is_this = |folder: &GameFolder, id: &str| {
+        is_of(folder, crumpet_fetch::addons::games::game(&AppId::parse(id).unwrap()).unwrap())
+    };
+    assert!(is_this(&game, "steam:892970") && !is_this(&game, "steam:2379780"));
     assert_eq!(all_in(&places, &[]), [game]);
     write(device.root.join("steamapps/other/x.exe"), "MZ");
     write(device.root.join("steamapps/other/x_Data/a"), "x");
@@ -1264,6 +1267,8 @@ fn what_is_for_luanti_goes_among_its_kind_and_says_what_to_do_next() {
     let of = |kind, name: &str| package(&format!("c/l/ann/{name}"), "31", Place::Luanti { kind, folder: name.into() });
     let found = find_in(&places, &[], &of(Luanti::Mod, "x").place);
     assert_eq!((found.len(), all_in(&places, &[]).len()), (2, 2));
+    let is_this = |id: &str| is_of(&found[0], crumpet_fetch::addons::games::game(&AppId::parse(id).unwrap()).unwrap());
+    assert!(is_this("flathub:org.luanti.luanti") && !is_this("launcher:battle-net/world-of-warcraft"));
     let before = all_of(&home);
     let game = &found[1];
 
@@ -1376,6 +1381,16 @@ struct Shelf<'a> {
     all: Vec<Package>,
     /// Which one's file can't be fetched, and what happens meanwhile.
     gone: Option<Gone>,
+    /// What another window does while this one's file is fetched.
+    meanwhile: Option<(&'a str, &'a (dyn Fn() + Sync))>,
+}
+
+/// Write down of these add-ons whether nobody asked for them.
+fn mark_brought(dirs: &Dirs, game: &Path, ids: &[String], brought: bool) {
+    let mut kept = Kept::open(dirs).unwrap();
+    let its = |one: &&mut Installed| one.game == game && ids.contains(&one.id);
+    kept.installed.iter_mut().filter(its).for_each(|one| one.brought = brought);
+    kept.save(dirs).unwrap();
 }
 
 fn on_the_shelf(name: &str) -> AppId {
@@ -1397,6 +1412,9 @@ impl Http for Shelf<'_> {
         panic!("nothing is asked but the files: {url}")
     }
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        if let Some((_, does)) = self.meanwhile.filter(|(name, _)| url.ends_with(&format!("/{name}.zip"))) {
+            does();
+        }
         if let Some((name, meanwhile)) = self.gone.filter(|(name, _)| url.ends_with(&format!("/{name}.zip"))) {
             meanwhile(&self.device.dirs);
             return Err(Error::NotFound(format!("{name} is gone, so nothing was installed.")));
@@ -1407,7 +1425,7 @@ impl Http for Shelf<'_> {
 
 impl<'a> Shelf<'a> {
     fn new(device: &'a Device, folder: &'a GameFolder, all: Vec<Package>) -> Shelf<'a> {
-        Shelf { device, folder, all, gone: None }
+        Shelf { device, folder, all, gone: None, meanwhile: None }
     }
 
     /// Its newest version. (As on some lists, there is no other to ask for.)
@@ -1602,7 +1620,7 @@ fn what_does_as_well_as_a_library_stays_for_the_one_that_uses_it() {
         device.put(&one, &game, plain_zip(&[(&format!("GameData/{name}/a.cfg"), "1")])).unwrap()
     };
     put("Skies", "", "");
-    mark_brought(&device.dirs, &game.path, &[id("Skies").to_string()], true).unwrap();
+    mark_brought(&device.dirs, &game.path, &[id("Skies").to_string()], true);
     put("First", "Skies", "");
     assert_eq!(put("Second", "Clouds", "Skies").needs, [id("Skies").to_string()]);
     let platform = Platform::preset("arch-desktop").unwrap_or_else(Platform::detect);
@@ -1705,7 +1723,7 @@ fn what_nothing_reaches_any_more_goes_with_an_update_and_in_a_circle() {
     for name in ["One", "Two", "Stray"] {
         shelf.add(name, None).unwrap();
     }
-    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Stray").to_string()], true).unwrap();
+    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Stray").to_string()], true);
     assert_eq!(shelf.there(), "(Shared) (Stray) (X) (Y) One Two");
     // An update that needs neither of the two that need each other.
     shelf.all = with("2", &[]);
@@ -1718,6 +1736,344 @@ fn what_nothing_reaches_any_more_goes_with_an_update_and_in_a_circle() {
     assert_eq!(shelf.there(), "(Shared) (Stray) (X) (Y) One Two");
     shelf.remove("One");
     assert_eq!(shelf.there(), "(Shared) (Stray) Two");
+    // One that nothing needs, and that was updated just now, was asked for with that.
+    shelf.all = vec![shelved("Stray", "2", &[])];
+    shelf.add("Stray", None).unwrap();
+    assert_eq!(shelf.there(), "(Shared) (Stray) Two");
+}
+
+/// The file of one of these mods.
+fn file_of(folder: &GameFolder, name: &str) -> PathBuf {
+    folder.path.join(format!("BepInEx/plugins/a-{name}/mod.dll"))
+}
+
+/// Nothing that was changed since can be kept from now on, so that it can't be taken out either.
+fn nothing_can_be_kept(device: &Device) {
+    std::fs::write(device.dirs.config.join("addons-replaced"), "no folder").unwrap();
+}
+
+#[test]
+fn an_add_on_does_not_go_in_without_what_another_window_took_out_meanwhile() {
+    let device = device("needs-gone");
+    let folder = device.unity();
+    let all = || {
+        let needs = [("Library", "")];
+        vec![shelved("One", "1", &needs), shelved("Two", "1", &needs), shelved("Library", "1", &[])]
+    };
+    let other = Shelf::new(&device, &folder, all());
+    other.add("One", None).unwrap();
+    let takes_one_out = || assert_eq!(other.remove("One"), None);
+    let mut shelf = Shelf::new(&device, &folder, all());
+    shelf.meanwhile = Some(("Two", &takes_one_out));
+    let told = shelf.add("Two", None).unwrap_err().told("it");
+    assert!(told.summary.contains("taken out of the game meanwhile"), "{told:?}");
+    assert_eq!((told.action, shelf.there()), (Action::TryAgain, String::new()));
+    shelf.meanwhile = None;
+    shelf.add("Two", None).unwrap();
+    assert_eq!(shelf.there(), "(Library) Two");
+}
+
+#[test]
+fn what_is_needed_further_down_and_goes_meanwhile_is_missed_too() {
+    let device = device("needs-deeper");
+    let folder = device.unity();
+    let all = || {
+        let library = shelved("Library", "1", &[("Deep", "")]);
+        // (And one that names itself, which is no reason to refuse it.)
+        let one = shelved("One", "1", &[("Alone", ""), ("Library", ""), ("One", "")]);
+        let two = shelved("Two", "1", &[("Deep", "")]);
+        vec![one, two, library, shelved("Deep", "1", &[]), shelved("Alone", "1", &[])]
+    };
+    let other = Shelf::new(&device, &folder, all());
+    other.add("Two", None).unwrap();
+    let takes_two_out = || assert_eq!(other.remove("Two"), None);
+    let mut shelf = Shelf::new(&device, &folder, all());
+    shelf.meanwhile = Some(("One", &takes_two_out));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert!(told.summary.contains("taken out of the game meanwhile"), "{told:?}");
+    assert_eq!((told.detail.as_str(), shelf.there()), ("", String::new()));
+    // What another window took out by itself is not said to be there, and the rest goes too.
+    let takes_the_library_out = || assert_eq!(other.remove("Library"), None);
+    shelf.meanwhile = Some(("One", &takes_the_library_out));
+    let told = shelf.add("One", None).unwrap_err().told("it");
+    assert_eq!((told.detail.as_str(), shelf.there()), ("", String::new()));
+    shelf.meanwhile = None;
+    shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Alone) (Deep) (Library) One");
+    // The person did without it before, so that it is gone is nothing new.
+    shelf.add("Library", None).unwrap();
+    shelf.remove("Deep");
+    shelf.remove("One");
+    shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Alone) Library One");
+}
+
+#[test]
+fn an_add_on_is_taken_out_by_how_things_are_at_that_moment() {
+    let device = device("old-list");
+    let folder = device.unity();
+    let all = || {
+        let needs = [("Library", "")];
+        let library = shelved("Library", "1", &[("Deep", "")]);
+        vec![shelved("One", "1", &needs), shelved("Two", "1", &needs), library, shelved("Deep", "1", &[])]
+    };
+    let shelf = Shelf::new(&device, &folder, all());
+    let both: HashSet<String> = ["Library", "Deep"].map(|name| on_the_shelf(name).to_string()).into();
+    let after = |another_window: &dyn Fn()| {
+        shelf.add("One", None).unwrap();
+        let without_one: Vec<Installed> =
+            installed(&device.dirs).unwrap().into_iter().filter(|one| one.name != "One").collect();
+        another_window();
+        let mut gone = Vec::new();
+        let game = &folder.path;
+        crate::community::take_out_unused_of(&without_one, &device.dirs, game, &both, |_| false, &mut gone).unwrap();
+        let there = shelf.there();
+        for name in ["One", "Two", "Library"] {
+            shelf.remove(name);
+        }
+        assert_eq!(shelf.there(), "");
+        (gone.into_iter().map(|one| one.name).collect::<Vec<_>>(), there)
+    };
+    let said = |names: &[&str], there: &str| (names.iter().map(|name| name.to_string()).collect(), there.to_string());
+    let one_is_out = || {
+        let one = installed(&device.dirs).unwrap().into_iter().find(|one| one.name == "One").unwrap();
+        remove(&device.dirs, &one).unwrap();
+    };
+    assert_eq!(after(&one_is_out), said(&["Library", "Deep"], ""));
+    let another_needs_it = || {
+        one_is_out();
+        shelf.add("Two", None).unwrap();
+    };
+    assert_eq!(after(&another_needs_it), said(&[], "(Deep) (Library) Two"));
+    let it_is_asked_for = || {
+        one_is_out();
+        shelf.add("Library", None).unwrap();
+    };
+    assert_eq!(after(&it_is_asked_for), said(&[], "(Deep) Library"));
+    let it_is_out_already = || {
+        one_is_out();
+        let library = installed(&device.dirs).unwrap().into_iter().find(|one| one.name == "Library").unwrap();
+        remove(&device.dirs, &library).unwrap();
+    };
+    assert_eq!(after(&it_is_out_already), said(&["Deep"], ""));
+}
+
+#[test]
+fn what_is_in_some_versions_of_the_game_is_one_add_on_and_does_for_the_others() {
+    let device = device("versions-wanted");
+    let game = device.warcraft();
+    let both = vec![Warcraft::Retail, Warcraft::ClassicEra];
+    let bags = |place: &[Warcraft]| package("bags", "1", Place::Warcraft(place.to_vec()));
+    device.put(&bags(&both), &game, plain_zip(&BAGS)).unwrap();
+    let id = bags(&both).id.to_string();
+    mark_brought(&device.dirs, &game.path, std::slice::from_ref(&id), true);
+    // Asked for in one of them, it is the person's in all.
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    let all = installed(&device.dirs).unwrap();
+    assert_eq!(all.iter().map(|one| (one.versions.len(), one.brought)).collect::<Vec<_>>(), [(1, false); 2]);
+    // While it is to be taken out, another window puts it into one more version: it is not
+    // said to be out then.
+    let everywhere = || crate::community::remove_of(&installed(&device.dirs).unwrap(), &device.dirs, &id);
+    everywhere().unwrap();
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    let before = installed(&device.dirs).unwrap();
+    device.put(&bags(&both), &game, plain_zip(&BAGS)).unwrap();
+    let told = crate::community::remove_of(&before, &device.dirs, &id).unwrap_err().told("it");
+    assert_eq!((told.action, installed(&device.dirs).unwrap()[0].versions.len()), (Action::TryAgain, 2));
+    // The other way round, it is out of all of them once the last that is known is out.
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    let before = installed(&device.dirs).unwrap();
+    assert_eq!(before.len(), 2);
+    remove(&device.dirs, &before[0]).unwrap();
+    assert_eq!(crate::community::remove_of(&before, &device.dirs, &id).unwrap(), None);
+    assert_eq!(installed(&device.dirs).unwrap(), []);
+    device.put(&bags(&both), &game, plain_zip(&BAGS)).unwrap();
+    device.put(&bags(&both[..1]), &game, plain_zip(&BAGS)).unwrap();
+    // One that has it in only some of its versions goes in, as nothing was taken out.
+    remove(&device.dirs, &all[0]).unwrap();
+    let one = Package { needs: vec![(bags(&both).id, String::new())], ..package("one", "1", Place::Warcraft(both)) };
+    let kept = Kept::open(&device.dirs).unwrap();
+    assert_eq!((kept.installed.len(), missing_of(&kept, &one, &game).len()), (1, 1));
+    let coming = Coming { needed: false, later: HashSet::new(), there: HashSet::from([id]) };
+    assert!(still_has_its_needs(&kept, &one, &game, &coming).is_ok());
+    assert!(still_has_its_needs(&Kept::default(), &one, &game, &coming).is_err());
+}
+
+#[test]
+fn what_the_person_asks_for_while_it_comes_with_another_is_theirs() {
+    let device = device("asked-meanwhile");
+    let folder = device.unity();
+    let all = || {
+        let one = shelved("One", "1", &[("Library", "")]);
+        vec![one, shelved("Library", "1", &[("Deep", "")]), shelved("Deep", "1", &[])]
+    };
+    let other = Shelf::new(&device, &folder, all());
+    let asks_for_it = || assert!(other.add("Library", None).is_ok());
+    // While it is fetched for the other, and that comes in as well.
+    let mut shelf = Shelf::new(&device, &folder, all());
+    shelf.meanwhile = Some(("Library", &asks_for_it));
+    let said = shelf.add("One", None).unwrap();
+    assert_eq!(shelf.there(), "(Deep) Library One");
+    assert!(said.contains("It came with what it needs: Deep. "), "{said}");
+    shelf.remove("One");
+    assert_eq!(shelf.there(), "(Deep) Library");
+    shelf.remove("Library");
+    assert_eq!(shelf.there(), "");
+    // It came with the other in an older version, while the person was fetching a newer one.
+    let older = {
+        let library = shelved("Library", "0.9", &[]);
+        Shelf::new(&device, &folder, vec![shelved("One", "1", &[("Library", "")]), library])
+    };
+    let comes_with_one = || assert!(older.add("One", None).is_ok());
+    shelf.meanwhile = Some(("Library", &comes_with_one));
+    shelf.add("Library", None).unwrap();
+    assert_eq!(shelf.there(), "(Deep) Library One");
+    shelf.remove("One");
+    shelf.remove("Library");
+    // The other fails, and it was asked for before it was in, or after.
+    for when in ["Library", "One"] {
+        shelf.gone = Some(("One", |_| {}));
+        shelf.meanwhile = Some((when, &asks_for_it));
+        let told = shelf.add("One", None).unwrap_err().told("it");
+        assert_eq!(shelf.there(), "(Deep) Library", "{when}");
+        assert!(!told.detail.contains("updated") && !told.detail.contains("Library"), "{told:?}");
+        shelf.remove("Library");
+        assert_eq!(shelf.there(), "", "{when}");
+    }
+}
+
+#[test]
+fn what_came_along_and_cannot_be_taken_out_is_named() {
+    let device = device("stuck");
+    let folder = device.unity();
+    let with = |version: &str, needs: &[(&str, &str)]| {
+        let library = shelved("Library", "1", &[("Deep", "")]);
+        vec![shelved("One", version, needs), library, shelved("Deep", "1", &[])]
+    };
+    let names_both = |said: &str| said.contains("could not be taken out") && said.contains(": Library, Deep.");
+    let mut shelf = Shelf::new(&device, &folder, with("1", &[("Library", "")]));
+    shelf.add("One", None).unwrap();
+    write(file_of(&folder, "Library"), "changed");
+    nothing_can_be_kept(&device);
+    let said = shelf.remove("One").unwrap();
+    assert!(said.starts_with("One is out of the game.") && names_both(&said), "{said}");
+    assert_eq!(shelf.there(), "(Deep) (Library)");
+    // With an update that needs it no more, the add-on is in all the same.
+    shelf.add("One", None).unwrap();
+    shelf.all = with("2", &[]);
+    let said = shelf.add("One", None).unwrap();
+    assert!(said.starts_with("One is in Vikings.") && names_both(&said), "{said}");
+    assert_eq!(shelf.there(), "(Deep) (Library) One");
+    // Once it can be, what was changed in it is said to be kept.
+    let kept = device.dirs.config.join("addons-replaced");
+    std::fs::remove_file(&kept).unwrap();
+    shelf.all = with("3", &[("Library", "")]);
+    shelf.add("One", None).unwrap();
+    shelf.all = with("4", &[]);
+    let said = shelf.add("One", None).unwrap();
+    assert!(said.contains(&format!("What you changed in it is kept in {}", kept.display())), "{said}");
+    assert_eq!(shelf.there(), "One");
+}
+
+#[test]
+fn every_copy_of_a_game_has_its_own_add_ons() {
+    let device = device("copies");
+    let first = device.unity();
+    let second = GameFolder { path: first.path.with_file_name("Second"), ..first.clone() };
+    copy_aside(&first.path, &second.path).unwrap();
+    let all = || {
+        let needs = [("Library", "")];
+        vec![shelved("One", "1", &needs), shelved("Two", "1", &needs), shelved("Library", "1", &[])]
+    };
+    let (here, there) = (Shelf::new(&device, &first, all()), Shelf::new(&device, &second, all()));
+    here.add("One", None).unwrap();
+    there.add("Two", None).unwrap();
+    // What another copy's needs has nothing to do with this one's, nor the other way round.
+    here.remove("One");
+    assert_eq!(here.there(), "(Library) Two");
+    assert!(!file_of(&first, "Library").exists() && file_of(&second, "Library").exists());
+    here.add("One", None).unwrap();
+    there.remove("Two");
+    assert_eq!(here.there(), "(Library) One");
+    assert!(file_of(&first, "Library").exists() && !file_of(&second, "Library").exists());
+    // It goes out of every copy, and where that fails in one, it is said which.
+    there.add("One", None).unwrap();
+    here.remove("One");
+    assert_eq!(here.there(), "");
+    for stuck in [&first, &second] {
+        here.add("One", None).unwrap();
+        there.add("One", None).unwrap();
+        write(file_of(stuck, "One"), "changed");
+        nothing_can_be_kept(&device);
+        let platform = Platform::preset("arch-desktop").unwrap_or_else(Platform::detect);
+        let remove = || crate::community::remove(&device.dirs, &platform, &on_the_shelf("One"), &mut || true);
+        let told = remove().unwrap_err().told("it");
+        assert!(told.summary.contains(&stuck.path.display().to_string()), "{told:?}");
+        assert!(told.detail.starts_with("It is out of another copy."), "{told:?}");
+        assert_eq!(told.action, Action::TryAgain);
+        assert_eq!(here.there(), "(Library) One");
+        assert!(file_of(stuck, "One").exists() && file_of(stuck, "Library").exists());
+        // In the only one that has it, nothing came of it.
+        assert!(remove().unwrap_err().told("it").summary.contains("everything is as it was"));
+        std::fs::remove_file(device.dirs.config.join("addons-replaced")).unwrap();
+        assert!(remove().unwrap().unwrap().contains("What you changed in it is kept in"));
+        assert_eq!(here.there(), "");
+        std::fs::remove_dir_all(device.dirs.config.join("addons-replaced")).unwrap();
+    }
+}
+
+#[test]
+fn what_stays_after_a_failure_is_said_with_where_things_are_kept() {
+    let device = device("fails-stays");
+    let folder = device.unity();
+    let all = || {
+        let needs = [("Library", "")];
+        vec![shelved("One", "1", &needs), shelved("Two", "1", &needs), shelved("Library", "1", &[])]
+    };
+    let kept = device.dirs.config.join("addons-replaced");
+    let fails = |meanwhile: &(dyn Fn() + Sync), takes_over: bool| {
+        if takes_over {
+            write(file_of(&folder, "Library"), "theirs");
+        }
+        let mut shelf = Shelf::new(&device, &folder, all());
+        shelf.gone = Some(("One", |_| {}));
+        shelf.meanwhile = Some(("One", meanwhile));
+        shelf.add("One", takes_over.then_some("a-Library")).unwrap_err().told("it").detail
+    };
+    let shelf = Shelf::new(&device, &folder, all());
+    write(file_of(&folder, "Library"), "theirs");
+    assert_eq!(asked(shelf.add("One", None)), "a-Library");
+    let is_kept = format!("What was there before is kept in {}", kept.display());
+    // It can't be taken out again.
+    let cannot_be_kept = || {
+        write(file_of(&folder, "Library"), "changed");
+        nothing_can_be_kept(&device);
+    };
+    std::fs::remove_dir_all(folder.path.join("BepInEx")).unwrap();
+    let said = fails(&cannot_be_kept, false);
+    assert!(said.ends_with("could not be taken out again and is still there: Library."), "{said}");
+    assert_eq!(shelf.there(), "(Library)");
+    std::fs::remove_file(&kept).unwrap();
+    shelf.remove("Library");
+    // Another needs it by now, and what it took the place of stays where it is kept.
+    let needs_it = || assert!(shelf.add("Two", None).is_ok());
+    let said = fails(&needs_it, true);
+    assert!(said.contains("another add-on needs it by now: Library.") && said.contains(&is_kept), "{said}");
+    assert_eq!(shelf.there(), "(Library) Two");
+    shelf.remove("Two");
+    // What it took the place of can't be put back.
+    #[cfg(unix)]
+    {
+        std::fs::remove_dir_all(&kept).unwrap();
+        let leads_away = || {
+            let its = std::fs::read_dir(&kept).unwrap().flatten().next().unwrap().path();
+            std::os::unix::fs::symlink("/nowhere", its.join("link")).unwrap();
+        };
+        let said = fails(&leads_away, true);
+        assert!(said.contains(&is_kept), "{said}");
+        assert_eq!(shelf.there(), "");
+        assert!(!file_of(&folder, "Library").exists());
+    }
 }
 
 #[test]
@@ -1798,7 +2154,7 @@ fn a_file_that_steam_updated_after_a_cut_is_not_taken_for_the_add_ons() {
         std::fs::write(root.join(&own), after).unwrap();
         let mut kept = Kept::open(&device.dirs).unwrap();
         let laid = Laid { files: new, folders: BTreeSet::new(), moves: moves.clone(), originals: vec![] };
-        kept.doing.push(laid.doing(&root, staging.clone()));
+        kept.doing.push(laid.doing(&root, staging.clone()).unwrap());
         kept.save(&device.dirs).unwrap();
         let mut kept = Kept::open(&device.dirs).unwrap();
         kept.mend(&device.dirs).unwrap();
@@ -1814,6 +2170,77 @@ fn a_file_that_steam_updated_after_a_cut_is_not_taken_for_the_add_ons() {
     assert!(!serde_json::to_string(&Doing::default()).unwrap().contains("new"));
     assert_eq!(cut_off(vec![put], "newer"), "newer");
     assert!(all_of(&aside).into_iter().any(|(_, text)| text == first));
+}
+
+#[test]
+fn what_somebody_wrote_after_a_cut_stays_where_things_were_put_back() {
+    let device = device("cut-and-written");
+    let game = device.hollow_knight();
+    let root = std::fs::canonicalize(&game.path).unwrap();
+    let own = format!("{MANAGED}/Assembly-CSharp.dll");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let game_s = read(&own);
+    let staging = || format!("{STAGING}cut");
+    // Every move was made, and then nothing more; `after` is what is at `path` now.
+    let cut_off = |doing: Doing, path: &str, after: Option<&str>| {
+        for (from, to) in &doing.moves {
+            std::fs::create_dir_all(root.join(to).parent().unwrap()).unwrap();
+            std::fs::rename(root.join(from), root.join(to)).unwrap();
+        }
+        let mut kept = Kept::open(&device.dirs).unwrap();
+        kept.doing.push(doing);
+        kept.save(&device.dirs).unwrap();
+        if let Some(after) = after {
+            std::fs::write(root.join(path), after).unwrap();
+        }
+        let mut kept = Kept::open(&device.dirs).unwrap();
+        kept.mend(&device.dirs).unwrap();
+        assert!(kept.doing.is_empty() && !root.join(staging()).exists());
+    };
+    let replaced = device.dirs.config.join("addons-replaced");
+
+    // While an add-on is taken out: the game's own is back, and Steam had a newer one.
+    device.put(&api("77"), &game, api_files("77")).unwrap();
+    let the_apis = read(&own);
+    let taken_out = || {
+        let one = installed(&device.dirs).unwrap().remove(0);
+        taking_out(&root, &one, staging(), &Aside::new(&device.dirs, "x")).unwrap().0
+    };
+    cut_off(taken_out(), &own, None);
+    assert_eq!((read(&own), read(&store(&own))), (the_apis.clone(), game_s));
+    cut_off(taken_out(), &own, Some("steam's newer one"));
+    assert_eq!(read(&own), "steam's newer one");
+    assert!(all_of(&replaced).into_iter().any(|(_, text)| text == the_apis));
+
+    // While what an add-on took the place of was put back.
+    let aside = device.root.join("aside");
+    let theirs = "Mods/theirs/notes.txt";
+    write(aside.join(theirs), "theirs");
+    let put_back = || putting_back(&root, inside(&aside).unwrap().0, staging(), &aside).unwrap();
+    cut_off(put_back(), theirs, None);
+    assert!(!root.join("Mods").exists());
+    cut_off(put_back(), theirs, Some("what they wrote since"));
+    assert_eq!(read(theirs), "what they wrote since");
+
+    // Also what has a name that no add-on may have.
+    #[cfg(unix)]
+    {
+        write(aside.join("aux.txt"), "theirs");
+        std::fs::remove_dir_all(root.join("Mods")).unwrap();
+        cut_off(put_back(), theirs, None);
+        assert!(!root.join("aux.txt").exists());
+    }
+
+    // An update that leaves one of the game's own files alone again puts that back, too.
+    write(root.join(store(&own)), "the game's");
+    std::fs::rename(root.join(&own), root.join("away")).unwrap();
+    let laid = |moves| Laid { files: vec![], folders: BTreeSet::new(), moves, originals: vec![] };
+    let update = || laid(vec![(store(&own), own.clone())]).doing(&root, staging()).unwrap();
+    std::fs::create_dir_all(root.join(staging())).unwrap();
+    cut_off(update(), &own, None);
+    assert_eq!((read(&store(&own)).as_str(), root.join(&own).exists()), ("the game's", false));
+    cut_off(update(), &own, Some("steam's newer one"));
+    assert_eq!(read(&own), "steam's newer one");
 }
 
 #[test]
@@ -1873,7 +2300,7 @@ fn only_what_came_for_an_add_on_goes_with_it() {
     let shelf = Shelf::new(&device, &folder, all);
     shelf.add("One", None).unwrap();
     shelf.add("Other", None).unwrap();
-    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Other").to_string()], true).unwrap();
+    mark_brought(&device.dirs, &folder.path, &[on_the_shelf("Other").to_string()], true);
     shelf.remove("One");
     assert_eq!(shelf.there(), "(Other)");
 }

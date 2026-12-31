@@ -1,6 +1,6 @@
 //! What is left of Amazon's games here: forgetting a sign-in.
 //!
-//! Up to version 0.13 Crumpet signed in to Amazon for the games an account owns, through
+//! Up to version 0.14 Crumpet signed in to Amazon for the games an account owns, through
 //! Nile (GPL-3.0, github.com/imLinguin/nile), a program of its own that speaks to Amazon as
 //! the Amazon Games app does. Amazon's terms leave no room for that in an app that earns
 //! money, so it is no more: nobody is signed in any longer, nothing is listed or

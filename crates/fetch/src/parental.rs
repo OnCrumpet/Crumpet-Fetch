@@ -364,11 +364,13 @@ impl Policy {
     }
 
     /// With an age chosen in Family mode: does this come from where anyone can put anything
-    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, itch.io, add-ons)? What people
-    /// chose for the store's own list is vouched for, and so is what the store's makers publish.
-    /// Nor is it said here of anything on Google Play, whose ratings are on its own pages: it is
-    /// there on the lists for being well known, not for being for children. The same goes for
-    /// what only the library knows (`SourceKind::lists_nothing`). To be
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, itch.io, and lists like
+    /// AppImageHub's; add-ons for games and apps; an AI model on Hugging Face, which answers
+    /// whatever it is asked)? What people chose for the
+    /// store's own list is vouched for, and so is what the store's makers publish. Nor is it
+    /// said here of anything on Google Play, whose ratings are on its own pages: it is there
+    /// on the lists for being well known, not for being for children. The same goes for what
+    /// only the library knows (`SourceKind::lists_nothing`). To be
     /// asked beside [`Policy::too_old`] of what is offered, never of what is installed
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
@@ -378,13 +380,12 @@ impl Policy {
 
     /// The same where no more than its id is known.
     pub fn nobody_vouches_for(&self, id: &crate::model::AppId) -> bool {
+        use crate::model::SourceKind::{AddOns, Extensions, GooglePlay, HuggingFace, Itch};
         let by_age = self.family_mode && self.up_to_age.is_some();
-        use crate::model::SourceKind;
-        let source = id.source;
-        let told_elsewhere = source == SourceKind::GooglePlay || source.lists_nothing();
+        let open = id.source.is_forge() || id.source.is_a_kept_list();
         // (An add-on for a game is anyone's too, whatever age the game is for.)
-        let anyones =
-            source.is_forge() || matches!(source, SourceKind::AddOns | SourceKind::Extensions | SourceKind::Itch);
+        let anyones = open || matches!(id.source, AddOns | Extensions | HuggingFace | Itch);
+        let told_elsewhere = id.source == GooglePlay || id.source.lists_nothing();
         by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(id))
     }
 }

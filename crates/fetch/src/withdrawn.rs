@@ -1,6 +1,6 @@
 //! What earlier versions kept on the device of the places that are no source any more:
-//! the pages of Google Play and their pictures (up to 0.13), and Microsoft's lists of the
-//! games of Game Pass (0.12 and 0.13). Their terms do not allow it here, so what an update
+//! the pages of Google Play and their pictures (up to 0.14), and Microsoft's lists of the
+//! games of Game Pass (0.12 to 0.14). Their terms do not allow it here, so what an update
 //! finds of them in the cache is deleted. (The icons of Google Play's apps go by
 //! [`crate::icons::forget_google_plays`], and the names of Game Pass's games in `catalog`.)
 //!

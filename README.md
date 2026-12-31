@@ -17,6 +17,7 @@ chose. It has no interface of its own. Crumpet Market is one; anyone can write a
 | `crates/install` (`crumpet-fetch-install`) | **installing**: carrying a plan out, updating and removing, Windows programs on Linux, the system's own updates, the torrent client |
 | `crates/cli` (`crumpet-fetch-cli`) | the `crumpet-fetch` command: all of it from a terminal |
 | `crates/signin` (`crumpet-fetch-signin`) | the small browser window for signing in to a store on Linux |
+| `crates/listen` (`crumpet-fetch-listen`) | the player for radio, podcasts and other sound: decoding, pausing, going to a place, the speakers |
 | `server` | Crumpet's server, small and in JavaScript: it asks what is only given to somebody with a secret key (shops' catalogs, for physical copies, streams on Twitch and Kick, and YouTube's videos) and keeps the keys to itself ([how to run it](server/README.md)) |
 
 Each builds on the ones above it and on nothing below, so a client takes what it needs:
@@ -28,9 +29,10 @@ Take the crates from a tag of this repository:
 
 ```toml
 [dependencies]
-crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.13.0" }
-crumpet-fetch-accounts = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.13.0" }
-crumpet-fetch-install = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.13.0" }
+crumpet-fetch = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.14.0" }
+crumpet-fetch-accounts = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.14.0" }
+crumpet-fetch-install = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.14.0" }
+crumpet-fetch-listen = { git = "https://github.com/OnCrumpet/Crumpet-Fetch", tag = "v0.14.0" }
 ```
 
 They are not on crates.io yet. Features: `net` on `crumpet-fetch` (on by default; real
@@ -117,7 +119,8 @@ cargo fmt --all && cargo clippy --workspace --all-targets -- -D warnings && carg
 ```
 
 On Linux the sign-in window needs WebKitGTK's development files
-(`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian or Ubuntu). Recipes are described in
+(`libwebkit2gtk-4.1-dev libgtk-3-dev` on Debian or Ubuntu), and the player ALSA's
+(`libasound2-dev`). Recipes are described in
 [docs/RECIPES.md](docs/RECIPES.md), run recipes in [docs/RUN-RECIPES.md](docs/RUN-RECIPES.md),
 a source of one's own in [docs/OWN-SOURCES.md](docs/OWN-SOURCES.md), and sharing one as a plugin in
 [docs/PLUGINS.md](docs/PLUGINS.md). The recipes

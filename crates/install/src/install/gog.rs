@@ -103,6 +103,9 @@ pub fn carry_out(
     let (id, os) =
         parts_of(&asset.url).ok_or_else(|| Error::Unsupported("That is not a game from a GOG library.".to_string()))?;
     let access = gog_account::lent().ok_or_else(crate::said::sign_in_to_gog)?;
+    if os == "windows" && !only_saved && cfg!(target_os = "linux") && crate::winrun::lacks_python(dirs) {
+        return Err(crate::said::windows_needs_python()); // Before many gigabytes, not after.
+    }
     // Extra content goes into the game it is for, which has to be here already:
     // said before anything is fetched, not after.
     let game = game_of(&asset.url);
@@ -132,15 +135,23 @@ pub fn carry_out(
         .ok_or_else(|| Error::Unsupported("GOG has no installer of this game for that system.".to_string()))?;
     let kept = dirs.downloads.join("GOG").join(id.to_string());
     super::journal::note(format!("Fetching the installer from GOG ({} files).", installer.files.len()));
-    let files = gog_account::fetch(http, id, installer, &access, &kept, progress)?;
+    let gog_account::Fetched { files, checked } = gog_account::fetch(http, id, installer, &access, &kept, progress)?;
     let first = files.first().ok_or_else(|| Error::Unsupported("GOG's installer has no files.".to_string()))?;
-    super::journal::note("Each file is as GOG says it should be."); // (not shown)
-                                                                    // A game for another system than this one: its installer is what was asked for,
-                                                                    // to be carried somewhere else. Shown where it was put; nothing is run.
+    super::journal::note(match checked {
+        true => "Each file is as GOG says it should be.", // (not shown)
+        false => "GOG gave no sum to check it by.",       // (not shown)
+    });
+    // (Not checked, it is told as any other install's is: "Checksum verified. Installed.")
+    let verified = "";
+    // A game for another system than this one: its installer is what was asked for,
+    // to be carried somewhere else. Shown where it was put; nothing is run.
     if only_saved {
         let _ = open(&kept);
         return Ok(Outcome {
-            message: format!("Checked against what GOG says it should be. Saved to {}", kept.display()),
+            message: match checked {
+                true => format!("Checked against what GOG says it should be. Saved to {}", kept.display()),
+                false => format!("{verified}Saved to {}", kept.display()),
+            },
             file: Some(first.clone()),
             store_managed: false,
             flatpak_app: None,
@@ -160,7 +171,10 @@ pub fn carry_out(
             }
         }
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and added to the game it is for.".to_string(),
+            message: match checked {
+                true => "Fetched from GOG, checked, and added to the game it is for.".to_string(),
+                false => format!("{verified}Installed."),
+            },
             file: None,
             store_managed: false,
             flatpak_app: None,
@@ -172,7 +186,10 @@ pub fn carry_out(
         let into = dirs.applications.join("GOG").join(id.to_string());
         let unpacked = unpack(first, &into, progress)?;
         return Ok(Outcome {
-            message: unpacked.kept.said("Fetched from GOG, checked, and unpacked into your Applications folder."),
+            message: match checked {
+                true => unpacked.kept.said("Fetched from GOG, checked, and unpacked into your Applications folder."),
+                false => unpacked.kept.said(&format!("{verified}Installed to {}.", into.display())),
+            },
             file: Some(unpacked.start),
             store_managed: true,
             flatpak_app: None,
@@ -210,7 +227,10 @@ pub fn carry_out(
                 crate::winrun::write_launcher_from(&folder, &runner, &task.program, &task.arguments, Some(&task.from))?;
         }
         return Ok(Outcome {
-            message: "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
+            message: match checked {
+                true => "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
+                false => format!("{verified}Set up to run through Proton."),
+            },
             file: Some(launcher),
             store_managed: true,
             flatpak_app: None,
@@ -218,9 +238,16 @@ pub fn carry_out(
             source: None,
         });
     }
+    if let Some(why) = super::signature::refused(super::signature::of(first).as_ref(), checked) {
+        let _ = std::fs::remove_file(first);
+        return Err(Error::Unsupported(why.to_string()));
+    }
     open(first)?;
     Ok(Outcome {
-        message: "Fetched from GOG and checked. Its installer is open: follow it to finish.".to_string(),
+        message: match checked {
+            true => "Fetched from GOG and checked. Its installer is open: follow it to finish.".to_string(),
+            false => format!("{verified}Opened {} with your system installer", first.display()),
+        },
         file: Some(first.clone()),
         store_managed: false,
         flatpak_app: None,

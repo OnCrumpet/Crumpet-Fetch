@@ -96,6 +96,8 @@ pub enum Action {
     /// through, the game some extra content goes into.
     InstallFirst(First),
     SignIn(Account),
+    /// The person's password on the other computer this is done on (`servers::remote`).
+    Password,
     /// Android's "install unknown apps", for this app.
     AllowInstalls,
     /// Make room on the disk.
@@ -156,6 +158,8 @@ pub enum Helper {
     Snapd,
     /// A program that downloads torrents.
     TorrentApp,
+    /// Podman, which runs apps for a home server.
+    Podman,
     /// A way to ask for the system's password (pkexec, from polkit).
     PasswordPrompt,
     /// Feral's GameMode, which has the system give a game its all.

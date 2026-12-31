@@ -252,6 +252,10 @@ fn may_need_a_purchase(kind: SourceKind) -> bool {
             | SourceKind::Homebrew
             | SourceKind::Winget
             | SourceKind::Snap
+            | SourceKind::Scoop
+            | SourceKind::AppImageHub
+            | SourceKind::DebGet
+            | SourceKind::Obtainium
     )
 }
 
@@ -312,6 +316,11 @@ fn reviewed(summary: &AppSummary, option: Option<&InstallOption>, own: &[Fact], 
 /// asks for what it may reach, it is the better one only once that is known (`own`) and
 /// is nothing much: a Flatpak that reads all the person's files is held by very little.
 fn sandbox(summary: &AppSummary, option: Option<&InstallOption>, own: &[Fact], system: &str) -> Cell {
+    // (By an engine of its own, which is no sandbox of the system's: what it does is said
+    // among the page's security details.)
+    if option.is_some_and(|option| option.plan.action == Action::AndroidApp) {
+        return cell(Plain, "Through Teacake");
+    }
     let facts = safety::of_app(summary, option, own.to_vec(), system);
     let Some(fact) = facts.iter().find(|fact| fact.about == About::Access) else { return Cell::default() };
     // (A Flatpak file on its maker's page asks for as much, and nobody there says what.)
@@ -352,6 +361,8 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cel
         S::Gog | S::Amazon => cell(Mind, "You do it yourself"),
         // (What the free-to-play list leads to brings its own new versions, each in its way.)
         S::Torrent | S::Retro | S::FreeToGame => Cell::default(),
+        // (Another model is another one to install.)
+        S::HuggingFace => Cell::default(),
         _ => cell(Plain, by_us),
     }
 }
@@ -585,6 +596,10 @@ mod tests {
         file.plan.action = Action::FlatpakBundle;
         let cell = sandbox(&project.summary, Some(&file), &[], "Arch Linux");
         assert_eq!((cell.text.as_str(), cell.reads), ("Sandboxed", Plain));
+        // An Android app on a Linux: Android is not there to keep it apart.
+        file.plan.action = Action::AndroidApp;
+        let cell = sandbox(&app("fdroid:org.fern"), Some(&file), &[], "Arch Linux");
+        assert_eq!((cell.text.as_str(), cell.reads), ("Through Teacake", Plain));
         let snap = sandbox(&app("snap:fern"), None, &safety::of_snap("classic"), "Ubuntu");
         assert_eq!((snap.text.as_str(), snap.reads), ("Not sandboxed", Mind));
         for (id, warning) in [
@@ -618,6 +633,13 @@ mod tests {
         assert_eq!(price_said(Some(SourceKind::Aur), "", false), "Free");
         assert_eq!(price_said(Some(SourceKind::Aur), "", true), "");
         assert_eq!(price_said(Some(SourceKind::Aur), "Free", true), "");
+        // A list of files that makers publish, some of them of a program they sell.
+        for list in [SourceKind::Scoop, SourceKind::AppImageHub, SourceKind::DebGet, SourceKind::Obtainium] {
+            assert_eq!(
+                (price_said(Some(list), "", false), price_said(Some(list), "", true)),
+                ("Free".into(), "".into())
+            );
+        }
         assert_eq!(price_said(Some(SourceKind::Torrent), "Free", false), "");
         assert_eq!(price_said(Some(SourceKind::Web), "", false), "");
         assert_eq!(price_said(Some(SourceKind::Steam), "", false), "");
@@ -691,6 +713,8 @@ mod tests {
         let silent = Side::new(listed("gog:7"), Answer::Silent);
         let rows = rows(&[waits, silent], "By Crumpet Test", "Arch Linux", 0);
         let of = |name: &str| rows.iter().find(|row| row.name == name).unwrap().cells.clone();
+        // (A model never changes: another is another one to install.)
+        assert_eq!(updates(SourceKind::HuggingFace, None, "By Crumpet Test"), Cell::default());
         assert!(of("Runs here")[0].asking && of("Runs here")[1] == Cell::default());
         assert_eq!((of("Version")[0].text.as_str(), of("Version")[0].asking), ("2.0", false));
         assert_eq!(of("Updates")[0].text, "By Crumpet Test");

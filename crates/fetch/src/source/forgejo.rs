@@ -65,6 +65,7 @@ struct Owner {
 #[derive(Deserialize)]
 struct ApiRelease {
     tag_name: String,
+    name: Option<String>,
     #[serde(default)]
     draft: bool,
     #[serde(default)]
@@ -138,6 +139,16 @@ fn check(key: &str) -> Result<()> {
     }
 }
 
+impl Forgejo {
+    /// A project's newest releases, as its host tells them.
+    fn answered(&self, key: &str) -> Result<Vec<ApiRelease>> {
+        check(key)?;
+        let url = format!("{}/repos/{key}/releases?limit={RELEASES_PER_APP}", self.api);
+        let releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
+        Ok(releases.into_iter().filter(|r| !r.draft).collect())
+    }
+}
+
 impl Source for Forgejo {
     fn kind(&self) -> SourceKind {
         SourceKind::Codeberg
@@ -180,12 +191,9 @@ impl Source for Forgejo {
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
-        check(key)?;
-        let url = format!("{}/repos/{key}/releases?limit={RELEASES_PER_APP}", self.api);
-        let releases: Vec<ApiRelease> = serde_json::from_str(&self.http.get(&url)?)?;
-        Ok(releases
+        Ok(self
+            .answered(key)?
             .into_iter()
-            .filter(|r| !r.draft)
             .map(|r| Release {
                 version: r.tag_name,
                 published: r.published_at.unwrap_or_default().chars().take(10).collect(),
@@ -207,6 +215,10 @@ impl Source for Forgejo {
                     .collect(),
             })
             .collect())
+    }
+
+    fn release_titles(&self, key: &str, _: usize) -> Result<Vec<(String, String)>> {
+        Ok(self.answered(key)?.into_iter().map(|r| (r.tag_name, r.name.unwrap_or_default())).collect())
     }
 }
 

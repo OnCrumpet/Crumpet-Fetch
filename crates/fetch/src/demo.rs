@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+mod listen;
+
 struct DemoApp {
     owner: &'static str,
     repo: &'static str,
@@ -591,11 +593,13 @@ fn packaged_from(name: &str) -> String {
 }
 
 fn aur_json(p: &DemoAurPackage) -> Value {
+    // (One package of an app or another: they are in each other's way.)
+    let made = p.name.strip_suffix("-bin").or_else(|| p.name.strip_suffix("-git"));
     json!({
         "Name": p.name, "PackageBase": p.name, "Version": p.version, "Description": p.summary,
         "URL": packaged_from(p.name), "NumVotes": p.votes, "Popularity": 1.0, "Maintainer": p.maintainer,
         "OutOfDate": if p.out_of_date { json!(1_792_000_000i64) } else { Value::Null }, "LastModified": 1_793_000_000i64, "URLPath": format!("/cgit/aur.git/snapshot/{}.tar.gz", p.name),
-        "License": ["MIT"],
+        "License": ["MIT"], "Provides": made.map(|made| vec![made]), "Conflicts": made.map(|made| vec![made]),
     })
 }
 
@@ -615,6 +619,65 @@ pub(crate) fn url_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Made-up AI models: the name, how many numbers it is made of, its downloads, and its
+/// licence's short name. The last has terms of its own.
+const AI_MODELS: [(&str, u64, u64, &str); 3] = [
+    ("heronmark/Heron-1.2B-Instruct-GGUF", 1_200_000_000, 1_900_000, "apache-2.0"),
+    ("heronmark/Heron-8B-Instruct-GGUF", 8_000_000_000, 640_000, "apache-2.0"),
+    ("heronmark/Heron-3B-Instruct-GGUF", 3_000_000_000, 410_000, "other"),
+];
+
+const MODELS_MADE: &str = "2026-06-14T09:00:00.000Z"; // (not shown)
+
+/// What a made-up Hugging Face says at this address.
+fn ai_models(rest: &str) -> Option<String> {
+    let short = |id: &str| id.split_once('/').map(|(_, name)| name.trim_end_matches("-GGUF").to_string());
+    let model = |&(id, numbers, downloads, licence): &(&str, u64, u64, &str)| {
+        json!({
+            "id": id, "sha": "0123456789abcdef0123456789abcdef01234567", "createdAt": MODELS_MADE,
+            "downloads": downloads, "gated": false, "pipeline_tag": "text-generation",
+            "tags": ["gguf", "conversational", format!("license:{licence}")],
+            "gguf": { "total": numbers },
+            "cardData": match licence {
+                "other" => json!({
+                    "license": licence, "license_name": "Heron Community License",
+                    "license_link": "https://example.com/heron-license",
+                }),
+                _ => json!({ "license": licence }),
+            },
+        })
+    };
+    if let Some(asked) = rest.strip_prefix("/api/models?") {
+        let words = asked.split('&').find_map(|part| part.strip_prefix("search=")).map(url_decode);
+        let found: Vec<Value> = AI_MODELS
+            .iter()
+            .filter(|(id, ..)| words.as_deref().is_none_or(|words| matches(words, &[&id.replace('-', " ")])))
+            .map(model)
+            .collect();
+        return Some(Value::from(found).to_string());
+    }
+    let one = |id: &str| AI_MODELS.iter().find(|model| model.0 == id);
+    if let Some(id) = rest.strip_suffix("/raw/main/README.md").and_then(|id| id.strip_prefix('/')) {
+        let name = short(one(id)?.0)?.replace('-', " ");
+        return Some(format!(
+            "# {name}\n\nA small model to talk with: it answers questions, helps with writing and sums up long texts. It can be wrong, so check what matters.\n\n(Fictional model: this is demo data.)\n"
+        ));
+    }
+    let asked = rest.strip_prefix("/api/models/")?;
+    let (id, files) = asked.split_once("/tree/").map_or((asked, false), |(id, _)| (id, true));
+    let this = one(id.split('?').next()?)?;
+    if !files {
+        return Some(model(this).to_string());
+    }
+    // (Four bits for each number, or eight, and a little.)
+    let file = |ending: &str, bits: u64| {
+        let name = format!("{}-{ending}.gguf", short(this.0).unwrap_or_default());
+        let sum = hex(&Sha256::digest(payload_of(&name)));
+        json!({ "type": "file", "path": name, "size": this.1 * bits / 80, "lfs": { "oid": sum }, "lastCommit": { "date": MODELS_MADE } })
+    };
+    Some(Value::from(vec![file("Q4_K_M", 49), file("Q5_K_M", 57), file("Q8_0", 85)]).to_string())
 }
 
 fn matches(query: &str, haystacks: &[&str]) -> bool {
@@ -793,6 +856,39 @@ const FLATPAKS: &[DemoFlatpak] = &[
     },
 ];
 
+/// Two that are real: they are known by their ids, and each page shows the other one. Not
+/// in any list or search here.
+const PAIR: &[DemoFlatpak] = &[
+    DemoFlatpak {
+        id: "dev.lizardbyte.app.Sunshine",
+        name: "Sunshine",
+        summary: "Play this computer's games on your other devices.",
+        developer: "LizardByte",
+        license: "GPL-3.0-only",
+        version: "2026.914.233613",
+        date_unix: 1_789_428_973,
+        size: 61_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+    DemoFlatpak {
+        id: "com.moonlight_stream.Moonlight",
+        name: "Moonlight",
+        summary: "Play games from another computer.",
+        developer: "Moonlight Game Streaming Project",
+        license: "GPL-3.0-only",
+        version: "6.2.0",
+        date_unix: 1_789_000_000,
+        size: 34_000_000,
+        installs: 9_000,
+        stars: [1, 1, 2, 6, 20],
+    },
+];
+
+fn flatpak(id: &str) -> Option<&'static DemoFlatpak> {
+    FLATPAKS.iter().chain(PAIR).find(|app| app.id == id)
+}
+
 /// An app as Flathub's search and its lists describe it.
 fn flatpak_hit(a: &DemoFlatpak) -> Value {
     json!({
@@ -818,12 +914,13 @@ fn flatpak_kinds(id: &str) -> [&'static str; 2] {
 
 fn flatpak_appstream(app: &DemoFlatpak) -> Value {
     let media = format!("https://dl.flathub.org/media/{}", app.id);
+    let real = PAIR.iter().any(|one| one.id == app.id);
     json!({
         "type": "desktop-application",
         "id": app.id,
         "name": app.name,
         "summary": app.summary,
-        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>(Fictional app: this is demo data.)</p>", app.name, app.summary.trim_end_matches('.')),
+        "description": format!("<p>{} {} is free software, made by volunteers.</p><p>What it does:</p><ul><li>Starts quickly</li><li>Works without an account</li><li>Keeps your data on your computer</li></ul><p>({}his is demo data.)</p>", app.name, app.summary.trim_end_matches('.'), if real { "T" } else { "Fictional app: t" }),
         "developer_name": app.developer,
         "icon": format!("{media}/icon.png"),
         "project_license": app.license,
@@ -1478,7 +1575,7 @@ fn videos(channel: &str) -> Option<Value> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
-        if let Some(answer) = games::get(url) {
+        if let Some(answer) = games::get(url).or_else(|| listen::said(url)) {
             return Ok(answer);
         }
         // Harbor Linux's folder of torrents, and its checksum list of them.
@@ -1499,6 +1596,10 @@ impl Http for DemoHttp {
                     .collect(),
                 _ => return Err(Error::NotFound(url.to_string())),
             });
+        }
+        // A made-up app for a home server, which goes with the made-up Reel.
+        if url == crate::servers::SHARED {
+            return Ok(include_str!("demo/servers.json").to_string());
         }
         // Arch's news: one item, about a made-up package nothing on the demo's Arch
         // waits on unless a test says so.
@@ -1552,6 +1653,25 @@ impl Http for DemoHttp {
                   "files": [ { "url": "https://dl.bramble.example/bramble_{version}_amd64.deb" } ] },
             ] })
             .to_string());
+        }
+        // Where a Mac app of that maker says its newest version is (see `source::sparkle`).
+        if url == "https://larkspur.example/mac.xml" {
+            return Ok("<rss><channel><item><sparkle:version>42</sparkle:version>\
+                <sparkle:shortVersionString>4.2.0</sparkle:shortVersionString>\
+                <sparkle:minimumAutoupdateVersion>40</sparkle:minimumAutoupdateVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-4.2.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item></channel></rss>"
+                .to_string());
+        }
+        // The same, with a still newer one that no Mac here is new enough for.
+        if url == "https://larkspur.example/mac-newer.xml" {
+            let one = self.get("https://larkspur.example/mac.xml")?;
+            let newer = "<channel><item><sparkle:version>50</sparkle:version>\
+                <sparkle:shortVersionString>5.0.0</sparkle:shortVersionString>\
+                <sparkle:minimumSystemVersion>99.0</sparkle:minimumSystemVersion>\
+                <enclosure url=\"https://dl.larkspur.example/Larkspur-5.0.0.zip\" length=\"52428800\" \
+                sparkle:edSignature=\"c2ln\"/></item>";
+            return Ok(one.replacen("<channel>", newer, 1));
         }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
@@ -1705,11 +1825,7 @@ impl Http for DemoHttp {
             // (Asked in another language, with `?locale=`: the same made-up app. In
             // any language but English its page would not load at all.)
             let id = id.split('?').next().unwrap_or(id);
-            return FLATPAKS
-                .iter()
-                .find(|a| a.id == id)
-                .map(|a| flatpak_appstream(a).to_string())
-                .ok_or_else(not_found);
+            return flatpak(id).map(|a| flatpak_appstream(a).to_string()).ok_or_else(not_found);
         }
         if let Some(rest) = url.strip_prefix("https://flathub.org/api/v2/collection/") {
             // The made-up Flathub files one app by kind, its least installed, as a handy
@@ -1724,7 +1840,14 @@ impl Http for DemoHttp {
             }
             if rest.starts_with("category/") {
                 let tool = FLATPAKS.iter().min_by_key(|a| a.installs).filter(|_| rest.starts_with("category/Utility"));
-                let hits: Vec<Value> = tool.into_iter().map(flatpak_hit).collect();
+                // (Filed there, as all that Flathub lists under a kind is.)
+                let as_a_tool = |app: &DemoFlatpak| {
+                    let mut hit = flatpak_hit(app);
+                    hit["main_categories"] = json!("utility");
+                    hit["sub_categories"] = json!([]);
+                    hit
+                };
+                let hits: Vec<Value> = tool.into_iter().map(as_a_tool).collect();
                 return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
             }
             // Popular: most installed first. The other lists: the same apps, turned round.
@@ -1737,11 +1860,11 @@ impl Http for DemoHttp {
             return Ok(json!({ "hits": hits, "totalHits": hits.len() }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/stats/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(|| Error::NotFound(url.to_string()))?;
+            let app = flatpak(id).ok_or_else(|| Error::NotFound(url.to_string()))?;
             return Ok(json!({ "installs_total": app.installs * 31, "installs_last_month": app.installs }).to_string());
         }
         if let Some(id) = url.strip_prefix("https://flathub.org/api/v2/summary/") {
-            let app = FLATPAKS.iter().find(|a| a.id == id).ok_or_else(not_found)?;
+            let app = flatpak(id).ok_or_else(not_found)?;
             return Ok(
                 json!({ "arches": ["x86_64", "aarch64"], "download_size": app.size, "installed_size": app.size * 3 })
                     .to_string(),
@@ -1789,6 +1912,10 @@ impl Http for DemoHttp {
             let results: Vec<Value> = AUR.iter().filter(|p| p.name == name).map(aur_json).collect();
             return Ok(json!({ "resultcount": results.len(), "results": results, "type": "multiinfo", "version": 5 })
                 .to_string());
+        }
+        // The made-up AI models on a made-up Hugging Face.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(rest).ok_or_else(not_found);
         }
         // What a made-up Epic gives away this week.
         if url.starts_with("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions?") {
@@ -2245,6 +2372,10 @@ impl Http for DemoHttp {
     }
 
     fn post_json(&self, url: &str, body: &str) -> Result<String> {
+        // The days of the made-up models' files, asked for where Jan may be older than they are.
+        if let Some(rest) = url.strip_prefix(crate::source::huggingface::SITE) {
+            return ai_models(&rest.replace("/paths-info/", "/tree/")).ok_or_else(|| Error::NotFound(url.into()));
+        }
         if url.starts_with("https://flathub.org/api/v2/search") {
             let query = serde_json::from_str::<Value>(body)
                 .ok()
@@ -2306,7 +2437,23 @@ impl Http for DemoHttp {
         Err(Error::NotFound(url.to_string()))
     }
 
+    fn listen(
+        &self,
+        url: &str,
+        fits: &dyn Fn(&str) -> bool,
+        from: u64,
+        plain: bool,
+    ) -> Result<crate::listen::stream::Heard> {
+        crate::http::fitting(url, fits)?;
+        listen::listen(url, from, plain)
+    }
+
     fn download(&self, url: &str, dest: &Path, progress: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+        // The list of podcasts.
+        if url == crate::listen::podcasts::ADDRESS {
+            std::fs::write(dest, listen::list()?)?;
+            return Ok(String::new());
+        }
         // One of Harbor Linux's torrent files.
         if let Some(name) = url.strip_prefix(&format!("{HARBOR}amd64/")).and_then(|rest| rest.strip_suffix(".torrent"))
         {
@@ -2480,6 +2627,7 @@ pub fn system_repos() -> Vec<crate::source::system::Backend> {
                     "noble-updates/main",
                     "amd64",
                 ),
+                package("podman", "4.9.3-1", "Runs containers without a daemon.", "noble/universe", "amd64"),
             ],
             installed: vec![("harbor".into(), "5.0.3+ds1-2ubuntu1".into())],
         },
@@ -2514,7 +2662,7 @@ pub fn index() -> Index {
         tv_only: false,
         files: vec![],
     }));
-    Index { apps }
+    Index { apps, tv_row_only: false }
 }
 
 /// Arch's news feed in the demo (see `news`).

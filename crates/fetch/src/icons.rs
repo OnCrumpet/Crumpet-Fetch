@@ -60,12 +60,20 @@ pub fn icon_key(id: &AppId) -> Option<String> {
         | SourceKind::AddOns
         | SourceKind::Extensions
         | SourceKind::FreeToGame
+        | SourceKind::Server
+        | SourceKind::HuggingFace
         | SourceKind::GooglePlay
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
         | SourceKind::Elsewhere
         | SourceKind::FlatpakStore
+        | SourceKind::Scoop
+        | SourceKind::AppImageHub
+        | SourceKind::DebGet
+        | SourceKind::Obtainium
+        | SourceKind::Fonts
+        | SourceKind::Sparkle
         | SourceKind::Recipe => None,
     }
 }
@@ -1067,7 +1075,9 @@ pub fn site_manifest(html: &str, base: &str) -> Option<String> {
 }
 
 /// The PNG icons a web app manifest lists, largest first; ones drawn to be cropped
-/// to a shape ("maskable") after the plain ones.
+/// to a shape ("maskable") after the plain ones. One that is only the shape in a single
+/// colour ("monochrome", for a system to fill in), or for something else again, is no
+/// picture: YouTube's is white.
 pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
     let Ok(manifest) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
     let mut found: Vec<(bool, u32, String)> = Vec::new();
@@ -1082,15 +1092,13 @@ pub fn manifest_icons(json: &str, base: &str) -> Vec<String> {
             .as_str()
             .and_then(|sizes| sizes.split_whitespace().filter_map(|s| s.split(['x', 'X']).next()?.parse().ok()).max())
             .unwrap_or(0);
-        let purpose = icon["purpose"].as_str().unwrap_or("any").to_ascii_lowercase();
+        let purpose = icon["purpose"].as_str().unwrap_or("").to_ascii_lowercase();
         let is_for = |what: &str| purpose.split_whitespace().any(|word| word == what);
-        let any = is_for("any");
-        // One in a single colour is a stencil for the system to fill in, not the site's
-        // picture (YouTube's largest is a white shape). [Seen December 2026.]
-        if !any && !is_for("maskable") && is_for("monochrome") {
+        let plain = purpose.trim().is_empty() || is_for("any");
+        let maskable = !plain && is_for("maskable");
+        if !plain && !maskable {
             continue;
         }
-        let maskable = !any && is_for("maskable");
         if let Some(url) = whole(src, base) {
             if !found.iter().any(|(_, _, seen)| *seen == url) {
                 found.push((maskable, size, url));
@@ -1560,6 +1568,8 @@ mod site_tests {
             {"src":"/pwa/192.png","sizes":"192x192","type":"image/png"},
             {"src":"https://cdn.example.org/512-maskable.png","sizes":"512x512","type":"image/png","purpose":"maskable"},
             {"src":"https://cdn.example.org/512.png","sizes":"512x512","type":"image/png","purpose":"any"},
+            {"src":"https://cdn.example.org/shape.png","sizes":"512x512","type":"image/png","purpose":"monochrome"},
+            {"src":"https://cdn.example.org/badge.png","sizes":"512x512","type":"image/png","purpose":"badge Monochrome"},
             {"src":"https://cdn.example.org/stencil.png","sizes":"1024x1024","type":"image/png","purpose":"Monochrome"},
             {"src":"/logo.svg","sizes":"any","type":"image/svg+xml"}]}"#;
         assert_eq!(

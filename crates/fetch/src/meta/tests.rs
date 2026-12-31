@@ -12,9 +12,11 @@ use std::sync::Mutex;
 
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!("../../tests/fixtures/meta/", $name))
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/meta/", $name))
     };
 }
+
+mod safety;
 
 /// Answers by a piece of the address they are for; anything else is not found.
 #[derive(Default)]
@@ -23,6 +25,8 @@ struct Web {
     asked: Mutex<Vec<String>>,
     /// Addresses that fail as if offline.
     down: Vec<String>,
+    /// A file given in parts, at any address.
+    file: Vec<u8>,
 }
 
 impl Web {
@@ -48,6 +52,14 @@ impl Web {
 }
 
 impl Http for Web {
+    fn get_range(&self, url: &str, from: u64, length: u64) -> Result<Vec<u8>> {
+        self.asked.lock().unwrap().push(url.to_string());
+        if self.down.iter().any(|at| url.contains(at.as_str())) {
+            return Err(Error::Status { code: 503, url: url.to_string() });
+        }
+        let part = self.file.get(from as usize..(from + length) as usize);
+        part.map(<[u8]>::to_vec).ok_or_else(|| Error::Unsupported("only whole".into()))
+    }
     fn get(&self, url: &str) -> Result<String> {
         self.answer(url)
     }
@@ -217,6 +229,14 @@ fn a_makers_channel_that_did_not_come_is_asked_for_again_soon() {
     let soon = well();
     assert_eq!((channels(&soon, now + 60), soon.asked("wbget")), (0, 0), "not at every page opened");
     assert_eq!(channels(&well(), now + 3600), 1);
+    // Another question does not wait: the person says that it is another game.
+    let other = dir.join("other.json");
+    choose(&other, &known.app, Some(Choice::None)).unwrap();
+    let asked = Ask { choices: other, ..ask.clone() };
+    let again = temp("channels-chosen");
+    assert!(gather_at(&ill(), &again, &known, &ask, now, &|_| {}).identity.is_some());
+    assert!(gather_at(&ill(), &again, &known, &asked, now + 60, &|_| {}).identity.is_none());
+    let _ = std::fs::remove_dir_all(&again);
     // It is known now, for as long as the rest is, and stays where asking again fails.
     let later = well();
     assert_eq!((channels(&later, now + 3 * 3600), later.asked("wbget")), (1, 0));
@@ -574,7 +594,7 @@ fn names_are_compared_as_people_write_them() {
 #[test]
 fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() {
     let dir = temp("gather");
-    let mut pages: Vec<(&str, &str)> = HADES_PAGES.to_vec();
+    let mut pages: Vec<(&str, &str)> = [&HADES_PAGES[..], &safety::LISTS].concat();
     pages.push(("protondb.com/api/v1/reports/summaries/1145360.json", fixture!("protondb_hades.json")));
     // (Its maker has no channel at YouTube.)
     pages.push(("wbgetclaims", r#"{"claims":{}}"#));
@@ -631,6 +651,18 @@ fn gathering_asks_each_part_when_due_and_keeps_what_it_had_when_a_place_fails() 
     let priced = gather_at(&web, &dir, &hades(), &keyed, now + 2 * DAY + 180, &|_| {});
     let prices = priced.prices.unwrap();
     assert_eq!((prices.deals[0].store.as_str(), prices.credit.matched), ("Steam", Matched::SteamId));
+
+    // How often its article was read, and where its makers take donations: with the rest,
+    // and kept with it.
+    pages.push(("wikimedia.org/api/rest_v1/metrics/pageviews", fixture!("pageviews_hades.json")));
+    pages.push(("raw.githubusercontent.com/ventoy/Ventoy/HEAD/.github/FUNDING.yml", fixture!("funding_ventoy.yml")));
+    let web = Web::with(&pages);
+    let theirs = Known { repository: Some("https://github.com/ventoy/Ventoy".into()), ..hades() };
+    let new = temp("gather-new");
+    let found = gather_at(&web, &new, &theirs, &ask, now, &|_| {});
+    assert!(found.views.is_some() && !found.funding.as_ref().unwrap().ways.is_empty());
+    assert_eq!(kept(&new, &theirs), Some(found));
+    let _ = std::fs::remove_dir_all(&new);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -705,6 +737,42 @@ fn what_repology_could_have_told_is_looked_for_once_it_is_back() {
     let now = 1_800_000_000;
     assert!(gather_at(&Web::with(&pages), &dir, &known, &off, now, &|_| {}).support.is_none());
     assert!(gather_at(&Web::with(&pages), &dir, &known, &ask, now + 60, &|_| {}).support.is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An app that only its package leads to is known again as soon as Repology is back, with all
+/// that hangs on it. One that has an id of its own is not asked about anew for the switch.
+#[test]
+fn an_app_known_by_its_package_is_whole_again_once_repology_is_back() {
+    let dir = temp("repology-on-off-on");
+    let mut pages = vec![
+        ("repology.org/tools/project-by", "https://repology.org/api/v1/project/hades"),
+        ("haswbstatement%3AP6931%3Dhades", fixture!("wikidata_search_hades.json")),
+    ];
+    pages.extend(HADES_PAGES);
+    // (Its makers have no channel at YouTube: said, and so not asked for again soon.)
+    pages.push(("action=wbgetclaims", r#"{"claims":{}}"#));
+    pages.push(("wikidata.org", r#"{"search":[],"query":{"search":[]}}"#));
+    let packages = vec![("arch".to_string(), "hades".to_string())];
+    let known = Known { app: "aur:hades".into(), name: "Hades".into(), packages, ..Known::default() };
+    let on = Ask { language: "en".into(), choices: dir.join("choices.json"), ..Ask::default() };
+    let off = Ask { leave_out: vec![Section::Newest], ..on.clone() };
+    let now = 1_800_000_000;
+    let gather = |known: &Known, ask: &Ask, at: u64| {
+        let web = Web::with(&pages);
+        let meta = gather_at(&web, &dir, known, ask, now + at, &|_| {});
+        (meta, web.asked("wikidata.org"))
+    };
+    let (first, _) = gather(&known, &on, 0);
+    assert!(first.identity.is_some() && first.about.is_some());
+    let (without, _) = gather(&known, &off, 60);
+    assert!(without.identity.is_none() && without.about.is_none());
+    assert_eq!(gather(&known, &off, 120).1, 0, "not again and again");
+    let (back, _) = gather(&known, &on, 180);
+    assert_eq!((back.identity, back.about), (first.identity, first.about));
+
+    assert!(gather(&hades(), &on, 0).1 > 0);
+    assert_eq!((gather(&hades(), &off, 60).1, gather(&hades(), &on, 120).1), (0, 0));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -935,6 +1003,110 @@ fn protondb_is_asked_by_a_steam_number_alone() {
     assert!(protondb::of_steam_game(&web, "not-a-number").unwrap().is_none());
     assert_eq!(protondb::tier_label("unheard-of"), "");
     assert_eq!(protondb::tier_label("pending"), "", "too few reports to say");
+}
+
+#[test]
+fn a_project_says_itself_where_it_takes_money() {
+    let ids = |code: &str| Ids { repository: Some((code.to_string(), Matched::Repository)), ..Ids::default() };
+    // Ventoy's own file: GitHub's example filled in, most of it left empty with its notes.
+    let web = Web::with(&[("ventoy/Ventoy/HEAD/.github/FUNDING.yml", fixture!("funding_ventoy.yml"))]);
+    let found = funding::fetch(&web, &ids("https://github.com/ventoy/Ventoy")).unwrap().unwrap();
+    let ways: Vec<_> = found.ways.iter().map(|way| (way.place.as_str(), way.link.as_str())).collect();
+    assert_eq!(
+        ways,
+        [
+            ("Liberapay", "https://liberapay.com/Ventoy"),
+            ("Open Collective", "https://opencollective.com/ventoy"),
+            ("PayPal", "https://www.paypal.me/ventoy"),
+            ("ventoy.net", "https://www.ventoy.net/en/donation.html"),
+        ]
+    );
+    assert_eq!(found.credit.link, "https://github.com/ventoy/Ventoy/blob/HEAD/.github/FUNDING.yml");
+
+    // A project without one: its owner's stands for all of theirs. (Godot's.)
+    let web = Web::with(&[("godotengine/.github/HEAD/FUNDING.yml", "custom: https://fund.godotengine.org/\n")]);
+    let found = funding::fetch(&web, &ids("https://github.com/godotengine/godot")).unwrap().unwrap();
+    assert_eq!(found.ways[0].link, "https://fund.godotengine.org/");
+    assert_eq!(web.asked("FUNDING.yml"), 3);
+
+    // Nobody says anything, or not on GitHub: nothing, and nothing asked in vain.
+    let web = Web::default();
+    assert_eq!(funding::fetch(&web, &ids("https://github.com/a/b")).unwrap(), None);
+    assert_eq!(funding::fetch(&web, &ids("https://gitlab.com/a/b")).unwrap(), None);
+    assert_eq!(web.asked("gitlab"), 0);
+    // Out of reach is not "it takes none".
+    let web = Web { down: vec!["raw.githubusercontent.com".into()], ..Web::default() };
+    assert!(funding::fetch(&web, &ids("https://github.com/a/b")).is_err());
+}
+
+#[test]
+fn a_funding_file_leads_nowhere_but_to_the_places_it_names() {
+    let links = |text: &str| funding::read(text).into_iter().map(|way| way.link).collect::<Vec<_>>();
+    assert_eq!(links("github: [one, 'two']\n"), ["https://github.com/sponsors/one", "https://github.com/sponsors/two"]);
+    assert_eq!(links("github:\n  - one\n  - two # both\n").len(), 2);
+    assert_eq!(links("tidelift: npm/babel\nthanks_dev: u/gh/ann\n").len(), 2);
+    assert_eq!(links("custom: www.paypal.me/ann\n"), ["https://www.paypal.me/ann"]);
+    assert_eq!(links("custom: ['https://a.example/#give', \"https://b.example\"]\n").len(), 2);
+    // Not an account's name, not https, made to be misread, or a place nobody knows.
+    for bad in [
+        "github: ../../evil\n",
+        "patreon: a b\n",
+        "ko_fi: x?y=z\n",
+        "custom: http://plain.example\n",
+        "custom: javascript:alert(1)\n",
+        "custom: https://paypal.com@evil.example/\n",
+        "custom: file:///etc/passwd\n",
+        "bank: 12345\n",
+        "github: {a: b}\n",
+        "- github\n",
+        "",
+    ] {
+        assert!(links(bad).is_empty(), "{bad}");
+    }
+    let many: String = (0..20).map(|n| format!("  - https://{n}.example\n")).collect();
+    assert_eq!(links(&format!("custom:\n{many}")).len(), 6);
+}
+
+#[test]
+fn an_articles_views_are_those_of_the_last_whole_month() {
+    // 2026-12-29: December is still being counted, and the service says so far how many.
+    const NOW: u64 = 1_798_530_000;
+    let web = Web::with(&[("wikimedia.org/api/rest_v1/metrics/pageviews", fixture!("pageviews_hades.json"))]);
+    let identity = wikidata::identify(&Web::with(&HADES_PAGES), &hades(), "en", None, true).unwrap().identity.unwrap();
+    let views = pageviews::fetch(&web, &identity, "de", NOW).unwrap().unwrap();
+    assert_eq!((views.views, views.month.as_str(), views.language.as_str()), (22_992, "2026-11", "en"));
+    assert_eq!(views.credit.licence, "CC0 1.0");
+    let asked = web.asked.lock().unwrap()[0].clone();
+    assert!(
+        asked.contains("/en.wikipedia/all-access/user/Hades_%28video_game%29/monthly/2026100100/2026112800"),
+        "{asked}"
+    );
+    // In January the month before is another year's.
+    assert_eq!(pageviews::last_month(NOW + 5 * 86_400), "2026-12");
+    let _ = pageviews::fetch(&web, &identity, "de", NOW + 5 * 86_400);
+    assert!(web.asked.lock().unwrap()[1].contains("/monthly/2026110100/2026122800"));
+    // An article nobody counted, or an app without one.
+    assert_eq!(pageviews::fetch(&Web::default(), &identity, "en", NOW).unwrap(), None);
+    let bare = wikidata::Identity { wikipedia: Default::default(), ..identity };
+    assert_eq!(pageviews::fetch(&web, &bare, "en", NOW).unwrap(), None);
+}
+
+#[test]
+fn a_funding_file_made_to_be_misread_or_to_take_forever_names_nothing() {
+    let ways = |text: &str| funding::read(text).into_iter().map(|way| way.place).collect::<Vec<_>>();
+    // In Cyrillic letters, and the same as a browser would write it.
+    assert!(ways("custom: https://\u{440}\u{430}\u{443}\u{440}al.com/x\n").is_empty());
+    assert!(ways("custom: https://xn--l-7sba6dbr.com/x\n").is_empty());
+    assert_eq!(ways("custom: https://paypal.com/x\n"), ["PayPal"]);
+    // Far longer than any such file is.
+    assert!(ways(&format!("ko_fi: kettle\n{}", "# note\n".repeat(3000))).is_empty());
+    // A text in quotes that never ends, over a hundred thousand lines.
+    let endless = format!("custom: \"x\n{}", "  a b\n".repeat(100_000));
+    let begun = std::time::Instant::now();
+    assert!(ways(&endless).is_empty());
+    crate::appstream::yaml::read(&endless);
+    assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+    assert_eq!(ways(&format!("github: [{}]\n", "ab, cd, ef, gh, ij, kl, mn, op")).len(), 6);
 }
 
 /// Does It ARM's list: real lines of it, and as many more as make it long enough.

@@ -66,6 +66,24 @@ pub enum Format {
     /// An add-on for an app, which is handed to the app itself (see
     /// `addons::apps::Extension`).
     Extension,
+    /// An app for a home server, which is set up to run by itself (see `servers`).
+    ServerApp,
+    /// An AI model (`.gguf`): numbers that an app on the device reads and runs (see
+    /// `source::huggingface`). No program itself.
+    AiModel,
+    /// One made after the app that would open it here, which may not read it yet.
+    NewerAiModel,
+    /// A Windows program on one of Scoop's lists, installed by Scoop.
+    ScoopPackage,
+    /// A program for the command line, installed by Homebrew on Linux.
+    BrewFormula,
+    /// The files of a font, put among the person's own.
+    Font,
+    /// A newer version of an app that is on this Mac, as its maker signed it.
+    MacUpdate,
+    /// The same, where its maker wants the person to choose the step up (see
+    /// `source::sparkle::Offer::asks`).
+    MacUpgrade,
 }
 
 impl Format {
@@ -102,6 +120,12 @@ impl Format {
             Format::LauncherGame => "Opens in its launcher",
             Format::AddOn => "Game add-on",
             Format::Extension => "App add-on",
+            Format::ServerApp => "Server app",
+            Format::AiModel | Format::NewerAiModel => "AI model",
+            Format::ScoopPackage => "Scoop package",
+            Format::BrewFormula => "Homebrew package",
+            Format::Font => "Font",
+            Format::MacUpdate | Format::MacUpgrade => "Update from its maker",
         }
     }
 
@@ -109,7 +133,7 @@ impl Format {
     pub fn implied_os(self) -> Option<Os> {
         Some(match self {
             Format::Apk | Format::ApkBundle => Os::Android,
-            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage => Os::Windows,
+            Format::Exe | Format::Msi | Format::Msix | Format::WingetPackage | Format::ScoopPackage => Os::Windows,
             Format::Deb
             | Format::Rpm
             | Format::AppImage
@@ -121,8 +145,10 @@ impl Format {
             | Format::WebApp
             | Format::SnapStore
             | Format::Click
+            | Format::ServerApp
+            | Format::BrewFormula
             | Format::FlathubApp => Os::Linux,
-            Format::Dmg | Format::MacPkg => Os::MacOs,
+            Format::Dmg | Format::MacPkg | Format::MacUpdate | Format::MacUpgrade => Os::MacOs,
             Format::Ipa => Os::Ios,
             Format::Archive
             | Format::Binary
@@ -133,7 +159,10 @@ impl Format {
             | Format::ItchGame
             | Format::LauncherGame
             | Format::AddOn
-            | Format::Extension => return None,
+            | Format::Extension
+            | Format::AiModel
+            | Format::NewerAiModel
+            | Format::Font => return None,
         })
     }
 }
@@ -205,7 +234,9 @@ impl AssetInfo {
         let mut label = self.format.label().to_string();
         let arch = self.arch_label();
         // A website has no processor to be built for, and Flatpak picks the right build itself.
-        if !arch.is_empty() && !matches!(self.format, Format::WebApp | Format::FlathubApp) {
+        if !arch.is_empty()
+            && !matches!(self.format, Format::WebApp | Format::FlathubApp | Format::AiModel | Format::NewerAiModel)
+        {
             label.push_str(" · ");
             label.push_str(&arch);
         }
@@ -514,6 +545,7 @@ fn detect_arch(norm: &str) -> TargetArch {
             "_gnueabihf_",
             "_musleabihf_",
             "_armv7hl_",
+            "_armhv7l_",
         ],
     ) {
         return One(Arch::Arm32);
@@ -717,6 +749,7 @@ mod tests {
         assert_eq!(arch("lazygit_0.44.1_Linux_arm64.tar.gz"), TargetArch::One(Arch::Aarch64));
         assert_eq!(arch("lazygit_0.44.1_Windows_32-bit.zip"), TargetArch::One(Arch::X86));
         assert_eq!(arch("tool_1.0_linux_armv6.tar.gz"), TargetArch::One(Arch::Arm32));
+        assert_eq!(arch("simplenote-linux-2.23.0-armhv7l.deb"), TargetArch::One(Arch::Arm32));
         assert_eq!(arch("tool_1.0_linux_ppc64le.tar.gz"), TargetArch::Foreign("ppc64le"));
     }
 

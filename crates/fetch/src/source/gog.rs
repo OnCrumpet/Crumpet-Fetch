@@ -790,7 +790,8 @@ impl Gog {
 }
 
 /// GOG's genres for a kind of game, by the slugs its catalogue filters on (its
-/// top-level genres, and the narrower ones beneath them that answered on 2026-12-02).
+/// top-level genres, and the narrower ones beneath them that answered on 2026-12-02 and, for those Crumpet Market got later,
+/// on 2026-12-28).
 fn genres_of_kind(kind: &str) -> &'static [&'static str] {
     match kind {
         "action" => &["action"],
@@ -804,6 +805,10 @@ fn genres_of_kind(kind: &str) -> &'static [&'static str] {
         "simulation" => &["simulation", "managerial"],
         "racing" => &["racing"],
         "sports" => &["sports"],
+        "fighting" => &["fighting"],
+        "horror" => &["horror"],
+        "survival" => &["survival"],
+        "novel" => &["visual-novel"],
         "kids" => &["educational"],
         _ => &[],
     }
