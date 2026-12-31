@@ -676,6 +676,11 @@ pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> 
     if !program.starts_with(&game) && is_there(&game) {
         aside.insert(0, game);
     }
+    // (And the other way round: the Windows that its version for Windows ran in.)
+    let windows = crate::winrun::folder_for(dirs, &format!("gog-game://{id}/windows"));
+    if !program.starts_with(&windows) && windows.join("run").is_file() {
+        aside.push(windows);
+    }
     (!aside.is_empty()).then(|| format!("So is what is left in {}.", listed(&aside)))
 }
 
