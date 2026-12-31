@@ -188,7 +188,8 @@ impl Brought {
             }
         }
         let mut list = std::io::BufWriter::new(std::fs::File::create(&coming)?);
-        writeln!(list, "files {}", self.files.values().map(Vec::len).sum::<usize>() + self.links.len())?;
+        let all = self.files.values().map(Vec::len).sum::<usize>() + self.links.len();
+        writeln!(list, "files {all}")?; // (not shown)
         for (place, all) in &self.files {
             for Came { size, written, sum } in all {
                 let sum = sum.map_or("?".to_string(), |sum| format!("{sum:08x}"));
@@ -706,7 +707,7 @@ for game in "$here" "$(cd -- "$here" && pwd -P)"; do
     [ -e "$game.lock" ] || continue
     flock -n "$game.lock" true 2>/dev/null
     if [ $? -eq 1 ]; then
-        echo "This game is being updated. Start it again in a moment." >&2
+        echo "This game is being updated. Start it again in a moment." >&2 # (not shown)
         exit 1
     fi
 done

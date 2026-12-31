@@ -884,12 +884,12 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought) -> Resul
         paths.retain(|path| is_there(path));
     }
     for path in kept.left.iter().chain(&kept.beside).chain(&kept.parts) {
-        super::journal::note(format!("Kept from the version before: {}", path.display()));
-        // (not shown)
+        let kept = "Kept from the version before"; // (not shown)
+        super::journal::note(format!("{kept}: {}", path.display()));
     }
     for path in &kept.used {
-        super::journal::note(format!("Used in place of the game's own: {}", path.display()));
-        // (not shown)
+        let used = "Used in place of the game's own"; // (not shown)
+        super::journal::note(format!("{used}: {}", path.display()));
     }
     if let Err(e) = placed {
         let _ = std::fs::remove_dir_all(fresh);
@@ -1012,8 +1012,8 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
     step();
     // (Where that fails, what stands in for it starts the game.)
     if let Err(e) = let_it_start(into) {
-        super::journal::note(format!("What starts the game has not its own name yet: {e}"));
-        // (not shown)
+        let held = "What starts the game has not its own name yet"; // (not shown)
+        super::journal::note(format!("{held}: {e}"));
     }
     kept.left = left;
     Ok(())
