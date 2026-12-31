@@ -611,6 +611,14 @@ fn names_given(source: &Itch, limit: usize) -> Vec<String> {
     source.giveaways(limit).into_iter().map(|one| one.app.name).collect()
 }
 
+/// How many pages of the list were asked for, and how many games' own. (Each of those is asked
+/// for more than once here; an app keeps the answer.)
+fn looked_up(site: &Site) -> (usize, usize) {
+    let asked = site.asked.lock().unwrap();
+    let games: std::collections::HashSet<&String> = asked.iter().filter(|url| url.ends_with("data.json")).collect();
+    (asked.iter().filter(|url| url.contains("on-sale")).count(), games.len())
+}
+
 const SALES: [&str; 3] = [
     "https://itch.io/games/on-sale.xml",
     "https://itch.io/games/on-sale.xml?page=2",
@@ -638,8 +646,9 @@ fn a_game_that_usually_costs_nothing_is_not_given_away() {
         .game("glasswing/orchard", said);
     let (source, site) = itch(site, &linux());
     assert_eq!(names_given(&source, 10), [""; 0]);
+    let asked = |name: &str| site.asked.lock().unwrap().iter().any(|address| address.contains(name));
+    assert!(asked("orchard") && !asked("reef"), "the list says of that one that it costs nothing anyway");
     assert_eq!(source.summary("glasswing/reef").unwrap().discount, None);
-    assert!(site.asked.lock().unwrap().iter().any(|address| address.contains("orchard")));
 }
 
 /// One entry nobody can read does not make a full page the last.
@@ -670,8 +679,7 @@ fn those_with_an_end_are_looked_at_first() {
     let site = site.with(SALES[0], feed(&lines)).with(SALES[1], feed(&[line])).game("glasswing/tidewater", said);
     let (source, site) = itch(site, &linux());
     assert_eq!(names_given(&source, 50), ["Tidewater"]);
-    let pages = |site: &Site| site.asked.lock().unwrap().iter().filter(|url| url.ends_with("data.json")).count();
-    assert!(pages(&site) <= PAGE + 1, "{}", pages(&site));
+    assert_eq!(looked_up(&site), (2, PAGE), "and no more than a page of them");
 }
 
 /// Each takes a question of its own: a row is enough, whatever the list holds. What is for
@@ -679,13 +687,6 @@ fn those_with_an_end_are_looked_at_first() {
 #[test]
 fn no_more_are_looked_up_than_fill_a_row() {
     let (mut site, mut lines) = many_given_away(Site::default(), "Game", PAGE, (true, true));
-    let looked_up = |site: &Site| {
-        let asked = site.asked.lock().unwrap();
-        let mut pages: Vec<&String> = asked.iter().filter(|url| url.ends_with("data.json")).collect();
-        pages.sort();
-        pages.dedup();
-        (asked.iter().filter(|url| url.contains("on-sale")).count(), pages.len())
-    };
     let (source, asked) = itch(site.with(SALES[0], feed(&lines)), &linux());
     assert_eq!(names_given(&source, 50).len(), ROW);
     assert_eq!(looked_up(&asked), (1, ROW), "a whole page of them is enough to look at");
