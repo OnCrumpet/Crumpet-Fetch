@@ -105,11 +105,15 @@ pub const ADDED_STORES: &str = "added-stores"; // (not shown)
 /// The key itch.io gave this app for the person's account, which lasts until they sign out or
 /// take it back on itch.io (see `itch_account`).
 pub const ITCH: &str = "itch"; // (not shown)
-const STORES: [(&str, &str); 8] = [
+/// Keys itch.io is still to be asked to forget, where it could not be told of a sign-out: each is
+/// as good as a sign-in until it has. A client keeps them here, and says what is in it.
+pub const ITCH_TO_FORGET: &str = "itch-to-forget"; // (not shown)
+const STORES: [(&str, &str); 9] = [
     (AMAZON, "Amazon Games sign-in"),         // (not shown)
     (EPIC, "Epic Games sign-in"),             // (not shown)
     (GOG, "GOG sign-in"),                     // (not shown)
     (ITCH, "itch.io sign-in"),                // (not shown)
+    (ITCH_TO_FORGET, "itch.io sign-out"),     // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
     (ITAD_KEY, "IsThereAnyDeal API key"),     // (not shown)

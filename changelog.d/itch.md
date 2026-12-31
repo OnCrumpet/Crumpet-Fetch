@@ -18,8 +18,11 @@
   folder of their own and started as its maker's `.itch.toml` says, one for Windows through
   Proton. An update keeps what was saved beside the game, also in a file the game came with,
   where the new version looks for it (see the entry on GOG's games for Linux),
-  and is refused while the game runs (on Linux, where that can be seen). Where the new version is
+  and is refused while the game runs (on Linux, where that can be seen). Nor does what starts
+  the game start it while what was saved is moved: it says so and ends with an error. Where the new version is
   another kind of thing and does not look there, the message says where it still is.
+- `secrets::ITCH_TO_FORGET` is the name to keep keys under that itch.io could not yet be asked
+  to forget.
 - `install::game_folder` knows where a game from itch.io is.
 - While a game from itch.io is installed or updated, `install::remove_app` and `remove_placed`
   remove nothing of it and answer `false`. Clients keep the library's entry then:

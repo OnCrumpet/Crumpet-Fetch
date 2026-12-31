@@ -380,6 +380,7 @@ fn every_entry_has_a_name_a_person_would_know_in_their_keyrings_list() {
     assert_eq!(label("qbittorrent-password"), "qBittorrent password");
     assert_eq!(label("indexers-key"), "Prowlarr or Jackett key");
     assert_eq!(label("gog"), "GOG sign-in");
+    assert_eq!(label(ITCH_TO_FORGET), "itch.io sign-out", "in the keyring's own list it is said in words");
     assert_eq!(label("something-else"), "something-else", "a name not listed is shown as it is");
 }
 
@@ -886,7 +887,7 @@ fn a_key_neither_the_keyring_nor_the_private_file_takes_is_an_error() {
 
 #[test]
 fn every_store_signed_out_of_with_the_keyring_locked_is_forgotten_once_it_opens() {
-    for store in [GOG, EPIC, AMAZON, ITCH, ADDED_STORES] {
+    for store in [GOG, EPIC, AMAZON, ITCH, ITCH_TO_FORGET, ADDED_STORES] {
         let keyring = Arc::new(Pretend::default());
         let keeper = started(&keyring, &mut SignIns::default());
         keeper.put(store, "a key").unwrap();
