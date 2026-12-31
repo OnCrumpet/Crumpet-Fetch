@@ -2605,6 +2605,29 @@ mod gog_games {
         let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
     }
 
+    /// Its version for Windows is installed instead: the saves of the one for Linux are not gone
+    /// before the person removes the game.
+    #[test]
+    fn what_a_game_for_linux_saved_stays_when_its_other_version_takes_its_place() {
+        let (dirs, _, into) = kept_and_unpacked("gog-other-version");
+        std::fs::write(into.join("saved.dat"), "forty hours").unwrap();
+        let library = crumpet_fetch::library::Library::default();
+        assert!(!crate::install::remove_replaced(&dirs, &library, "gog:7", &into.join("start.sh")));
+        assert_eq!(std::fs::read(into.join("saved.dat")).unwrap(), b"forty hours");
+        let windows = crate::winrun::folder_for(&dirs, &gog::name_of(7, "windows"));
+        std::fs::create_dir_all(windows.join("prefix/drive_c")).unwrap();
+        crate::winrun::write_launcher(&windows, Path::new("/x/umu-run"), &windows.join("prefix/a.exe")).unwrap();
+        let entry = crumpet_fetch::library::InstalledApp {
+            id: "gog:7".to_string(),
+            path: Some(windows.join("run").display().to_string()),
+            store_managed: true,
+            ..Default::default()
+        };
+        assert!(crate::install::remove_app(&dirs, &library, &entry));
+        assert!(!into.exists() && !windows.exists());
+        let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
+    }
+
     /// Said before many gigabytes are fetched, and not after.
     #[cfg(target_os = "linux")]
     #[test]

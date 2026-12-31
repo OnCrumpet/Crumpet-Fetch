@@ -236,10 +236,18 @@ pub fn carry_out(
             launcher =
                 crate::winrun::write_launcher_from(&folder, &runner, &task.program, &task.arguments, Some(&task.from))?;
         }
+        let message = match checked {
+            true => "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
+            false => format!("{verified}Set up to run through Proton."),
+        };
         return Ok(Outcome {
-            message: match checked {
-                true => "Fetched from GOG, checked, and set up to run through Proton.".to_string(),
-                false => format!("{verified}Set up to run through Proton."),
+            // (Which does not look there, and does not take it away.)
+            message: match is_there(&own_folder) {
+                true => format!(
+                    "{message} What the version for Linux saved beside itself is still in {}.",
+                    own_folder.display()
+                ),
+                false => message,
             },
             file: Some(launcher),
             store_managed: true,
