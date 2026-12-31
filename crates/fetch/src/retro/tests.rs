@@ -556,6 +556,8 @@ fn a_folder_of_several_games_in_a_chosen_one_is_not_taken_for_one() {
         // And one here, by its name, or because its folder's program is not called as that is.
         ("pc/Lantern/LANTERN.EXE", b""),
         ("pc/Lantern/EDITOR/EDITOR.EXE", b""),
+        ("pc/Lantern Keep/LK.EXE", b""),
+        ("pc/Lantern Keep/EDITOR/EDITOR.EXE", b""),
         ("pc/Marble/GO.EXE", b""),
         ("pc/Marble/DATA/MORE.EXE", b""),
         ("pc/Marble/SETUP/SETUP.EXE", b""),
@@ -566,9 +568,9 @@ fn a_folder_of_several_games_in_a_chosen_one_is_not_taken_for_one() {
         |of: &str| -> Vec<String> { look_at_all(&[folder.at(of)]).games.into_iter().map(|game| game.name).collect() };
     assert_eq!(names("scummvm"), ["Moss Row", "Orbit", "Salt", "Tidewater"]);
     // (The menu too, which is a program as good as another.)
-    assert_eq!(names("pc"), ["Drift", "Ember", "GO", "Kite", "Lantern", "Marble", "MENU"]);
+    assert_eq!(names("pc"), ["Drift", "Ember", "GO", "Kite", "Lantern", "Lantern Keep", "Marble", "MENU"]);
     // From above, all the same.
-    assert_eq!(names("").len(), 11);
+    assert_eq!(names("").len(), 12);
 }
 
 #[test]

@@ -127,6 +127,8 @@ pub mod torrent_search;
 pub mod turn;
 pub mod version;
 pub mod videos;
+#[cfg(any(feature = "net", test))]
+mod withdrawn;
 
 pub use catalog::Catalog;
 pub use error::{Error, Result};

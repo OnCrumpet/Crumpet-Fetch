@@ -19,7 +19,7 @@ use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::retro::{self, kept::Kept, retroarch::RetroArch, starts::Here};
 use crumpet_fetch::source::{flathub, steam};
 use crumpet_fetch::{gog_titles, parental, steam_titles};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Where games may be, on this device and in the person's accounts.
@@ -50,12 +50,17 @@ pub struct Places<'a> {
 /// The files in the cache folder that hold what an account owns, by name.
 const STEAM: &str = "steam-owned.json";
 const GOG: &str = "gog-owned.json";
+/// Of itch.io's games that comes with the sign-in. Kept is which of them are for adults.
+const ITCH: &str = "itch-for-adults.json";
+/// How many of them are asked about each time: a bundle can hold more than a thousand.
+const ITCH_ASKED: usize = 240;
 
 /// The person signed out of this store: what its account owns is no longer kept here.
 pub fn forget(cache: &Path, store: SourceKind) {
     let file = match store {
         SourceKind::Steam => STEAM,
         SourceKind::Gog => GOG,
+        SourceKind::Itch => ITCH,
         _ => return,
     };
     let _ = std::fs::remove_file(cache.join(file));
@@ -91,8 +96,11 @@ pub struct Everything {
 ///
 /// In Family mode (`Catalog::parental`) a game is left out that is known to be for adults: by
 /// what its source said when it was installed, by what is known of a console's game, or by its
-/// name. With an age chosen, so is what is not installed and comes from where nobody says for
-/// whom it is. What a store rates is not known here: its page still goes by the age.
+/// name. A game owned at itch.io and not installed is left out until its page was asked and says
+/// nothing of the kind, as in itch.io's own lists: that is asked with `going`, some of them each
+/// time, and kept. With an age chosen, what is not installed and comes from where nobody says for
+/// whom it is is left out altogether. What the other stores rate is not known here: a game's page
+/// still goes by it.
 ///
 /// Reads many files, and with `going` asks the stores for names: call it away from the thread
 /// that draws. (First with a `going` that says no at once, for what is known already.)
@@ -100,7 +108,7 @@ pub fn everything(places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) 
     let Found { copies, own, unread } = found(places, catalog, going);
     let mut all = Everything { games: joined(copies), own, unread };
     if catalog.parental.family_mode {
-        for_the_family(&mut all, places.library, catalog);
+        for_the_family(&mut all, places, catalog, going);
     }
     all
 }
@@ -141,8 +149,44 @@ fn found_with(places: &Places, catalog: &Catalog, own: Option<retro::Shelf>, goi
     Found { copies: found, own, unread: theirs.unread }
 }
 
+/// Which of these games at itch.io are not for adults, by their pages: what is known already,
+/// and what is learnt now for as long as `going` says to.
+fn harmless_at_itch(asked: &[AppId], cache: &Path, catalog: &Catalog, going: &dyn Fn() -> bool) -> HashSet<AppId> {
+    const AT_ONCE: usize = 8;
+    let kept = cache.join(ITCH);
+    let read = std::fs::read_to_string(&kept).ok();
+    let mut known: HashMap<String, bool> = read.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let open: Vec<&AppId> = asked.iter().filter(|id| !known.contains_key(&id.key)).take(ITCH_ASKED).collect();
+    let mut learnt = false;
+    for some in open.chunks(AT_ONCE) {
+        if !going() {
+            break;
+        }
+        let said: Vec<(&AppId, Option<bool>)> = std::thread::scope(|scope| {
+            let each: Vec<_> = some.iter().map(|id| (*id, scope.spawn(|| catalog.page_is_for_adults(id)))).collect();
+            each.into_iter().map(|(id, one)| (id, one.join().unwrap_or_default())).collect()
+        });
+        // (No network: the next would wait as long.)
+        if said.iter().all(|(_, adult)| adult.is_none()) {
+            break;
+        }
+        known.extend(said.into_iter().filter_map(|(id, adult)| Some((id.key.clone(), adult?))));
+        learnt = true;
+    }
+    // Not once told to stop: signed out meanwhile, nothing of the account is to be kept. And only
+    // what the account has now, where only the person can read it.
+    known.retain(|key, _| asked.iter().any(|id| id.key == *key));
+    if learnt && going() && !catalog.is_made_up() {
+        if let Ok(text) = serde_json::to_string(&known) {
+            let _ = crumpet_fetch::library::write_private(&kept, text.as_bytes());
+        }
+    }
+    asked.iter().filter(|id| known.get(&id.key) == Some(&false)).cloned().collect()
+}
+
 /// Leaves out what is known to be for adults, or, with an age chosen, for nobody knows whom.
-fn for_the_family(all: &mut Everything, library: &[InstalledApp], catalog: &Catalog) {
+fn for_the_family(all: &mut Everything, places: &Places, catalog: &Catalog, going: &dyn Fn() -> bool) {
+    let library = places.library;
     let by_name = |name: &str| parental::speaks_of_adult_things([name]);
     let said: HashSet<String> = library.iter().filter(|app| app.adult).map(|app| app.id.to_lowercase()).collect();
     all.own.games.retain(|game| !by_name(&game.name) && !catalog.facts_of(game).is_some_and(|facts| facts.adult));
@@ -157,6 +201,14 @@ fn for_the_family(all: &mut Everything, library: &[InstalledApp], catalog: &Cata
             return false;
         }
         game.copies.retain(|copy| copy.installed || !catalog.parental.nobody_vouches_for(&copy.id));
+        !game.copies.is_empty()
+    });
+    let only_owned = |copy: &Copy| !copy.installed && copy.id.source == SourceKind::Itch;
+    let owned = all.games.iter().flat_map(|game| &game.copies).filter(|copy| only_owned(copy));
+    let owned: Vec<AppId> = owned.map(|copy| copy.id.clone()).collect();
+    let harmless = harmless_at_itch(&owned, places.cache, catalog, going);
+    all.games.retain_mut(|game| {
+        game.copies.retain(|copy| !only_owned(copy) || harmless.contains(&copy.id));
         !game.copies.is_empty()
     });
 }
@@ -196,8 +248,7 @@ fn with_places_here<T>(
     here: &Here,
     then: impl FnOnce(&Places) -> T,
 ) -> T {
-    let made_up = catalog.is_made_up();
-    let roots = if made_up { Vec::new() } else { steam::roots(catalog.platform.os) };
+    let roots = steam::roots(catalog.platform.os);
     let steamid = library.steam.as_ref().map(|account| account.steamid.clone()).filter(|id| !id.is_empty());
     let installed = library.library.iter().filter_map(|app| app.path.as_ref()).map(PathBuf::from).collect();
     let theirs = elsewhere::offered_on(catalog.platform.os).then(|| elsewhere::Places {
@@ -380,6 +431,10 @@ mod tests {
                 url if url.starts_with("https://api.gog.com/") => {
                     Ok(r#"[{"id":9,"title":"Glasswing: Definitive Edition","game_type":"game","images":{"logo2x":"//images-1.gog-statics.com/a.jpg"}}]"#.into())
                 }
+                // One of itch.io's games: what its page says of it.
+                "https://a.itch.io/moss/data.json" => Ok(r#"{"id":5,"title":"Moss","tags":["cozy"]}"#.into()),
+                "https://a.itch.io/ember/data.json" => Ok(r#"{"id":6,"title":"Ember","tags":["adult"]}"#.into()),
+                "https://a.itch.io/dune/data.json" => Err(Error::Status { code: 503, url: url.into() }),
                 _ => Err(Error::NotFound(url.into())),
             }
         }
@@ -532,7 +587,9 @@ mod tests {
     }
 
     fn catalog(stores: std::sync::Arc<Stores>) -> Catalog {
-        Catalog::new(Platform::preset("linux-x64-debian").unwrap(), stores, Default::default())
+        let platform = Platform::preset("linux-x64-debian").unwrap();
+        let itch = crumpet_fetch::source::itch::Itch::new(stores.clone(), &platform);
+        Catalog::with_sources(platform, stores, vec![std::sync::Arc::new(itch)], Default::default())
     }
 
     #[test]
@@ -553,16 +610,55 @@ mod tests {
     #[test]
     fn family_mode_leaves_out_what_is_known_to_be_for_adults() {
         let home = Home::new("family");
+        // (What is known of the first says it is for adults, which its name does not.)
+        for name in ["snes/Super Big 2.sfc", "Hentai Quest.iso", "Anything.iso"] {
+            std::fs::write(home.root.join("own").join(name), "x").unwrap();
+        }
         let mut catalog = catalog(Default::default());
+        let own = home.everything(&catalog, true).own;
+        assert_eq!((own.games.len(), own.unknown.len()), (3, 2));
         catalog.parental = Policy { family_mode: true, ..Policy::default() };
         assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Moss", "Orchard"]);
-        assert_eq!(home.everything(&catalog, true).own.games.len(), 1);
+        let own = home.everything(&catalog, true).own;
+        assert_eq!((own.games.len(), own.unknown), (1, vec![home.root.join("own/Anything.iso")]));
         // A client that finds out for itself, or covers them, has them all.
         let all = home.with_places(|places| found(places, &catalog, &|| true));
-        assert_eq!((joined(all.copies).len(), all.own.games.len()), (7, 2));
+        assert_eq!((joined(all.copies).len(), all.own.games.len()), (8, 3));
         // Nobody says for whom Moss is. Kite is here already.
         catalog.parental.up_to_age = Some(12);
         assert_eq!(home.names(&catalog, true), ["Glasswing", "Kite", "Lantern Reach", "Orchard"]);
+    }
+
+    /// As in itch.io's own lists: only once its page was read is one known not to be.
+    #[test]
+    fn family_mode_shows_what_is_owned_at_itch_once_its_page_says_nothing_of_adults() {
+        let mut home = Home::new("family-itch");
+        for (key, title) in [("a/ember", "Ember"), ("a/dune", "Dune"), ("a/gone", "Gone")] {
+            let one = crumpet_fetch::account::ItchGame { key: key.into(), title: title.into(), ..Default::default() };
+            home.itch.owned.push(one);
+        }
+        let stores = std::sync::Arc::new(Stores::default());
+        let mut catalog = catalog(stores.clone());
+        catalog.disabled = vec![SourceKind::Steam, SourceKind::Epic, SourceKind::Retro];
+        assert_eq!(home.names(&catalog, false), ["Dune", "Ember", "Gone", "Kite", "Moss", "Velvet Room"]);
+        catalog.parental = Policy { family_mode: true, ..Policy::default() };
+        assert_eq!(home.names(&catalog, false), ["Kite"], "nobody was asked yet");
+        // (Dune's did not answer now, and Gone's is no more.)
+        assert_eq!(home.names(&catalog, true), ["Kite", "Moss"]);
+        // Kept, and only what did not answer is asked for again.
+        assert_eq!(home.names(&catalog, false), ["Kite", "Moss"]);
+        let asked = stores.0.load(Ordering::SeqCst);
+        assert_eq!(home.names(&catalog, true), ["Kite", "Moss"]);
+        assert_eq!(stores.0.load(Ordering::SeqCst), asked + 1);
+        // One that is here stays, whatever its page says: it is updated and removed there.
+        let ember = AppId::new(SourceKind::Itch, "a/ember");
+        let ember = crumpet_fetch::model::AppSummary::new(ember, "Ember".to_string());
+        let mut ember = InstalledApp::new(&ember, "latest", "", "", 1);
+        ember.path = Some(home.root.display().to_string());
+        home.library.push(ember);
+        assert_eq!(home.names(&catalog, false), ["Ember", "Kite", "Moss"]);
+        forget(&home.root.join("cache"), SourceKind::Itch);
+        assert_eq!(home.names(&catalog, false), ["Ember", "Kite"], "signed out, nothing of the account is kept");
     }
 
     /// The demo's own, and nothing of the folders, programs and Steam that are here.

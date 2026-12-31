@@ -32,6 +32,8 @@
 //! [Run against made-up archives and a stand-in for Proton. No real file of itch.io's has been
 //! fetched or unpacked: that takes an account.]
 
+use super::carried::Brought;
+use super::gog::Kept;
 use super::{Dirs, ForApp, Outcome};
 use crumpet_fetch::account::ItchDownload;
 use crumpet_fetch::error::{Error, Result};
@@ -262,13 +264,13 @@ impl Setting<'_> {
         let _ = std::fs::remove_dir_all(&fresh);
         std::fs::create_dir_all(&fresh)?;
         let start = match crumpet_fetch::source::itch::unpacks(&name) {
-            true => unpack(staged, &name, &fresh, MOST, progress).and_then(|()| {
+            true => unpack(staged, &name, &fresh, MOST, progress).and_then(|brought| {
                 match start_in(&fresh, self.os, self.id) {
                     // Put over one that can be started, it would leave nothing that can.
                     None if self.older || start_in(&into, self.os, self.id).is_some() => {
                         Err(crate::said::nothing_starts_it())
                     }
-                    start => Ok(start),
+                    start => Ok((start, brought)),
                 }
             }),
             // One program that is the whole game, or its installer.
@@ -276,11 +278,13 @@ impl Setting<'_> {
                 starts(&fresh.join(&name), self.os).ok_or_else(|| {
                     Error::Unsupported("What itch.io sent is not a program for this system.".to_string())
                 })?;
-                Ok(Some(Start { program: PathBuf::from(&name), words: Vec::new() }))
+                let mut brought = Brought::default();
+                brought.add_read(&fresh.join(&name))?;
+                Ok((Some(Start { program: PathBuf::from(&name), words: Vec::new() }), brought))
             }),
         };
-        let start = match start {
-            Ok(start) => start,
+        let (start, brought) = match start {
+            Ok(whole) => whole,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&fresh);
                 // (Nothing else is in it where the game was never here.)
@@ -298,18 +302,19 @@ impl Setting<'_> {
             // (Begun, perhaps, while this was fetched.)
             let launcher = match is_running(self.home) {
                 true => Err(crate::said::close_the_game_first()),
-                false => self.install(runner, start, &fresh, &into, progress),
+                false => self.install(runner, start, (&fresh, brought), &into, progress),
             };
             let _ = std::fs::remove_dir_all(&fresh);
-            return Ok(done("Fetched from itch.io and set up to run through Proton.", &launcher?, true));
+            let (launcher, kept) = launcher?;
+            return Ok(done(&kept.said("Fetched from itch.io and set up to run through Proton."), &launcher, true));
         }
         // What was there is replaced only now that the new one is whole.
-        self.put_in_place(&fresh, &into, start.as_ref())?;
+        let kept = self.put_in_place(&fresh, &into, brought, start.as_ref())?;
         let Some(start) = start else {
             super::journal::note("Nothing in it looks like what starts it."); // (not shown)
             let _ = (self.open)(&into);
             return Ok(done(
-                "Unpacked, but nothing in it says what starts the game. Its folder is open.",
+                &kept.said("Unpacked, but nothing in it says what starts the game. Its folder is open."),
                 &into,
                 false,
             ));
@@ -321,19 +326,25 @@ impl Setting<'_> {
                 std::fs::create_dir_all(self.home.join("prefix"))?; // (not shown)
                 let from = program.parent();
                 let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &start.words, from)?;
-                Ok(done("Fetched from itch.io and set up to run through Proton.", &launcher, true))
+                Ok(done(&kept.said("Fetched from itch.io and set up to run through Proton."), &launcher, true))
             }
             (None, Os::Windows) if installer => {
                 (self.open)(&program)?;
-                Ok(done("Fetched from itch.io. Its installer is open: follow it to finish.", &program, false))
+                Ok(done(
+                    &kept.said("Fetched from itch.io. Its installer is open: follow it to finish."),
+                    &program,
+                    false,
+                ))
             }
             // (Windows starts a program from the folder it lies in. The words its maker wants
             // it told are not passed on there.)
-            (None, Os::Windows) => Ok(done("Fetched from itch.io into your Applications folder.", &program, true)),
+            (None, Os::Windows) => {
+                Ok(done(&kept.said("Fetched from itch.io into your Applications folder."), &program, true))
+            }
             (None, _) => {
                 may_run(&program)?;
                 let launcher = write_start(self.home, &program, &start.words)?;
-                Ok(done("Fetched from itch.io into your Applications folder.", &launcher, true))
+                Ok(done(&kept.said("Fetched from itch.io into your Applications folder."), &launcher, true))
             }
         }
     }
@@ -341,9 +352,9 @@ impl Setting<'_> {
 
 impl Setting<'_> {
     /// Put the new version, which `start` starts, in place of the one that is in `into`.
-    fn put_in_place(&self, fresh: &Path, into: &Path, start: Option<&Start>) -> Result<()> {
+    fn put_in_place(&self, fresh: &Path, into: &Path, brought: Brought, start: Option<&Start>) -> Result<Kept> {
         let before = self.before.and_then(|program| program.strip_prefix(into).ok());
-        super::gog::put_in_place(fresh, into, &|folder| {
+        super::gog::put_in_place(fresh, into, brought, &|folder| {
             if folder == fresh {
                 return start.map(|start| start.program.clone());
             }
@@ -358,10 +369,10 @@ impl Setting<'_> {
         &self,
         runner: &Path,
         start: &Start,
-        fresh: &Path,
+        (fresh, brought): (&Path, Brought),
         into: &Path,
         progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-    ) -> Result<PathBuf> {
+    ) -> Result<(PathBuf, Kept)> {
         let (installer, url) = (fresh.join(&start.program), &self.asset.url);
         let started = crate::winrun::launcher_of(self.home);
         let was = std::fs::read(&started).ok();
@@ -371,21 +382,24 @@ impl Setting<'_> {
         // it alone was put beside its Windows: it is started where its own files are.
         let alone = self.home.join(installer.file_name().unwrap_or_default());
         if crate::winrun::started_by(self.home).as_ref() != Some(&alone) {
-            return Ok(launcher);
+            return Ok((launcher, Kept::default()));
         }
         let words: Vec<String> = crate::winrun::launcher_words(self.home).into_iter().skip(2).collect();
-        if let Err(e) = self.put_in_place(fresh, into, Some(start)) {
-            // The one from before is there still, and is what is started again.
-            if let Some(was) = was {
-                std::fs::write(&started, was)?;
-                let _ = std::fs::remove_file(alone);
+        let kept = match self.put_in_place(fresh, into, brought, Some(start)) {
+            Ok(kept) => kept,
+            Err(e) => {
+                // The one from before is there still, and is what is started again.
+                if let Some(was) = was {
+                    std::fs::write(&started, was)?;
+                    let _ = std::fs::remove_file(alone);
+                }
+                return Err(e);
             }
-            return Err(e);
-        }
+        };
         let program = into.join(&start.program);
         let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &words, program.parent())?;
         let _ = std::fs::remove_file(alone);
-        Ok(launcher)
+        Ok((launcher, kept))
     }
 }
 
@@ -459,6 +473,8 @@ struct Unpacking<'a> {
     fresh: &'a Path,
     /// Made last, when every file is in its place: see `gog::make_links`.
     links: Vec<(PathBuf, String)>,
+    /// What files that were: see `carried`.
+    brought: Brought,
     written: u64,
     files: usize,
     most: Most,
@@ -519,6 +535,7 @@ impl Unpacking<'_> {
         let mut out = std::fs::File::create(&dest)?;
         let mut piece = vec![0u8; 256 * 1024];
         let mut start: Vec<u8> = Vec::new();
+        let mut sum = flate2::Crc::new();
         loop {
             let read = from.read(&mut piece).map_err(|_| cannot_unpack())?;
             if read == 0 {
@@ -532,10 +549,13 @@ impl Unpacking<'_> {
                 return Err(cannot_unpack());
             }
             out.write_all(&piece[..read])?;
+            sum.update(&piece[..read]);
             if !(self.progress)(self.written, None) {
                 return Err(Error::Cancelled);
             }
         }
+        drop(out);
+        self.brought.add(&dest, sum.sum())?;
         // Many of these archives are packed on Windows, which has no mark for a program: one
         // is told by how it begins, since a game may start others of its own.
         if marked || start == *b"\x7fELF" || start.starts_with(b"#!") {
@@ -551,16 +571,18 @@ impl Unpacking<'_> {
     }
 }
 
-/// Take an archive (one `source::itch::unpacks` knows the name of) out into `fresh`.
+/// Take an archive (one `source::itch::unpacks` knows the name of) out into `fresh`, and say
+/// what files that were.
 fn unpack(
     archive: &Path,
     name: &str,
     fresh: &Path,
     most: Most,
     progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
-) -> Result<()> {
+) -> Result<Brought> {
     let name = name.to_ascii_lowercase();
-    let mut to = Unpacking { fresh, links: Vec::new(), written: 0, files: 0, most, progress };
+    let mut to =
+        Unpacking { fresh, links: Vec::new(), brought: Brought::default(), written: 0, files: 0, most, progress };
     let file = std::fs::File::open(archive)?;
     if name.ends_with(".zip") {
         unzip(file, &mut to)?;
@@ -577,7 +599,8 @@ fn unpack(
         untar(packed, &mut to)?;
     }
     let links = std::mem::take(&mut to.links);
-    super::gog::make_links(fresh, links)
+    super::gog::make_links(fresh, links)?;
+    Ok(to.brought)
 }
 
 /// A `.bz2` that is several of them one after another, as programs write it that pack on

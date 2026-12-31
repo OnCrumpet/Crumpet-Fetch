@@ -585,8 +585,11 @@ impl Catalog {
         // and what a search or a page asks for seldom changes sooner.
         let http = CachedHttp::new(NetHttp::new(github_token), cache_dir.join("http"), Duration::from_secs(60 * 60));
         // (Apart: it looks at every answer kept, some thousands after a while.)
-        let answers = cache_dir.join("http");
-        std::thread::spawn(move || crate::http::forget_older_than(&answers, Duration::from_secs(30 * 24 * 60 * 60)));
+        let cache = cache_dir.clone();
+        std::thread::spawn(move || {
+            crate::http::forget_older_than(&cache.join("http"), Duration::from_secs(30 * 24 * 60 * 60));
+            crate::withdrawn::forget(&cache);
+        });
         let mut catalog = Catalog::new(platform.clone(), Arc::new(http), Index::bundled());
         // The repositories this machine's own package manager is set up for come first:
         // they are maintained, signed and kept up to date by the distribution.
@@ -1022,6 +1025,16 @@ impl Catalog {
             }
             false if self.platform.os != places.os => found(),
             false => crate::elsewhere::look(places),
+        }
+    }
+
+    /// Does its own page say that this is for adults, or say nothing of it? `None` where that
+    /// did not answer now. For what an account owns, of which no list says it. Asks the source.
+    pub fn page_is_for_adults(&self, id: &AppId) -> Option<bool> {
+        match self.source(id.source).ok()?.summary(&id.key) {
+            Ok(app) => Some(app.adult || app.restricted),
+            Err(Error::NotFound(_)) => Some(true),
+            Err(_) => None,
         }
     }
 

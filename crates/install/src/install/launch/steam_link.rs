@@ -3,14 +3,19 @@
 
 use crumpet_fetch::error::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static WAITING: AtomicBool = AtomicBool::new(false);
+/// The Steams that are waited for, each by the folders of its signs.
+static WAITING: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
+
+fn waited_for() -> std::sync::MutexGuard<'static, Vec<Vec<PathBuf>>> {
+    WAITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Is Steam being waited for, to hand it an address once it is ready?
 pub fn waiting() -> bool {
-    WAITING.load(Ordering::SeqCst)
+    !waited_for().is_empty()
 }
 
 /// Where Steam keeps its signs: its own folder, the Flatpak's, and the Snap's.
@@ -272,15 +277,20 @@ fn ask_and_ask_again(
     }
     let since = std::time::SystemTime::now();
     ask()?;
-    if WAITING.swap(true, Ordering::SeqCst) {
-        return Ok(());
+    // (Another Steam that is starting is no reason not to wait for this one.)
+    {
+        let mut waited_for = waited_for();
+        if waited_for.contains(&homes) {
+            return Ok(());
+        }
+        waited_for.push(homes.clone());
     }
     std::thread::spawn(move || {
         if wait_ready(&homes, Some(since), PAUSES.0, Duration::from_secs(90)) {
             std::thread::sleep(PAUSES.1);
             let _ = again();
         }
-        WAITING.store(false, Ordering::SeqCst);
+        waited_for().retain(|others| *others != homes);
     });
     Ok(())
 }

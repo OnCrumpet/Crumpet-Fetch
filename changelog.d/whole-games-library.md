@@ -1,6 +1,9 @@
 - `my_games::everything_here` gives the whole library of games in one call: owned at the stores,
   installed, the person's own console games and those of other launchers, each game once. It
-  goes by the switches (`Catalog::disabled`) and by what Family mode knows. It reads many files,
+  goes by the switches (`Catalog::disabled`) and by what Family mode knows: there a game owned at
+  itch.io and not installed is shown once its page was asked and does not say it is for adults,
+  which is kept (`my_games::forget` with `SourceKind::Itch` when the person signs out; one is
+  asked with `Catalog::page_is_for_adults`). It reads many files,
   so call it away from the thread that draws. `my_games::everything` is the same for places
   handed in, for which `my_games::Places` has the new fields `own`, `retroarch` and `elsewhere`.
 - `my_games::found_here` (and `found`) gives every copy of them before the same games are made one,

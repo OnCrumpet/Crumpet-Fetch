@@ -240,6 +240,9 @@ pub enum Ask {
     Address(String),
     /// By words it is started with.
     Words(Vec<String>),
+    /// It is not: a made-up game of the demo's, whose number may be that of one of the
+    /// person's own.
+    Nothing,
 }
 
 /// The program that installed a copy of a game and starts it.
@@ -495,9 +498,14 @@ fn gone(places: &Places, through: &Through) -> Told {
 
 fn how(places: &Places, through: &Through) -> Option<Start> {
     let launcher = through.launcher;
+    if through.ask == Ask::Nothing {
+        // (Does nothing, wherever there is one, as the demo's console games.)
+        return Some(Start::Program { program: PathBuf::from("true"), args: Vec::new(), folder: None });
+    }
     let words = || match &through.ask {
         Ask::Address(address) => vec![address.clone()],
         Ask::Words(words) => words.clone(),
+        Ask::Nothing => Vec::new(),
     };
     let run = |program: PathBuf| Some(Start::Program { program, args: words(), folder: None });
     let from_flathub =
@@ -544,8 +552,8 @@ fn how(places: &Places, through: &Through) -> Option<Start> {
         let (bundle, inside) = places.bundle(launcher)?;
         return match (inside, &through.ask) {
             (_, Ask::Address(address)) => Some(Start::Address(address.clone())),
-            (Some(program), Ask::Words(_)) => run(bundle.join("Contents/MacOS").join(program)), // (not shown)
-            (None, Ask::Words(_)) => None,
+            (Some(program), _) => run(bundle.join("Contents/MacOS").join(program)), // (not shown)
+            (None, _) => None,
         };
     }
     if let Some(program) = places.on_path(launcher.programs()) {

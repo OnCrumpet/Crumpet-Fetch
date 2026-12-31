@@ -342,19 +342,18 @@ pub(crate) fn start(game: &Found, whole_screen: bool) -> std::result::Result<Sta
 
 /// The games two other launchers have in the demo.
 pub fn games_elsewhere() -> Vec<Copy> {
-    let one = |launcher: Launcher, key: &str, name: &str, ask: Ask, hours: u64| {
+    let one = |launcher: Launcher, key: &str, name: &str, hours: u64| {
         let mut copy = Copy::new(SourceKind::Elsewhere, format!("{}/{key}", launcher.word()), name);
         (copy.installed, copy.played) = (true, hours * 3600);
         copy.last = if hours > 0 { crate::library::now_unix().saturating_sub(hours * 86_400) } else { 0 };
         copy.icon = format!("https://demo.example/{key}/icon.png");
-        copy.through = Some(Through::new(launcher, ask));
+        copy.through = Some(Through::new(launcher, Ask::Nothing));
         copy
     };
-    let heroic = |app: &str| Ask::Address(format!("heroic://launch/sideload/{app}")); // (not shown)
     vec![
-        one(Launcher::Heroic, "windmill-line", "Windmill Line", heroic("windmill-line"), 6),
-        one(Launcher::Heroic, "copperfin", "Copperfin", heroic("copperfin"), 0),
-        one(Launcher::Lutris, "12", "Night Post", Ask::Words(vec!["lutris:rungameid/12".to_string()]), 31),
+        one(Launcher::Heroic, "windmill-line", "Windmill Line", 6),
+        one(Launcher::Heroic, "copperfin", "Copperfin", 0),
+        one(Launcher::Lutris, "12", "Night Post", 31),
     ]
 }
 
