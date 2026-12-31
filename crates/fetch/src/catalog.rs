@@ -752,6 +752,14 @@ impl Catalog {
         self.built_in = crate::built_in::found(&self.platform, menu);
     }
 
+    /// Go without these sources altogether, as if there were no such thing: for an app that
+    /// has nothing to show for what they find. One the person switched off is another matter
+    /// ([`Catalog::disabled`]): it is known to be there and not to have been asked, so that an
+    /// app nobody else has is not said to be nowhere.
+    pub fn leave_out(&mut self, kinds: &[SourceKind]) {
+        self.sources.retain(|source| !kinds.contains(&source.kind()));
+    }
+
     /// Look for the Mac apps that say where their own newer versions are in this folder, and
     /// in no other: a made-up device's own, for a demonstration and for tests.
     pub fn look_for_mac_apps(&mut self, folder: &std::path::Path) {
@@ -4596,6 +4604,10 @@ mod tests {
         catalog.disabled = [SourceKind::Winget].into_iter().collect();
         assert_eq!(catalog.search("davinci resolve").absent, None);
         assert_eq!(catalog.search("waze").absent, None);
+        // Not so of one the app goes without: there is nobody left to hear.
+        catalog.leave_out(&[SourceKind::Winget]);
+        assert_eq!(catalog.available_sources(), [SourceKind::Recipe]);
+        assert!(catalog.search("davinci resolve").absent.is_some());
         // What a store has for another processor is there, if not for this one.
         let arm = |id: &'static str| {
             with(vec![answers(SourceKind::Steam), Arc::new(Slow(SourceKind::Winget, id, std::time::Duration::ZERO))])
