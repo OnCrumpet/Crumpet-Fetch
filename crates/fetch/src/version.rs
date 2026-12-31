@@ -250,26 +250,33 @@ pub fn of_upload(called: &str, day: &str) -> String {
     }
 }
 
+/// What [`of_upload`] put together: what the file is called, and the day.
+fn parts_of_upload(version: &str) -> (&str, Option<&str>) {
+    let version = version.trim();
+    let is_day = |text: &str| {
+        text.len() == 10
+            && text.bytes().enumerate().all(|(at, b)| if matches!(at, 4 | 7) { b == b'-' } else { b.is_ascii_digit() })
+    };
+    match version.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
+        Some((called, day)) if is_day(day) => (called, Some(day)),
+        _ if is_day(version) => ("", Some(version)),
+        _ => (version, None),
+    }
+}
+
+/// The number its maker gave a file on itch.io, to compare with another store's: a day, or the
+/// number itch.io itself counts by, says nothing beside "1.4".
+pub fn makers_number(version: &str) -> Option<&str> {
+    let (called, _) = parts_of_upload(version);
+    let number = called.strip_prefix(['v', 'V']).unwrap_or(called);
+    number.starts_with(|first: char| first.is_ascii_digit()).then_some(called)
+}
+
 /// Is this file of itch.io's newer than that one? By the day each was put up: what makers call
 /// them changes from one kind of name to another ("build 12", then "1.0"), and says no order
 /// then. The same words are the same file.
 fn newer_upload(offered: &str, installed: &str) -> bool {
-    fn parts(version: &str) -> (&str, Option<&str>) {
-        let version = version.trim();
-        let is_day = |text: &str| {
-            text.len() == 10
-                && text
-                    .bytes()
-                    .enumerate()
-                    .all(|(at, b)| if matches!(at, 4 | 7) { b == b'-' } else { b.is_ascii_digit() })
-        };
-        match version.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
-            Some((called, day)) if is_day(day) => (called, Some(day)),
-            _ if is_day(version) => ("", Some(version)),
-            _ => (version, None),
-        }
-    }
-    let ((new, new_day), (old, old_day)) = (parts(offered), parts(installed));
+    let ((new, new_day), (old, old_day)) = (parts_of_upload(offered), parts_of_upload(installed));
     match (new_day, old_day) {
         (Some(new_day), Some(old_day)) if new_day != old_day => return new_day > old_day,
         _ if new == old => return false,
