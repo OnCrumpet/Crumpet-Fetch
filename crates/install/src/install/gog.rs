@@ -30,7 +30,7 @@
 //! then plays was not looked at.]
 
 use super::carried::{carry_over, is_there, step, Brought, Carried, Version};
-use super::carried::{hold_the_start, let_it_start, Theirs};
+use super::carried::{hold_the_start, keep_shut, let_it_start, Theirs};
 use super::carried::{is_empty, is_written_down, name_before, sync_all_in, sync_names_beside, write_down};
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
@@ -888,8 +888,31 @@ pub(super) fn put_in_place(
     brought: Brought,
     starts: &dyn Fn(&Path) -> Option<PathBuf>,
 ) -> Result<Kept> {
+    put_in(fresh, into, brought, starts, true)
+}
+
+/// The same for a game that nothing in its own folder starts, but a script beside that. Whoever
+/// asks holds the script until this is done, and has asked whether the game runs since. On
+/// Windows, where the program itself is started, that is held here.
+pub(super) fn put_in_place_held(
+    fresh: &Path,
+    into: &Path,
+    brought: Brought,
+    starts: &dyn Fn(&Path) -> Option<PathBuf>,
+) -> Result<Kept> {
+    put_in(fresh, into, brought, starts, false)
+}
+
+/// (`by_script`: `start.sh` in its folder starts it.)
+fn put_in(
+    fresh: &Path,
+    into: &Path,
+    brought: Brought,
+    starts: &dyn Fn(&Path) -> Option<PathBuf>,
+    by_script: bool,
+) -> Result<Kept> {
     let mut kept = Kept::default();
-    let placed = place(fresh, into, brought, starts, &mut kept);
+    let placed = place(fresh, into, brought, starts, by_script, &mut kept);
     // (What was found at one step may have been moved on, or be found again, at the next.)
     for paths in [&mut kept.beside, &mut kept.parts, &mut kept.used] {
         paths.sort_by_key(|path| {
@@ -919,9 +942,16 @@ fn place(
     into: &Path,
     brought: Brought,
     starts: &dyn Fn(&Path) -> Option<PathBuf>,
+    by_script: bool,
     kept: &mut Kept,
 ) -> Result<()> {
     let coming = starts(fresh);
+    let hold = |game: &Path| if by_script { hold_the_start(game) } else { Ok(()) };
+    let let_go = |game: &Path| if by_script { let_it_start(game) } else { Ok(()) };
+    let shut = |program: Option<&PathBuf>| match program.filter(|_| !by_script) {
+        Some(program) => keep_shut(&into.join(program)),
+        None => Ok(None),
+    };
     let (old, finished) = (into.with_extension("replaced"), into.with_extension("finished"));
     let delete = |old: &Path| {
         // (Nothing starts there any more. Whatever it is, it is not deleted under it.)
@@ -971,10 +1001,12 @@ fn place(
     let was_there = is_there(into);
     let aside = set_aside(into);
     // Nor is this one started while what was set aside comes back into it.
+    let mut held = None;
     if was_there && !aside.is_empty() {
-        hold_the_start(into)?;
+        hold(into)?;
+        held = shut(starts(into).as_ref()).map_err(|_| crate::said::close_the_game_first())?;
         if in_use(into) {
-            let_it_start(into)?;
+            let_go(into)?;
             return Err(crate::said::close_the_game_first());
         }
         step();
@@ -996,12 +1028,13 @@ fn place(
         left.push(stays);
     }
     // (Also where an update was cut short before it came to this.)
-    let_it_start(into)?;
+    let_go(into)?;
+    drop(held);
     step();
     // In the new one's folder before that is in its place: from then on the person may play.
     brought.write_with(into, fresh)?;
     if was_there || !aside.is_empty() {
-        hold_the_start(fresh)?;
+        hold(fresh)?;
     }
     step();
     let was = starts(into).filter(|_| was_there);
@@ -1022,6 +1055,8 @@ fn place(
         }
         return Err(e.into());
     }
+    // (Only just there, it runs only if somebody was very quick.)
+    let held = shut(coming.as_ref());
     let _ = sync_names_beside(into);
     step();
     // Deleted only once everything of the person's is out of it: what could not
@@ -1036,7 +1071,8 @@ fn place(
     }
     step();
     // (Where that fails, what stands in for it starts the game.)
-    if let Err(e) = let_it_start(into) {
+    drop(held);
+    if let Err(e) = let_go(into) {
         let held = "What starts the game has not its own name yet"; // (not shown)
         super::journal::note(format!("{held}: {e}"));
     }

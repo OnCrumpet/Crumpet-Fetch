@@ -815,12 +815,16 @@ fn name_behind(own: &OsStr, behind: &str, number: u32) -> OsString {
 /// into. Nobody has the turn at the game any more where that was cut short: it starts then, as
 /// a game does that was never updated, and the next update brings the rest. It starts too where
 /// nobody can say who has the turn.
-const STAND_IN: &str = r#"#!/bin/sh
+///
+/// `turns` are the places the lock can be beside, and `other` is a line for what else may have to
+/// be started, both as a shell reads them.
+pub(super) fn stand_in(turns: &str, other: &str) -> String {
+    format!(
+        r#"#!/bin/sh
 # Crumpet is moving what was saved into this version of the game, and holds the lock beside
-# this folder until it has. What starts the game is .crumpet-start until then.
+# its folder until it has. What starts the game is .crumpet-start until then.
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
-# (The folder can be a link to another disk, and there can be a link to the folder.)
-for game in "$here" "$(cd -- "$here" && pwd -P)"; do
+for game in {turns}; do
     [ -e "$game.lock" ] || continue
     flock -n "$game.lock" true 2>/dev/null
     if [ $? -eq 1 ]; then
@@ -828,8 +832,14 @@ for game in "$here" "$(cd -- "$here" && pwd -P)"; do
         exit 1
     fi
 done
-exec "$here/.crumpet-start" "$@"
-"#; // (not shown)
+{other}exec "$here/.crumpet-start" "$@"
+"# // (not shown)
+    )
+}
+
+/// The lock is beside the folder that `start.sh` is in. (The folder can be a link to another
+/// disk, and there can be a link to the folder.)
+const BESIDE_IT: &str = r#""$here" "$(cd -- "$here" && pwd -P)""#; // (not shown)
 
 /// (Also one that another version of Crumpet worded: taken for the start itself, it would take
 /// the place of that.)
@@ -837,15 +847,31 @@ fn is_stand_in(start: &Path) -> std::io::Result<bool> {
     Ok(String::from_utf8_lossy(&std::fs::read(start)?).contains(START_HELD))
 }
 
+/// What the script `start` starts the game by now: the file it is held in, where something else
+/// stands in for it.
+pub(super) fn held_of(start: &Path) -> Option<PathBuf> {
+    let held = start.with_file_name(START_HELD);
+    (is_file(&held) && is_file(start) && is_stand_in(start).ok()?).then_some(held)
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file())
+}
+
 /// Let nobody start the version in this folder until `let_it_start`. There is always something
 /// that starts it, whenever this is cut short.
 pub(super) fn hold_the_start(game: &Path) -> std::io::Result<()> {
-    let (start, held, coming) = (game.join(START), game.join(START_HELD), game.join(START_COMING));
-    let is_file = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|there| there.is_file());
-    if !is_file(&start) || (is_file(&held) && is_stand_in(&start)?) {
+    hold(&game.join(START), &stand_in(BESIDE_IT, ""))
+}
+
+/// The same for a game that the script `start` starts, wherever that is: `instead` stands in for
+/// it.
+pub(super) fn hold(start: &Path, instead: &str) -> std::io::Result<()> {
+    let (held, coming) = (start.with_file_name(START_HELD), start.with_file_name(START_COMING));
+    if !is_file(start) || held_of(start).is_some() {
         return Ok(());
     }
-    let there = std::fs::metadata(&start)?;
+    let there = std::fs::metadata(start)?;
     let put = |text: &[u8], to: &Path| {
         let _ = std::fs::remove_file(&coming);
         let mut file = std::fs::File::create_new(&coming)?;
@@ -854,24 +880,56 @@ pub(super) fn hold_the_start(game: &Path) -> std::io::Result<()> {
         file.set_permissions(there.permissions())?;
         file.set_modified(there.modified()?)?;
         file.sync_all()?;
+        // (Linux starts nothing that is open for writing.)
+        drop(file);
         std::fs::rename(&coming, to)?;
         sync_names_beside(to)?;
         step();
         Ok::<(), std::io::Error>(())
     };
-    put(&std::fs::read(&start)?, &held)?;
-    put(STAND_IN.as_bytes(), &start)
+    put(&std::fs::read(start)?, &held)?;
+    put(instead.as_bytes(), start)
 }
 
 /// Everything is in the game's folder: what starts it has its own name again.
 pub(super) fn let_it_start(game: &Path) -> std::io::Result<()> {
-    let _ = std::fs::remove_file(game.join(START_COMING));
-    let held = game.join(START_HELD);
-    if !std::fs::symlink_metadata(&held).is_ok_and(|there| there.is_file()) {
-        return Ok(());
+    let_go(&game.join(START))
+}
+
+/// The same for the script `start`.
+pub(super) fn let_go(start: &Path) -> std::io::Result<()> {
+    let held = start.with_file_name(START_HELD);
+    if is_file(&held) {
+        std::fs::rename(held, start)?;
+        sync_names_beside(start)?;
     }
-    std::fs::rename(held, game.join(START))?;
-    sync_names_beside(&game.join(START))
+    nothing_is_held(start);
+    Ok(())
+}
+
+/// Take away what holding `start` leaves beside it, where that starts the game itself again.
+pub(super) fn nothing_is_held(start: &Path) {
+    for left in [START_COMING, START_HELD] {
+        let _ = std::fs::remove_file(start.with_file_name(left));
+    }
+}
+
+/// The same for a program that is started as it is, on Windows: while this file is open nobody
+/// else can open it, nor start it. (It is let go of however Crumpet ends.) An error where it runs.
+#[cfg(windows)]
+pub(super) fn keep_shut(program: &Path) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const IN_USE: i32 = 32;
+    // (Writing to it is asked for, which Windows allows of no program that runs.)
+    match std::fs::File::options().read(true).write(true).share_mode(0).open(program) {
+        Err(e) if e.raw_os_error() == Some(IN_USE) => Err(e),
+        opened => Ok(opened.ok()),
+    }
+}
+
+#[cfg(not(windows))]
+pub(super) fn keep_shut(_program: &Path) -> std::io::Result<Option<std::fs::File>> {
+    Ok(None)
 }
 
 fn came_with(file: &Path) -> bool {
@@ -1094,7 +1152,7 @@ fn synced(_folder: &Path) {}
 use std::fs::rename as rename_on_one_disk;
 
 #[cfg(test)]
-pub(super) use tests::{rename_on_one_disk, step, synced};
+pub(super) use tests::{on_two_disks, rename_on_one_disk, step, synced, then};
 
 #[cfg(test)]
 mod tests;

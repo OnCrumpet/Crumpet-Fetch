@@ -29,6 +29,15 @@ fn is_synced(folder: &Path, name: &str) -> bool {
     })
 }
 
+/// For tests of what is put in place elsewhere: what happens after so many steps, or nothing.
+pub(in crate::install) fn then(happening: Option<(u32, Happening)>) {
+    THEN.set(happening);
+}
+
+pub(in crate::install) fn on_two_disks(are: bool) {
+    ON_TWO_DISKS.set(are);
+}
+
 pub(in crate::install) fn step() {
     let now = THEN.with_borrow_mut(|then| match then.take() {
         Some((0, happening)) => Some(happening),
@@ -1129,6 +1138,7 @@ fn the_version_that_is_there_is_not_started_while_saves_come_back_into_it() {
 #[test]
 fn what_starts_a_game_is_never_gone() {
     let place = Place::new("never-gone");
+    let stands_in = stand_in(BESIDE_IT, "");
     let holds = |after: u32| {
         THEN.set(Some((after, Box::new(|| std::panic::resume_unwind(Box::new(()))))));
         let game = place.game();
@@ -1141,9 +1151,9 @@ fn what_starts_a_game_is_never_gone() {
         for after in [one, two] {
             holds(after);
             let what = [place.read("start.sh"), place.read(START_HELD)];
-            assert!(what[0] == "one" || (what[0] == STAND_IN && what[1] == "one"), "{one} {two} {what:?}");
+            assert!(what[0] == "one" || (what[0] == stands_in && what[1] == "one"), "{one} {two} {what:?}");
         }
-        if place.read("start.sh") == STAND_IN {
+        if place.read("start.sh") == stands_in {
             write(&place.game().join("start.sh"), "exec ./.crumpet-start, as another version says it");
             holds(9);
         }

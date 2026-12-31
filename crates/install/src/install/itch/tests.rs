@@ -769,6 +769,214 @@ fn a_game_that_is_running_is_not_replaced() {
     assert!(std::fs::read(game.join("g/play.sh")).unwrap().ends_with(b"# two\n"));
 }
 
+/// A game that says which version of it was started, and what of the person's it found.
+#[cfg(target_os = "linux")]
+const SAYS: &str = "basename \"$PWD\"\ncat one.dat 2>/dev/null || echo begun anew\n";
+
+/// The same game for both kinds of system, whose folder is called after its version.
+#[cfg(target_os = "linux")]
+impl Shop {
+    fn version(&self, os: Os, version: &str) -> Result<PathBuf> {
+        let (name, text) = match os {
+            Os::Windows => ("Tide.exe", "MZ the game".to_string()),
+            _ => ("play.sh", format!("#!/bin/sh\n{SAYS}")),
+        };
+        let held = [(format!("{version}/{name}"), text.as_str()), ("start.sh".to_string(), version)];
+        let held: Vec<(&str, u32, &[u8])> =
+            held.iter().map(|(name, text)| (name.as_str(), 0o755, text.as_bytes())).collect();
+        self.set_up("a.zip", os, zipped(&held)).map(|done| done.file.unwrap())
+    }
+}
+
+/// Press "Play": what the game says, where it starts.
+#[cfg(target_os = "linux")]
+fn press(start: &Path) -> Option<String> {
+    let run = not_while_busy(|| std::process::Command::new(start).output()).unwrap();
+    run.status.success().then(|| String::from_utf8_lossy(&run.stdout).to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn held_in(home: &Path) -> Vec<String> {
+    everything_in(home).into_iter().filter(|name| name.contains(".crumpet-start")).collect()
+}
+
+/// Started before what was saved is there, the game would begin anew, and save that over it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_version_is_not_started_before_what_was_saved_is_in_it() {
+    let shop = Shop::with_proton("itch-held", SAYS);
+    // The script of the one before starts the new one too, where that is in a folder of the same name.
+    let kinds = [Os::Linux, Os::Windows].into_iter().flat_map(|os| [(os, false), (os, true)]);
+    for ((os, on_two_disks), next) in kinds.flat_map(|kind| [(kind, "G-1.0"), (kind, "G-1.1")]) {
+        let mut refused = 0;
+        for after in 0.. {
+            let start = shop.version(os, "G-1.0").unwrap();
+            let home = start.parent().unwrap();
+            std::fs::write(home.join("game/G-1.0/one.dat"), b"forty hours").unwrap();
+            // And one that an update before could not move.
+            std::fs::create_dir_all(home.join("game.kept-1/G-1.0")).unwrap();
+            std::fs::write(home.join("game.kept-1/G-1.0/two.dat"), b"ten hours").unwrap();
+            let (happened, said) = (Rc::new(Cell::new(false)), Rc::new(std::cell::RefCell::new(None)));
+            let (happens, says, pressed) = (happened.clone(), said.clone(), start.clone());
+            let the_games = home.join("game/start.sh");
+            carried::on_two_disks(on_two_disks);
+            carried::then(Some((
+                after,
+                Box::new(move || {
+                    happens.set(true);
+                    let own = std::fs::read_to_string(the_games).unwrap_or_default();
+                    assert!(
+                        ["", "G-1.0", "G-1.1"].contains(&own.as_str()),
+                        "nothing stands in for the game's own: {own}"
+                    );
+                    *says.borrow_mut() = press(&pressed);
+                }),
+            )));
+            let updated = shop.version(os, next);
+            carried::then(None);
+            carried::on_two_disks(false);
+            assert_eq!(updated.unwrap(), start);
+            match said.borrow().as_deref() {
+                Some(said) => assert!(said.ends_with("forty hours"), "{os:?}, {on_two_disks}, at {after}: {said}"),
+                None => refused += u32::from(happened.get()),
+            }
+            assert_eq!(press(&start).unwrap(), format!("{next}\nforty hours"));
+            assert!(home.join("game").join(next).join("two.dat").is_file() && !home.join("game.kept-1").exists());
+            assert_eq!(held_in(home), [""; 0]);
+            std::fs::remove_dir_all(home).unwrap();
+            if !happened.get() {
+                break;
+            }
+        }
+        assert!(refused > 5, "{os:?}: {refused}");
+    }
+}
+
+/// Cut short anywhere, "Play" starts the version that is there, and the next update finds it all.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_update_cut_short_leaves_something_that_starts_the_game() {
+    let shop = Shop::with_proton("itch-cut", SAYS);
+    for os in [Os::Linux, Os::Windows] {
+        let mut started = std::collections::BTreeSet::new();
+        for after in 0.. {
+            let start = shop.version(os, "G-1.0").unwrap();
+            let home = start.parent().unwrap();
+            std::fs::write(home.join("game/G-1.0/one.dat"), b"forty hours").unwrap();
+            carried::then(Some((after, Box::new(|| std::panic::resume_unwind(Box::new(()))))));
+            let update = std::panic::AssertUnwindSafe(|| shop.version(os, "G-1.1"));
+            let was_cut = std::panic::catch_unwind(update).is_err();
+            carried::then(None);
+            // (Between the one that goes and the one that comes there is none for a moment.)
+            if home.join("game").is_dir() {
+                let said = press(&start).unwrap_or_else(|| panic!("{os:?}, cut at {after}: nothing starts"));
+                let version = said.lines().next().unwrap().to_string();
+                assert!(home.join("game").join(&version).is_dir(), "{os:?}, cut at {after}: {said}");
+                started.insert((held_in(home).is_empty(), version));
+            }
+            // Also where that comes to nothing: what starts it has its name again.
+            let nothing = zipped(&[("index.html", 0o644, b"<html>")]);
+            assert!(shop.set_up("b.zip", os, nothing).is_err());
+            assert_eq!(held_in(home), [""; 0], "{os:?}, cut at {after}");
+            if home.join("game").is_dir() {
+                assert!(press(&start).is_some(), "{os:?}, cut at {after}");
+            }
+            assert_eq!(shop.version(os, "G-1.2").unwrap(), start);
+            assert_eq!(press(&start).unwrap(), "G-1.2\nforty hours", "{os:?}, cut at {after}");
+            assert_eq!(held_in(home), [""; 0]);
+            std::fs::remove_dir_all(home).unwrap();
+            if !was_cut {
+                break;
+            }
+        }
+        let held = ["G-1.0", "G-1.1"].map(|version| started.contains(&(false, version.to_string())));
+        assert_eq!(held, [true, true], "{os:?}: both were started while they were held");
+    }
+}
+
+/// One that an installer put into its Windows, begun while a version that needs none is fetched.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_in_its_windows_that_is_begun_meanwhile_is_not_replaced() {
+    let shop = Shop::with_proton("itch-meanwhile", INSTALLS);
+    let start = shop.set_up("setup.exe", Os::Windows, INSTALLER.to_vec()).unwrap().file.unwrap();
+    let (text, installed) = (std::fs::read(&start).unwrap(), started_in(start.parent().unwrap()).unwrap());
+    let mut playing = None;
+    let mut begins = || {
+        let sleeps = || std::process::Command::new("sleep").arg("60").current_dir(installed.parent().unwrap()).spawn();
+        playing.get_or_insert_with(|| sleeps().unwrap());
+        true
+    };
+    let app = Some(ForApp { id: shop.id, here: None });
+    let next = Itch(zipped(&[("Tide.exe", 0o644, b"MZ the game")]));
+    let asset = a_file("tide.zip", Os::Windows);
+    let done = carry_out(app, &next, &shop.dirs, &asset, &|_| Ok(()), &[], &mut |_, _| begins());
+    let mut playing = playing.unwrap();
+    playing.kill().unwrap();
+    playing.wait().unwrap();
+    assert!(done.unwrap_err().to_string().contains("Close the game first"));
+    assert_eq!(std::fs::read(&start).unwrap(), text);
+}
+
+/// It is asked whether the game runs, and then it is written through to the disk for minutes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_begun_at_any_moment_of_an_update_keeps_its_folder() {
+    let shop = Shop::new("itch-began");
+    // By hand, from its own folder; or by the script, which has not come to the game yet.
+    for by_script in [false, true] {
+        let (mut refused, mut done) = (0, 0);
+        for after in 0.. {
+            let start = shop.version(Os::Linux, "G-1.0").unwrap();
+            let home = start.parent().unwrap();
+            let game = home.join("game/G-1.0");
+            std::fs::write(game.join("one.dat"), b"ten hours").unwrap();
+            let text = std::fs::read(&start).unwrap();
+            let playing = Rc::new(std::cell::RefCell::new(None));
+            let happened = Rc::new(Cell::new(false));
+            let (begins, happens) = (playing.clone(), happened.clone());
+            let (script, from, own) = (start.clone(), game.clone(), text.clone());
+            carried::then(Some((
+                after,
+                Box::new(move || {
+                    happens.set(true);
+                    let is_held = std::fs::read(&script).unwrap() != own;
+                    if !from.is_dir() || by_script && is_held {
+                        return;
+                    }
+                    let mut plays = std::process::Command::new("sh");
+                    plays.args(["-c", "read wait; echo forty hours > \"$GAME/one.dat\"", "sh"]).env("GAME", &from);
+                    match by_script {
+                        true => plays.arg(&script).current_dir("/"),
+                        false => plays.current_dir(&from),
+                    };
+                    *begins.borrow_mut() = Some(plays.stdin(std::process::Stdio::piped()).spawn().unwrap());
+                }),
+            )));
+            let update = shop.version(Os::Linux, "G-1.1");
+            carried::then(None);
+            let begun = playing.borrow_mut().take();
+            if let Some(mut begun) = begun {
+                drop(begun.stdin.take());
+                assert!(begun.wait().unwrap().success(), "{after}: it saved into a folder that is gone");
+                assert!(update.unwrap_err().to_string().contains("Close the game first"), "{after}");
+                assert_eq!(std::fs::read(&start).unwrap(), text, "{after}");
+                assert_eq!(press(&start).unwrap(), "G-1.0\nforty hours\n", "{after}");
+                refused += 1;
+            } else {
+                assert_eq!(press(&update.unwrap()).unwrap(), "G-1.1\nten hours", "{after}");
+                done += 1;
+            }
+            assert_eq!(held_in(home), [""; 0]);
+            std::fs::remove_dir_all(home).unwrap();
+            if !happened.get() {
+                break;
+            }
+        }
+        assert!(refused > 0 && done > 1, "{by_script}: {refused} {done}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn two_apps_do_not_install_one_game_at_once() {

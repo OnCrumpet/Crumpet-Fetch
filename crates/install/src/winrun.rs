@@ -1060,6 +1060,26 @@ pub fn write_launcher_around(
     from: Option<&Path>,
     around: &[(String, String)],
 ) -> Result<PathBuf> {
+    let script = launcher_text(folder, runner, program, arguments, from, around);
+    let path = folder.join(RUN);
+    std::fs::write(&path, script)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(path)
+}
+
+/// What that script says.
+pub(crate) fn launcher_text(
+    folder: &Path,
+    runner: &Path,
+    program: &Path,
+    arguments: &[String],
+    from: Option<&Path>,
+    around: &[(String, String)],
+) -> String {
     // Inside single quotes nothing has a meaning but the quote itself.
     let quoted = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\\''"));
     let prefix = folder.join("prefix");
@@ -1087,14 +1107,7 @@ pub fn write_launcher_around(
     script.push_str("if [ \"$CRUMPET_GAMEMODE\" = 1 ] && command -v gamemoderun >/dev/null 2>&1; then\n");
     script.push_str(&format!("    exec gamemoderun {start}\nfi\n"));
     script.push_str(&format!("exec {start}\n"));
-    let path = folder.join(RUN);
-    std::fs::write(&path, script)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
-    }
-    Ok(path)
+    script
 }
 
 /// What starts the program set up in this folder.

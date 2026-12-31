@@ -24,7 +24,8 @@
 //!
 //! **A newer version** is put in place of the older one with what the person saved beside that
 //! moved into it (see `gog::put_in_place`), never while the game is running, and by one of
-//! Crumpet's apps at a time.
+//! Crumpet's apps at a time. What starts it is held until all of that is there (see
+//! `Setting::replace`).
 //!
 //! itch.io's own app can run a game shut off from the person's files. That is that app's, not
 //! something a game brings: here a game runs as any program does.
@@ -32,7 +33,7 @@
 //! [Run against made-up archives and a stand-in for Proton. No real file of itch.io's has been
 //! fetched or unpacked: that takes an account.]
 
-use super::carried::Brought;
+use super::carried::{self, Brought};
 use super::gog::Kept;
 use super::{Dirs, ForApp, Outcome};
 use crumpet_fetch::account::ItchDownload;
@@ -50,6 +51,9 @@ use std::rc::Rc;
 
 /// What starts a game for Linux, beside the game's folder.
 const START: &str = "start.sh"; // (not shown)
+
+/// What will start the version that is being put in its place, beside what starts the one before.
+const START_NEXT: &str = ".crumpet-start-next"; // (not shown)
 
 /// The folder a game from itch.io lives in, if `program` is what starts it: removing the game
 /// is removing that folder. (One that runs through Proton is `winrun`'s.)
@@ -111,11 +115,44 @@ pub fn is_still_here(dirs: &Dirs, entry: &InstalledApp) -> bool {
     folders_of(dirs, &entry.id).into_iter().flatten().any(|folder| folder.is_dir())
 }
 
+/// The scripts that start what is set up in one of a game's two folders, of which it has one:
+/// ours, and `winrun`'s, whose line names what runs the program first.
+fn scripts_in(home: &Path) -> [(PathBuf, usize); 2] {
+    [(home.join(START), 0), (crate::winrun::launcher_of(home), 1)]
+}
+
+/// The program that a script of these starts.
+fn program_of(script: &Path, place: usize) -> Option<PathBuf> {
+    let words = crate::winrun::words_started(&std::fs::read_to_string(script).ok()?)?;
+    words.into_iter().nth(place).map(PathBuf::from)
+}
+
 /// The program that starts what is set up in one of a game's two folders.
 fn started_in(home: &Path) -> Option<PathBuf> {
-    let script = std::fs::read_to_string(home.join(START)).ok();
-    let own = script.and_then(|script| crate::winrun::words_started(&script)?.into_iter().next());
-    own.map(PathBuf::from).or_else(|| crate::winrun::started_by(home))
+    scripts_in(home).into_iter().find_map(|(start, place)| {
+        let held = carried::held_of(&start);
+        program_of(held.as_deref().unwrap_or(&start), place)
+    })
+}
+
+/// An update was cut short while what starts the game was held: it gets its own name again. That
+/// is the new version's once that one is in its place. (For whoever has the turn at the game.)
+fn settle(home: &Path) {
+    let into = home.join("game"); // (not shown)
+    for (start, place) in scripts_in(home) {
+        let next = home.join(START_NEXT);
+        if carried::held_of(&start).is_some() {
+            let is_new = !into.with_extension("unpacking").is_dir()
+                && program_of(&next, place).is_some_and(|program| program.is_file());
+            let is_new = is_new && std::fs::rename(&next, &start).is_ok();
+            // (Not a step further where that fails: what stands in for it needs both.)
+            if !is_new && carried::let_go(&start).is_err() {
+                return;
+            }
+        }
+    }
+    carried::nothing_is_held(&home.join(START));
+    let _ = std::fs::remove_file(home.join(START_NEXT));
 }
 
 /// Is the game running that is set up in this folder? One that its installer put into its Windows
@@ -161,6 +198,7 @@ pub fn carry_out(
     // each clearing away what the other has begun.
     std::fs::create_dir_all(dirs.applications.join("itch"))?; // (not shown)
     let _alone = Turn::now(&own).ok_or_else(crate::said::already_downloading)?;
+    [&own, &windows].into_iter().for_each(|home| settle(home));
     let here = app.and_then(|app| app.here).and_then(|entry| entry.path.as_deref()).map(Path::new);
     let before = started_before(here, [home, &own, &windows]);
     let older = || own.join(START).is_file() || crate::winrun::launcher_of(&windows).is_file();
@@ -187,6 +225,7 @@ pub fn carry_out(
             open,
             accepted,
             home,
+            own: &own,
             runner: runner.as_deref(),
             os: file.os,
             id: &id,
@@ -246,6 +285,8 @@ struct Setting<'a> {
     accepted: &'a [String],
     /// The folder that is all this game's.
     home: &'a Path,
+    /// The one the turn at the game is beside: the same, where it is no Windows program.
+    own: &'a Path,
     /// What runs Windows programs, where the game is one and this is not Windows.
     runner: Option<&'a Path>,
     os: Os,
@@ -298,18 +339,18 @@ impl Setting<'_> {
                 && crate::winrun::installer_kind(&fresh.join(&start.program)) != crate::winrun::Installer::Unknown
         };
         let installer = start.as_ref().is_some_and(is_installer);
-        if let (Some(runner), Some(start), true) = (self.runner, &start, installer) {
+        if let (Some(_), Some(start), true) = (self.runner, &start, installer) {
             // (Begun, perhaps, while this was fetched.)
             let launcher = match is_running(self.home) {
                 true => Err(crate::said::close_the_game_first()),
-                false => self.install(runner, start, (&fresh, brought), &into, progress),
+                false => self.install(start, (&fresh, brought), &into, progress),
             };
             let _ = std::fs::remove_dir_all(&fresh);
             let (launcher, kept) = launcher?;
             return Ok(done(&kept.said("Fetched from itch.io and set up to run through Proton."), &launcher, true));
         }
         // What was there is replaced only now that the new one is whole.
-        let kept = self.put_in_place(&fresh, &into, brought, start.as_ref())?;
+        let kept = self.replace((&fresh, brought), &into, start.as_ref())?;
         let Some(start) = start else {
             super::journal::note("Nothing in it looks like what starts it."); // (not shown)
             let _ = (self.open)(&into);
@@ -322,10 +363,8 @@ impl Setting<'_> {
         let program = into.join(&start.program);
         super::journal::note(format!("Started by {}.", start.program.display())); // (not shown)
         match (self.runner, self.os) {
-            (Some(runner), _) => {
-                std::fs::create_dir_all(self.home.join("prefix"))?; // (not shown)
-                let from = program.parent();
-                let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &start.words, from)?;
+            (Some(_), _) => {
+                let launcher = crate::winrun::launcher_of(self.home);
                 Ok(done(&kept.said("Fetched from itch.io and set up to run through Proton."), &launcher, true))
             }
             (None, Os::Windows) if installer => {
@@ -342,8 +381,7 @@ impl Setting<'_> {
                 Ok(done(&kept.said("Fetched from itch.io into your Applications folder."), &program, true))
             }
             (None, _) => {
-                may_run(&program)?;
-                let launcher = write_start(self.home, &program, &start.words)?;
+                let launcher = self.home.join(START);
                 Ok(done(&kept.said("Fetched from itch.io into your Applications folder."), &launcher, true))
             }
         }
@@ -351,10 +389,69 @@ impl Setting<'_> {
 }
 
 impl Setting<'_> {
-    /// Put the new version, which `start` starts, in place of the one that is in `into`.
+    /// Put the new version, which `start` starts, in place of the one that is in `into`, and
+    /// write what starts it. Neither can be started until what the person saved is in the new one
+    /// (see `carried::hold_the_start`, for a game whose own folder has what starts it).
+    ///
+    /// Whenever that is cut short, what stands in for it starts the version that is in its place.
+    /// [On Windows the program itself is what is started, and it is held only while files are
+    /// moved: that ran in Wine, not on Windows.]
+    fn replace(&self, (fresh, brought): (&Path, Brought), into: &Path, start: Option<&Start>) -> Result<Kept> {
+        let place = || self.put_in_place(fresh, into, brought, start);
+        let Some((start, script, text)) = self.script(fresh, into, start)? else { return place() };
+        let next = self.home.join(START_NEXT);
+        std::fs::write(&next, text)?;
+        may_run(&next)?;
+        std::fs::File::open(&next)?.sync_all()?;
+        let held = carried::hold(&script, &instead(fresh, &into.join(&start.program), self.own));
+        // Whoever was quicker has begun it by the script, which may not have come to the game yet.
+        let placed = match held.map_err(Error::from) {
+            Ok(()) if super::gog::in_use(&script) || is_running(self.home) => {
+                Err(super::gog::with_what_is_aside(crate::said::close_the_game_first(), into))
+            }
+            Ok(()) => place(),
+            Err(e) => Err(e),
+        };
+        if placed.is_err() {
+            // (Where that fails, what stands in for it starts the one that is there.)
+            if carried::let_go(&script).is_ok() {
+                let _ = std::fs::remove_file(&next);
+            }
+            return placed;
+        }
+        std::fs::rename(&next, &script)?;
+        carried::nothing_is_held(&script);
+        placed
+    }
+
+    /// The script that starts the new version, whose files are in `fresh` until they are in
+    /// `into`, and what it says. `None` where nothing starts it, or it is started as it is.
+    fn script<'b>(
+        &self,
+        fresh: &Path,
+        into: &Path,
+        start: Option<&'b Start>,
+    ) -> Result<Option<(&'b Start, PathBuf, String)>> {
+        let Some(start) = start else { return Ok(None) };
+        let program = into.join(&start.program);
+        Ok(match (self.runner, self.os) {
+            (Some(runner), _) => {
+                std::fs::create_dir_all(self.home.join("prefix"))?; // (not shown)
+                let from = program.parent();
+                let text = crate::winrun::launcher_text(self.home, runner, &program, &start.words, from, &[]);
+                Some((start, crate::winrun::launcher_of(self.home), text))
+            }
+            (None, Os::Windows) => None,
+            (None, _) => {
+                may_run(&fresh.join(&start.program))?;
+                Some((start, self.home.join(START), start_text(self.home, &program, &start.words)?))
+            }
+        })
+    }
+
     fn put_in_place(&self, fresh: &Path, into: &Path, brought: Brought, start: Option<&Start>) -> Result<Kept> {
         let before = self.before.and_then(|program| program.strip_prefix(into).ok());
-        super::gog::put_in_place(fresh, into, brought, &|folder| {
+        super::gog::put_in_place_held(fresh, into, brought, &|folder| {
             if folder == fresh {
                 return start.map(|start| start.program.clone());
             }
@@ -367,7 +464,6 @@ impl Setting<'_> {
     /// has in `into` is not touched by it: the person's saved games may be there.
     fn install(
         &self,
-        runner: &Path,
         start: &Start,
         (fresh, brought): (&Path, Brought),
         into: &Path,
@@ -385,7 +481,8 @@ impl Setting<'_> {
             return Ok((launcher, Kept::default()));
         }
         let words: Vec<String> = crate::winrun::launcher_words(self.home).into_iter().skip(2).collect();
-        let kept = match self.put_in_place(fresh, into, brought, Some(start)) {
+        let start = Start { program: start.program.clone(), words };
+        let kept = match self.replace((fresh, brought), into, Some(&start)) {
             Ok(kept) => kept,
             Err(e) => {
                 // The one from before is there still, and is what is started again.
@@ -396,8 +493,6 @@ impl Setting<'_> {
                 return Err(e);
             }
         };
-        let program = into.join(&start.program);
-        let launcher = crate::winrun::write_launcher_from(self.home, runner, &program, &words, program.parent())?;
         let _ = std::fs::remove_file(alone);
         Ok((launcher, kept))
     }
@@ -433,23 +528,34 @@ fn may_run(program: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Inside single quotes nothing has a meaning but the quote itself.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// What stands in for the script that starts the game while the new version, which `program`
+/// starts, takes the place of the one before: in its place it is once its files are in `fresh` no
+/// longer. The lock on the turn is beside `own`.
+fn instead(fresh: &Path, program: &Path, own: &Path) -> String {
+    let path = |path: &Path| quoted(&path.to_string_lossy());
+    let next = format!(
+        "[ -d {} ] || [ ! -f {} ] || exec \"$here/{START_NEXT}\" \"$@\"\n", // (not shown)
+        path(fresh),
+        path(program)
+    );
+    carried::stand_in(&path(own), &next)
+}
+
 /// What starts a game for Linux: from its own folder, where it looks for its files, and with
-/// the words its maker wants it told. Written whole, then put in place.
-fn write_start(home: &Path, program: &Path, words: &[String]) -> Result<PathBuf> {
-    // Inside single quotes nothing has a meaning but the quote itself.
-    let quoted = |text: &str| format!("'{}'", text.replace('\'', "'\\''"));
+/// the words its maker wants it told.
+fn start_text(home: &Path, program: &Path, words: &[String]) -> Result<String> {
     let path = |path: &Path| path.to_str().map(quoted).ok_or_else(cannot_unpack);
     let words: String = words.iter().map(|word| format!(" {}", quoted(word))).collect();
-    let script = format!(
+    Ok(format!(
         "#!/bin/sh\n# Written by Crumpet Market: starts a game from itch.io.\ncd {} || exit 1\nexec {}{words} \"$@\"\n",
         path(program.parent().unwrap_or(home))?,
         path(program)?,
-    );
-    let (fresh, start) = (home.join(".start.sh.coming"), home.join(START)); // (not shown)
-    std::fs::write(&fresh, script)?;
-    may_run(&fresh)?;
-    std::fs::rename(&fresh, &start)?;
-    Ok(start)
+    ))
 }
 
 // ---- unpacking ------------------------------------------------------------------------
