@@ -22,6 +22,7 @@ use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
 use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
+use crumpet_fetch::platform::Platform;
 use crumpet_fetch::told::{self, First, Helper, Told};
 use crumpet_fetch::turn::Turn;
 use crumpet_fetch_accounts::gog_keys::Working;
@@ -45,6 +46,9 @@ pub struct Wanted {
     /// What the person has said yes to for this one alone, a copy that is replaced say (see
     /// [`install::execute_accepting`]). The licences they accepted are [`Carrier::accepted`].
     pub accepted: Vec<String>,
+    /// For a build from the AUR: the installed packages the person was told it takes the
+    /// place of ([`install::aur::carry_out`], which takes no other away).
+    pub replacing: Vec<String>,
     pub without_fuse: WithoutFuse,
     /// Who published it and what its build did, where that was looked up.
     pub seen: Option<crumpet_fetch::guard::Seen>,
@@ -63,6 +67,7 @@ impl Wanted {
             name: name.to_string(),
             offered,
             accepted: Vec::new(),
+            replacing: Vec::new(),
             without_fuse: WithoutFuse::Fine,
             seen: None,
         }
@@ -113,8 +118,8 @@ pub fn line_up(
 }
 
 /// [`first::look_up`] for a client that lines up all of it before the first goes in: what
-/// comes through Flatpak is found where there is no Flatpak yet, too, and [`line_up`] puts
-/// that in before it, by [`first::missing`].
+/// comes through Flatpak is found where there is no Flatpak yet, too, and a Windows program
+/// where Python is missing; [`line_up`] puts that in before it, by [`first::missing`].
 pub fn look_up(
     first: &First,
     catalog: &Catalog,
@@ -122,15 +127,27 @@ pub fn look_up(
     pieces: &dyn Fn(&AppId, &str, &str) -> Vec<String>,
 ) -> std::result::Result<first::Found, Box<Told>> {
     let found = first::look_up(first, catalog, accepted, pieces);
-    let waits = found.as_ref().is_err_and(|told| told.action == told::Action::Install(Helper::Flatpak));
-    let mut platform = catalog.platform.clone();
     let off = catalog.disabled.contains(&SourceKind::Flathub);
-    let Some(linux) = platform.linux.as_mut().filter(|_| waits && !off) else { return found };
-    // As it is to be asked once Flatpak is in.
-    linux.flatpak = true;
+    let then = found.as_ref().err().and_then(|told| once_in(&told.action, &catalog.platform, off));
+    let Some(platform) = then else { return found };
     let mut then = Catalog::new(platform, catalog.http(), Default::default());
+    then.disabled = catalog.disabled.clone();
     then.set_parental(catalog.parental);
-    first::look_up(first, &then, accepted, pieces)
+    look_up(first, &then, accepted, pieces)
+}
+
+/// This device as it is once what `action` installs is in, where that makes a difference to
+/// what can be found. (Not Flatpak where the person turned Flathub off.)
+fn once_in(action: &told::Action, platform: &Platform, flathub_off: bool) -> Option<Platform> {
+    let mut then = platform.clone();
+    let linux = then.linux.as_mut()?;
+    let has = match action {
+        told::Action::Install(Helper::Flatpak) if !flathub_off => &mut linux.flatpak,
+        told::Action::Install(Helper::Python) => &mut linux.windows,
+        _ => return None,
+    };
+    // (Asked for with it here: it is not that, then.)
+    (!std::mem::replace(has, true)).then_some(then)
 }
 
 /// What is done about FUSE, which most AppImages need to start.
@@ -297,7 +314,7 @@ fn execute(wanted: &Wanted, with: &dyn Carrier, progress: &mut Progress) -> Resu
     let (http, dirs, id) = (with.http(), with.dirs(), wanted.id());
     if wanted.option.plan.action == Action::BuildFromAur {
         let name = wanted.option.asset.name.split_whitespace().next().unwrap_or_default();
-        return install::aur::carry_out(with.host(), http.as_ref(), &dirs, name, progress);
+        return install::aur::carry_out(with.host(), http.as_ref(), &dirs, name, &wanted.replacing, progress);
     }
     let here = with.installed(&id);
     let accepted = [&wanted.accepted[..], &with.accepted()].concat();
@@ -443,7 +460,13 @@ pub fn put_away(
                 }
             }
             Step::RemoveOld(old) => {
-                install::remove_replaced(dirs, library, &id, &old);
+                let left = entry.left_behind.len();
+                install::replace_old(dirs, library, &mut entry, &old);
+                // (What would not go is kept, to be tried again. That it could not be written
+                // down is no reason to say that the install failed.)
+                if entry.left_behind.len() != left {
+                    let _ = save(&mut |library| library.record_install(entry.clone()));
+                }
             }
             Step::BecomeStore(_) => {}
         }

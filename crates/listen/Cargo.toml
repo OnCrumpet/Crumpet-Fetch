@@ -1,0 +1,35 @@
+[package]
+name = "crumpet-fetch-listen"
+description = "Plays radio stations and podcasts: decoding, the speakers, and going on where one left off"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+crumpet-fetch = { path = "../fetch", default-features = false }
+# What reads the sound: each of the forms alone, and nothing that is not needed.
+symphonia-core = "0.6"
+symphonia-bundle-mp3 = "0.6"
+symphonia-codec-aac = "0.6"
+symphonia-codec-vorbis = "0.6"
+symphonia-format-isomp4 = "0.6"
+symphonia-format-ogg = "0.6"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# The sound device. Playback only: it is handed samples.
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Android's own player is reached through Java. The app hands over the virtual machine as
+# this crate has it, so an app uses the same 0.22 as here (as Crumpet Kit does).
+jni = "0.22"
+
+[dev-dependencies]
+# The example asks the real internet.
+crumpet-fetch = { path = "../fetch", features = ["net"] }

@@ -36,6 +36,11 @@ fn each_app_is_taken_off_by_what_put_it_there() {
     assert_eq!(by_whom(&winget.id, Some(&winget)), package("winget:Kestrel.Kestrel", false));
     winget.store_managed = true;
     assert_eq!(by_whom(&winget.id, Some(&winget)), Some(By::Files));
+    // Scoop and Homebrew take off what they installed; a Mac app of Homebrew's list is a file.
+    for own in ["scoop:main/kestrel", "brew:formula/kestrel"] {
+        assert_eq!(by_whom(own, Some(&entry(own))), package(own, false));
+    }
+    assert_eq!(by_whom("brew:kestrel", Some(&entry("brew:kestrel"))), Some(By::Files));
     assert_eq!(by_whom("gog:7", Some(&entry("gog:7"))), Some(By::Files));
 }
 

@@ -1,0 +1,59 @@
+# Makes the list of podcasts anew each week and puts it where the apps fetch it.
+#
+# Not run from this repository: it goes to `.github/workflows/` of the one that holds the
+# prepared lists (see ADDRESS in crates/fetch/src/listen/podcasts.rs), once there is one.
+# Each time the branch is one commit without a past, or it would grow by 8 MB a week.
+name: Podcasts
+on:
+  schedule:
+    - cron: "17 5 * * 2"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: podcasts
+jobs:
+  list:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      # (The index asks for a name that says who asks, and refuses curl's own.)
+      WHO: CrumpetPodcastList/1.0 (+https://github.com/OnCrumpet)
+    steps:
+      # Only the script that makes it, from a commit that was looked at: what runs here can
+      # write to the lists. When the script changes, its new commit is named here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OnCrumpet/Crumpet-Fetch
+          ref: 0f04ae390d0b00859ceebb644f4ee7366d0dedc2
+          sparse-checkout: scripts/podcasts.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+          path: maker
+      - name: Fetch the index, and what Wikidata knows
+        run: |
+          mkdir index list
+          curl -fsSL --retry 3 -A "$WHO" https://public.podcastindex.org/podcastindex_feeds.db.tgz | tar -xzO > index/feeds.db
+          curl -fsSG --retry 3 -A "$WHO" https://query.wikidata.org/sparql -H 'Accept: text/csv' \
+            --data-urlencode "query=$(python3 -I maker/scripts/podcasts.py --query)" -o index/known.csv
+          # (Without it the best known would no longer come first.)
+          test "$(wc -l < index/known.csv)" -gt 5000
+      - name: Make the list
+        run: |
+          python3 -I maker/scripts/podcasts.py index/feeds.db index/known.csv list/podcasts-1.gz
+          gzip -dc list/podcasts-1.gz > index/new.txt
+          shows=$(($(wc -l < index/new.txt) - 1))
+          echo "$shows shows, $(stat -c %s list/podcasts-1.gz) bytes"
+          head -n 1 index/new.txt | grep -q '^crumpet podcasts 1 '
+          # (An index that came to half its size is a fault of theirs: last week's list stays.)
+          test "$shows" -gt 35000 && test "$shows" -lt 80000
+      - name: Put it out
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd list
+          git init -q -b published-podcasts
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          printf 'The podcasts that Crumpet apps know, one file for all: made each week from\nhttps://podcastindex.org and https://www.wikidata.org by scripts/podcasts.py in Crumpet Fetch.\n' > README.md
+          git add . && git commit -qm "Podcasts, $(date -u +%F)"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}" published-podcasts

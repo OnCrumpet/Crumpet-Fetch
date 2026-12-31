@@ -5,6 +5,7 @@ use crate::install::{self, Dirs};
 use crumpet_fetch::error::Result;
 use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppId, SourceKind};
+use crumpet_fetch::source::linuxbrew::FORMULA;
 use crumpet_fetch::source::{flathub, flatpaks};
 use std::path::Path;
 
@@ -16,7 +17,7 @@ pub enum By {
     /// Flatpak. `store` is the one the person added that it came from, and `from_file`
     /// that it came from a downloaded file.
     Flatpak { key: String, store: Option<String>, from_file: bool },
-    /// The system's package manager (see [`install::removal`]). `from_file` is that a
+    /// The system's package manager, or Scoop or Homebrew (see [`install::removal`]). `from_file` is that a
     /// package file became it.
     Package { id: AppId, from_file: bool },
     /// Its files are in the store's own folder, and go.
@@ -47,8 +48,8 @@ pub fn by_whom(id: &str, entry: Option<&InstalledApp>) -> Option<By> {
     if install::flatpak_app_id_ok(&entry.flatpak) {
         return Some(flatpak(&entry.flatpak, None, true));
     }
-    // What the system's own tools look after, except a Windows program that was set up in
-    // the store's own folder.
+    // What the system's own tools look after, or Scoop and Homebrew, except a Windows program
+    // that was set up in the store's own folder. (Homebrew's Mac apps are files like any.)
     let by_system = matches!(
         app.source,
         SourceKind::Pacman
@@ -60,7 +61,9 @@ pub fn by_whom(id: &str, entry: Option<&InstalledApp>) -> Option<By> {
             | SourceKind::Snap
             | SourceKind::OpenStore
             | SourceKind::Winget
-    ) && !entry.store_managed;
+            | SourceKind::Scoop
+    ) || app.key.starts_with(FORMULA) && app.source == SourceKind::Homebrew;
+    let by_system = by_system && !entry.store_managed;
     Some(if by_system { By::Package { id: app, from_file: false } } else { By::Files })
 }
 

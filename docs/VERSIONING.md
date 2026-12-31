@@ -15,9 +15,18 @@ publishes for Crumpet Fetch to read:
 - the tests Crumpet's own testers did, published beside the recipes (`tested.json`,
   `crate::tested`; form 2 from its start). Of these no last good copy is kept test by
   test: one a copy cannot read is left out, and the whole list that last worked stands
-  in only where none can be had.
+  in only where none can be had;
+- the apps for a home server, published beside the recipes (`servers.json`,
+  `crate::servers`; form 2 from its start). The last good copy is kept app by app, and an
+  app the list no longer has goes on running where it is installed: what it needs is
+  written down there.
 
 The way they are read is in `crates/fetch/src/published.rs`.
+
+The list of podcasts (`crate::listen::podcasts`) is made by a program from somebody else's
+index, once a week, and holds nothing that is for one version and not another. Of the below
+only 2 and 4 are for it: its form is in its name (`podcasts-1.gz`) and on its first line, and
+a field added at the end of a line is passed by.
 
 ## The promise
 
@@ -54,7 +63,7 @@ built from that release's tag (the recipes repository's `scripts/readers.sh`).
 ## The support window
 
 The latest two minor versions of Crumpet Fetch, every release of each, and `main`.
-Now that is every 0.12, every 0.13 and `main`; once 0.14.0 is out, 0.13.x and 0.14.x. A file
+Now that is every 0.13, every 0.14 and `main`; once 0.15.0 is out, 0.14.x and 0.15.x. A file
 read only by releases that have left the window is frozen: it stays where it is and
 is no longer updated. Copies of those releases keep what it last held.
 
@@ -90,5 +99,6 @@ So `index.json` holds, for each id, only the copy for those releases, with no
 - A new form: a new file name in `recipe::SHARED` (and `runrecipe::SHARED`), the
   newer reader added to `scripts/readers.sh`, and the previous file still put
   together for as long as a release in the window reads it.
-- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`, `data/launchers.json`)
+- Before a release, the bundled lists (`data/recipes.json`, `data/run-recipes.json`, `data/launchers.json`,
+  `data/servers.json`)
   are refreshed from the published newest file.

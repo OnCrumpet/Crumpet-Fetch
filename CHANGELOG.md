@@ -7,6 +7,345 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+## 0.14.0 (2026-12-30)
+
+- `listen` finds radio stations (from Radio Browser: the most played, by country, kind and
+  name) and podcasts (from a list made of Podcast Index's weekly download, looked through on
+  the device), reads a show's episodes from its maker's own feed, and opens what is behind a
+  station's or episode's address: playlists, live streams in pieces and all. `listen::kept`
+  is what a person keeps of it: stations, shows, and how far they are in an episode, in one
+  form for every client. `crumpet-fetch listen` shows each of them.
+- A new crate, `crumpet-fetch-listen`, plays sound on computers and Android: a station, an
+  episode, a file, or whatever a client can open. It pauses, goes to a place, keeps some
+  seconds in hand and takes a lost connection up again. A client that plays nothing does not
+  build it.
+- `Http::listen` reads an answer as it comes, for as long as it lasts and from any place in
+  it. A client with an `Http` of its own needs it for the above.
+- What the home page puts forward is worked out on the device from the stores' own numbers
+  (`charts`: Flathub's installs once a day, Homebrew's once a week) and from a bundled file
+  of how much each website is visited and how widely each app is known, by the Chrome UX
+  Report and Wikidata (`data/well-known.txt`, made by `scripts/well-known.py`).
+  `Catalog::load_charts` brings the stores' up to date, on a thread of its own;
+  `Catalog::charts` gives them all.
+- `Catalog::featured`'s first row is "Most popular" (`essentials::MOST_POPULAR`), not
+  "Essentials". It and the rows of kinds are in the order of use, hold Flathub's most used
+  apps too, and leave out what nobody has a number for. "Made for TV", "Web apps" and
+  `Category::known` are in that order as well, and a category's first list is called "Across
+  all stores, most used first".
+- `Catalog::picks_of_the_day` chooses a day's picks by rule and says why each is one
+  (`picks::Why`), keeping them in a file for the day.
+- The bundled lists hold facts only: `essentials.json` has no `top`, `web.json` no
+  `featured`, and of `index.json` only the row made for TVs is shown (`Index::tv_row_only`).
+  `essentials::rows` is gone (`rows_with` takes the numbers); `Category::known` and
+  `source::web::featured` take them too.
+- A website's icon is never the one-colour shape its manifest lists for a system to fill in
+  ("monochrome"): YouTube's tile showed a white one. YouTube's is fetched again where that
+  one was kept.
+- AI models that run on the person's own device, from Hugging Face
+  (`SourceKind::HuggingFace`, ids `hf:owner/model`): search, browse, pages and pasted links.
+  Only GGUF files are offered, which hold no program. Each is checked against the device's
+  memory and its graphics card's (`Platform::memory`, `memory::verdict`), and one that would
+  not run is hidden with what it needs. A licence with terms of its own is named to be agreed to.
+- Installing a model puts it into Jan on a computer (`Action::AiModel`, `ai_models`), checked
+  against its published SHA-256, and removing it takes it out again. A model the person got in
+  Jan themselves is never touched. On Android, PocketPal AI is opened on the model.
+- A model's file that is newer than the app that runs it is hidden with that as its reason
+  (`Format::NewerAiModel`): its engine may not know it yet.
+- `memory::fit` says what a model takes of the device's memory and whether it is quick there.
+- `Platform::jan` says whether Jan is here and when it was made (`jan`); `Catalog::browse_or_why`
+  says why a source's list could not be had.
+- `meta::gather` can say how an app or game runs on Macs with Apple's chips: natively, through
+  Rosetta 2, or reported not to (`Meta::apple_chips`), from Does It ARM's list. It is asked for
+  on such a Mac, and elsewhere with the new `Ask::apple_chips`.
+- "Can my computer run it?": `Catalog::needs` gives what a Steam game asks of a computer,
+  `computer::Computer::here` reads this one, and `Needs::on` compares the two line by line, with
+  an answer over all. Where something that matters cannot be told, it says so and names it.
+- `AppDetails::marks` lists what Steam ticks off on a game's page: accessibility, sound, HDR,
+  PlayStation controllers, Family Sharing and Remote Play Together, in plain words.
+- `crumpet-fetch show` prints both.
+- What an installed game is made with and what its files hold, by their names: its engine,
+  upscaling and frame generation (DLSS, FSR, XeSS), anti-cheat, and the technical rest
+  (`made::of_folder`, `made::detect`). By SteamDB's rules, which come with the crate: nothing is
+  asked of anybody.
+- The folder a game from Steam is installed in (`source::steam::installed_folder`).
+- `crumpet-fetch made-with <folder, or steam:620>` prints both.
+- The folder an installed game's own files are in, whichever store put it there
+  (`install::game_folder`).
+- `Catalog::giveaways` lists the games Epic and Steam give away right now, to keep: each with
+  its usual price and until when it lasts (`giveaways::Giveaway`). Epic's are no longer a row
+  among `Catalog::collections` ("Free on Epic right now"), which held Epic's own alone.
+- `switches::Switches` holds what is switched on and off on this device (sources, the
+  places asked about an app, Windows and Android apps on Linux) in one file beside the shared
+  library, `switches.json`, which every Crumpet app goes by. Until one has written it, what
+  Crumpet Market's own settings say counts.
+- The `crumpet-fetch` command goes by it: a source or a place that is switched off there is
+  not asked by the command either. Windows and Android apps it still offers by its own settings.
+- An assistant that uses the `crumpet-fetch` command goes by the switches at every question,
+  and not only by what they said when it started. (An app it names by its id is still shown,
+  as `show` does.)
+- Apps for a home server: Jellyfin Server and Audiobookshelf Server are found like any
+  other app (`server:jellyfin`), from a checked list published beside the recipes, and run
+  on a Linux computer in Podman without administrator rights.
+  `crumpet_fetch_install::servers` installs, updates, stops, shares with the home network and
+  removes them. An update that does not start is undone by itself, one that a power cut
+  stopped is finished or undone at the next start, and there is a way back to the version
+  before with its data as it was. The folders an app is given become its libraries when its
+  owner's account is made. `crumpet-fetch server` does the same from a terminal.
+- `Catalog::goes_with` gives the server an app is used with, and the app for a server:
+  Jellyfin and Jellyfin Server. A search shows the two next to each other.
+- With the `remote` feature, all of it also works on another Linux computer, over SSH
+  (`servers::AtHome`): the password is asked for once and not kept, a key takes its place,
+  and a computer that is no longer the same one is turned away. No `ssh` program is needed,
+  so it works from a phone, a TV and Windows too.
+- The same on a TrueNAS 25.10 or later, over its own interface: an app set up there is one of
+  TrueNAS's own custom apps with a dataset to itself, and an update makes a snapshot first.
+- `servers::sunshine` sets Sunshine up on this computer: it starts it, makes its account,
+  lets it through the firewall, and lets a device with Moonlight in by its four digits.
+- Add-ons for apps have pages of their own: `SourceKind::Extensions` ("App add-ons") has
+  extensions for VSCodium and Arch's Code - OSS from Open VSX, for Blender from its own site,
+  for Kodi from its own list, and for GNOME from its own site. `Catalog::community_add_ons`
+  lists them for the app. A search finds them where it names the app ("vscodium python") or
+  where the app is on the device, with the app before them. Otherwise none of these sites
+  is asked.
+- `crumpet_fetch_install::extensions` installs them and takes them out again.
+  `Catalog::extension` tells what to install (its `here` is that of `add_on_package`), and
+  `extensions::copies` in which copy of the app. The app does the work itself and is asked
+  afterwards whether the add-on is there.
+  Kodi and GNOME ask the person themselves, and Kodi removes its add-ons only in Kodi.
+- `Action::Extension` and `Format::Extension` are new: a program that matches on either has
+  one more case.
+- Windows programs can run on Proton-CachyOS as well as on Valve's Proton and GE-Proton, for
+  all of them or for one: `winrun::Proton::Cachyos`. `protons` fetches it from its GitHub
+  releases, checks it against the SHA-256 GitHub publishes, renews it, and removes it.
+- On Linux, a program its maker publishes as a plain archive (`.tar.gz`, `.zip` and the
+  like) or as a bare file is installed: unpacked into a folder of its own, put in the app
+  menu, updated and removed, where it was only downloaded before. The plan's action is
+  `PlaceArchive`, and `plan::only_downloaded` is asked for which system.
+- Six more sources. On Windows, **Scoop**'s lists: Scoop is set up the first time by its
+  own installer, and kept out of sight. On Linux, **Homebrew**'s command-line programs
+  (set up the same way), **AppImageHub**, and the Debian and Ubuntu packages listed by
+  **deb-get**, each from its maker's own releases or repository. On Android, the apps whose
+  settings are shared in **Obtainium**'s list, from their makers' own projects. On all
+  three desktops, open **fonts** from Fontsource, put among the person's own fonts with
+  their licence.
+- `SourceKind` has `Scoop`, `AppImageHub`, `DebGet`, `Obtainium` and `Fonts`; `Format` has
+  `ScoopPackage`, `BrewFormula` and `Font`; `plan::Action` has `PlaceFont`. A Homebrew
+  program for Linux goes by `brew:formula/<name>`.
+- On a Mac, the apps that are there and carry Sparkle are brought up to date from their
+  makers' own feeds (`SourceKind::Sparkle`, `plan::Action::UpdateMacApp`): each download is
+  checked against the key the app itself carries before it takes the app's place. A version
+  its maker wants the person to choose is `plan::Action::UpgradeMacApp`. A client on a Mac
+  calls `install::sparkle::put_back_what_was_cut_off` as it starts.
+- For who builds on Fetch: `os::Host` has `is_this_computer`, `install::unattended_update`
+  is asked instead of `unattended` for an update made with nobody there, and
+  `SourceKind::is_a_kept_list` says which sources are lists of other makers' apps.
+- `meta` also gathers what is known of an app's safety: flaws CISA says attackers use
+  (`attacked`), leaks at its service (`breaches`, Have I Been Pwned), how its terms are
+  graded (`terms`, ToS;DR), whether an account can have a second step (`two_step`, 2FA
+  Directory) and how hard it is to delete (`leaving`, JustDeleteMe), whether IzzyOnDroid
+  built the file on offer again (`rebuilt`), and whether Privacy Guides recommends it
+  (`recommended`). Lists are fetched whole once a day and searched on the device; ToS;DR
+  is asked about a website, and Codeberg (IzzyOnDroid's builds) about an Android app.
+- `trackers` finds the trackers in an Android app by Exodus Privacy's list: some of them
+  from its manifest before it is fetched, all of them once it is.
+- An install keeps what it saw in the file it fetched (`looked`): the trackers in an
+  Android app and, on Windows, who signed a program. A Windows program changed after its
+  maker signed it is not opened, unless its source's checksum matches.
+- A system package's page has what the distribution's AppStream catalog says of it, read
+  from this device: its description and pictures (`about`, `pictures`), what is new in its
+  version, who makes it, where to donate, get help or report a problem, and the age it is
+  for, which Family mode and the question before what is for adults go by. Of several apps in
+  a package it is the one the package is named after, with the highest age of them all. Its
+  pictures come from the distribution's own server or GitHub, and from nowhere else. Where there is no catalog (Alpine, Fedora), an
+  installed app's own file says it.
+- On Debian and Ubuntu, packages are filed under the kinds of app their catalog names. None
+  was: its lists are written another way than was read.
+- `meta::funding`: where a project on GitHub takes donations, from its `FUNDING.yml`.
+- `meta::pageviews`: how many times an app's Wikipedia article was opened last month.
+- `alternatives`: apps that can stand in for a well-known one, from switching.software and
+  Awesome Privacy, known by its id or by its name and maker. `Catalog::similar` lists them, and `Similar::credits` says who
+  recommends them.
+- `windows_arm::said_of`: how a program runs on Windows with an Arm processor, from Works on
+  Windows on Arm; `platform::windows_on_arm` says whether this is such a computer.
+- On a Linux that runs Android apps, the lists behind `Catalog::similar` no longer put forward
+  F-Droid's apps, nor those of repositories like it.
+- `icons::pictured_by` says where the picture of a well-known app on Google Play comes from
+  without Google Play: the same software on Flathub, or its makers' own website.
+- A website's picture that was asked for while offline is asked for again. Google Docs, Sheets, Slides, Keep, Meet
+  and Messages have their own pictures instead of Google's G.
+- `icons::forget_google_plays` drops the app pictures kept from Google Play's pages. A client
+  calls it at every start.
+- Who is streaming a game right now on Twitch and Kick: `live::streams`, by the game's
+  number at IGDB, which `meta` now reads from Wikidata (`OtherIds::igdb`). It is asked of
+  Crumpet's server (`server/`, `GET /v1/live`), which keeps the keys they want; without
+  a server's address nothing is asked.
+- A game's or app's newest videos on YouTube, and what its makers have live there:
+  `videos::newest`, from the channels `meta` now reads from Wikidata
+  (`OtherIds::youtube`). It is asked of the same server (`GET /v1/videos`), and only once
+  the person agreed to what YouTube wants agreed to (`videos::agreements`).
+- `crumpet_fetch::listings` finds physical copies for sale: a game on a disc or cartridge, a
+  film on Blu-ray, an album on vinyl or CD, with the shop, the price, what sending it costs
+  where the shop says, and the way there. Codes to download, sequels and other things of the
+  same name are left out. It asks a server you name; without one it asks nobody.
+- `server/` is that server. It is small, runs on Cloudflare's free plan or with
+  `node server.mjs` on a machine of your own, and keeps the shops' key secret.
+  `crumpet_fetch::server` says which server to ask, if any:
+  the person's own address and the switch for it are in `server.json`, for every Crumpet app.
+- `crumpet-fetch copies game <name>` (or `film`, `album`) lists copies in a terminal.
+- An app the AUR or a system's repositories package in several ways ("wowup", "wowup-bin",
+  "wowup-git") is one app with each as a source, where the listings agree on whose it is
+  and not only on its name. `merge::sources_of` calls them "AUR", "AUR · prebuilt",
+  "AUR · newest code"; `merge::which_package` says the same of one id. A package of
+  somebody else's that few people voted for is listed, and never stands for the app.
+- `Source::packagings` gives an app's other packages at one source.
+- Installing another of an app's packages from the AUR puts it in the place of the one
+  that is installed, where nothing else needs that one, pacman was not told to hold it and
+  the computer does not start with it. pacman refused before. `install::aur::in_the_way`
+  says beforehand what would go, or that it is not known, and `install::aur::carry_out` is
+  given what the person was told: it takes nothing else away.
+- What an install finds missing is said as that ("Hearthstone needs Battle.net."), no
+  longer as something for the person to go and install, and names what a client can put in
+  first: `told::Action::InstallFirst` with the apps to choose from, best first. It replaces
+  the `OpenPage` that a missing launcher gave.
+- `needs::first` says what an install will need before it starts, and `needs::to_install`
+  what provides Python, Flatpak, snapd, FUSE, GameMode, MangoHud or a torrent app on this
+  system.
+- `source::winget::set_up` puts winget in where a Windows has none, or one too old.
+- On a Debian, Ubuntu or postmarketOS that never fetched its package lists, Flatpak, snapd
+  and Python are offered all the same, and installing a package fetches the lists first where
+  there are none or they are more than a day old. It is one password for both. Where a new
+  Ubuntu is fetching them itself just then, that is waited for.
+- Steam comes through Flathub where a system's own cannot be had (Ubuntu's asks for another
+  kind of processor to be switched on). Where Flatpak is missing too, `first::look_up` says
+  so with the action to put that in, and is asked again after it. The same for Python before
+  a program for Windows (`Platform::needs_python_for_windows`; call `offer_windows` once it is
+  in), and for a source that is there but turned off, with the action to turn it on.
+- A Windows game from GOG or Amazon says beforehand that it needs Python. Amazon's was
+  downloaded whole and called set up, and did not start.
+- What controllers need for Steam's Flatpak (the package "steam-devices") goes in with it
+  on Debian, Ubuntu, Fedora, openSUSE and Arch. Steam told people to install it themselves.
+  Where it cannot be had, or the password is not given, Steam goes in without it.
+- Flatpak that goes in because an app needs it brings Flathub, for the same password.
+- A Steam game on a device without Steam is offered as "Install with Steam", with its page on
+  Steam's website second (first, where it costs money and is not known to be owned). The page
+  on the web was all there was, so nothing went on in Steam once Steam was put in.
+- `first` (in the install crate) carries an install on once what it needed is in: it finds
+  the missing thing in the catalog, says what to ask before it goes in, and keeps what waits
+  for it in line. Clients that install games can share it instead of each writing their own.
+- The run recipe of a game launcher that came with this version is followed without being
+  chosen, unless enough people on that kind of system say it fails: Battle.net then installs
+  without questions, with what its sign-in window needs. An update that accepts no licences
+  keeps the settings it was set up with.
+- A piece that a run recipe names and that cannot be fetched is left out and written in the
+  log, and the others still go in. It kept the whole program from being installed. A piece
+  that is in there already is not asked for again, which stopped updates.
+- `runrecipe::write_files` takes `keep`: a settings file that is there stays, where the
+  person did not choose the recipe and it is not their own.
+- What Wikidata says of a game now includes its genres, whether it is played alone,
+  against others or as a team (`meta::wikidata::Identity::genres` and `modes`), and what critics
+  gave it on average, with who gathered the reviews and how many (`score`). Also what it is made
+  with (`engines`), who wrote its music (`composers`), how many can play (`players`) and a link
+  to its trailer (`trailer`), where Wikidata has them.
+- A game that is called what its series is (StarCraft) is matched to its own Wikidata item.
+  Before, the two were taken for one name with two meanings, and neither was used. Nor is
+  it taken for a new game of the same name that is still to come.
+- An app is matched to its Wikidata item by its maker in every language. Before, somebody
+  using Arabic, Russian, Chinese, Japanese, Korean or Hindi often got no match, because the
+  maker's name was compared only as that language writes it.
+- Add-ons that other players made have pages of their own: `SourceKind::AddOns` has World
+  of Warcraft's from GitHub. What fourteen Steam games have at Thunderstore (Valheim, Lethal
+  Company, Risk of Rain 2 and others, see `addons::games::GAMES`) is written and switched
+  off until Thunderstore says that an app may read its lists.
+- Balatro's mods are found too: some 440, from the Balatro Mod Index, whose list comes with
+  Crumpet Fetch. (The index has not been looked after since September 2026.)
+- Hollow Knight's mods are found, some 720, from ModLinks, the list that its players' own
+  programs install from, each with its checksum and what it needs. `Package::others` has the
+  files of a mod that is not the same on every system.
+- Kerbal Space Program's mods are found, some 1,170, from the list of CKAN, the program its
+  players use: those on GitHub that are for the game as it is now, with what they need. The
+  list is fetched once a day at most, and only where that game or its mods are looked at.
+- Luanti (once Minetest) has its games, mods and texture packs, from its own site ContentDB,
+  whichever store its page is from.
+- `Catalog::community_add_ons` lists what players made for a game, the most used first. Its
+  answer is an `addons::Community`: the `apps`, whether every site in use that has some
+  answered in full (`whole`), and whether a site has more than are listed (`more`). With no
+  apps and `whole` false, "no add-ons" would be untrue. A source of your own answers
+  `Source::community_add_ons` with the same.
+- A search that names the game finds its add-ons by any word of their names ("balatro
+  clock"). One that names none finds only what it plainly means ("steamodded", "ferram") and
+  asks nobody for it. A mod of Balatro makes way there for an app of the same name. The game stands before its add-ons. Family mode holds for all of it.
+- World of Warcraft's add-ons are not asked for where GitHub is switched off.
+- `Catalog::add_on_package` tells everything that is needed to put an add-on into its game:
+  each file, its checksum where the site publishes one, which edition of World of Warcraft
+  it is for, and the add-ons it needs itself. Its last argument, `here`, says that the
+  add-on is on this device already: in Family mode, one that is new is refused where nobody
+  says for whom it is, and one that is there is still brought up to date.
+- `Action::AddOn` and `Format::AddOn` are new: a program that matches on either has one more
+  case.
+- `addons::Place` has new kinds: a program that matches on it has more cases. In
+  `Package::needs`, no version means that any will do.
+- `crumpet_fetch_install::addons` puts community add-ons into World of Warcraft and into
+  Steam's games made with Unity (through the loader BepInEx), updates them and takes them
+  out again. It finds the games on the device, also those other launchers installed on
+  Linux, checks all of an add-on's file before the game is touched, and never writes over
+  what the person or another program put there without being told to.
+- The same for Balatro: mods go where the game keeps what it saves, and their loader Lovely
+  beside the game. `GameFolder::mods` and `Installed::outside` name that other folder.
+- The same for Hollow Knight. Its Modding API replaces files of the game's own: they are kept,
+  and are put back exactly when it is taken out. It is only put into the version of the game
+  that it is made for, and what Steam put there since is left alone.
+- The same for Kerbal Space Program: each mod's files go where CKAN's list says, never among
+  the game's own parts, and a mod is not put in beside one that it can't be with.
+- The same for Luanti: a game, a mod or a texture pack goes where Luanti keeps its own, also
+  where Luanti is a Flatpak. `Installed::next_step` says how it is turned on there.
+- `told::Action::TakeOver`: what an add-on would take the place of was not put there by
+  Crumpet, and the person is asked first. A client that matches every `Action` needs a line
+  for it. With the person's yes, its text goes back in as `take_over: Some(text)`, to
+  `addons::install` or `community::add`. That yes holds for exactly what the question was
+  about: if anything else is in the way, there is a new question, which names both.
+- `addons::is_here` says whether a game that has community add-ons is on the device, whoever
+  installed it.
+- `crumpet_fetch_install::community` does all of it in one call, for an add-on of a game or
+  an app: `add` finds what it is for on this device, puts in what the add-on needs (the newest
+  of each) and then the add-on, and says what is left to do and where anything it replaced is
+  kept. If it fails or is stopped half way, what it put in is taken out again, except what
+  another add-on needs by now; the error's detail names what stays. If something it needs is
+  taken out from another window meanwhile, it doesn't go in either, and the person is told to
+  try again. `remove` takes an add-on out, with what only came along for it, and says what stays
+  on the device; an error from it means that the add-on itself is still in a game. Where a
+  game is not found, `told::Action::FindGame` asks for its folder, and
+  `addons::remember_folder` keeps the answer.
+- Apps fetched from their makers' own websites are listed as "Direct", where the source was
+  called "Makers' websites".
+- `Catalog::add_ons` says of each add-on when it came out (`AppSummary::released`), whether
+  it is still to come (`to_come`), what players think of it and, at GOG, what it is and how
+  much is off its usual price. Steam's are asked for in one request where it was one each.
+- `AppSummary::adds_to` names the game an add-on is for. A search that finds an add-on has
+  its game before it, asked for where the search did not find it, and
+  `addons::under_their_games` puts a list in that order. It is told what was `typed`: of a
+  game that was not named, it keeps three of the add-ons that others made, and brings the game up only to one that is
+  itself what was typed.
+- Each place that is asked about an app can be left out by itself: `meta::Ask::leave_out`
+  names them, `Meta::leave_out` takes what they said out of what is kept, and
+  `Catalog::ask_protondb` and `Catalog::anticheat` do the same for a Steam game's page.
+- Apps are sorted into 28 categories where there were 14: AI tools, News and weather, Books
+  and comics, Maps and travel, Food and drink, Money, Sports and scores, Notes and
+  planning, Photo and video editing, Audio and music making, Science and engineering, Files
+  and sharing, Privacy and security, Themes and wallpapers and Accessibility are new or
+  stand by themselves, and games have 19 kinds instead of 13, with horror, survival, fighting, casual
+  and visual novels among them. The list was drawn from what the sources file apps under;
+  F-Droid's, IzzyOnDroid's and OpenStore's own categories that were filed nowhere now are.
+- Categories no longer take Google Play's lists or its pages' word for what an app is: its
+  terms are for personal, non-commercial use. The well-known apps Crumpet names itself still
+  link to Google Play.
+- `categories::Category` and `GameKind` have a line on what is in them (`about`), a category
+  is still found by a title it had before, and `Catalog::known_in` and
+  `Catalog::sources_filing` say what is known to be in one, and which sources list it,
+  without asking anyone.
+- Twenty more websites that can be added as apps: sport, recipes, learning, travel, books.
+- When F-Droid's website does not answer, its part of a category comes from its signed
+  index, where that is on the device.
+
 ## 0.13.0 (2026-12-29)
 
 - A Linux that runs Android apps through Teacake (`Platform::offer_android`, still off
