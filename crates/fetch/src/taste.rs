@@ -140,7 +140,7 @@ pub fn kind_of(app: &AppSummary) -> String {
 }
 
 /// May it be remembered at all?
-fn may_be_kept(app: &AppSummary) -> bool {
+pub fn may_be_kept(app: &AppSummary) -> bool {
     !app.adult && !app.restricted && !matches!(app.id.source, SourceKind::Torrent | SourceKind::Own)
 }
 
@@ -240,6 +240,13 @@ impl Taste {
         if may_be_kept(app) && !self.hides(&app.id) {
             self.liked.retain(|known| known.id != app.id.to_string());
             self.hidden.insert(0, Known::of(app, now));
+        }
+    }
+
+    /// Like or Not interested was pressed again: neither is said of it now.
+    pub fn take_back(&mut self, id: &str) {
+        for list in [&mut self.liked, &mut self.hidden] {
+            list.retain(|known| known.id != id);
         }
     }
 

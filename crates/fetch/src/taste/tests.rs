@@ -178,3 +178,28 @@ fn only_the_person_can_read_it() {
     let mode = std::fs::metadata(Taste::file(&folder.library())).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0);
 }
+
+/// None of it may be put into a request. What asks the network for anything is elsewhere in
+/// this crate, so nothing but the day's picks, which ask for nothing, may know of it.
+#[test]
+fn nothing_that_asks_the_network_knows_of_it() {
+    fn look(folder: &Path, knows: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                look(&path, knows);
+            } else if path.extension().is_some_and(|ending| ending == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                if ["taste::", "taste.json", "::taste", "mod taste"].iter().any(|word| text.contains(word)) {
+                    knows.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut knows = Vec::new();
+    look(crates, &mut knows);
+    knows.sort();
+    knows.dedup();
+    assert_eq!(knows, ["lib.rs", "picks.rs", "taste.rs", "tests.rs"]);
+}
