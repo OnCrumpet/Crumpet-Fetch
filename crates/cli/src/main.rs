@@ -343,6 +343,9 @@ fn main() -> ExitCode {
     if !pretending && !demo {
         platform.offer_windows(!own.hide_windows_apps);
         platform.offer_android(own.show_android_apps);
+        if platform.runs_android() {
+            platform.know_google_play(crumpet_fetch_install::teacake::google_play_here(&dirs));
+        }
         if let Some(why) = platform.why_no_android().filter(|_| own.show_android_apps && !for_an_assistant) {
             eprintln!("Android apps are not shown: {why}");
         }

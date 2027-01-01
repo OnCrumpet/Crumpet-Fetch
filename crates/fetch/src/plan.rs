@@ -6,6 +6,7 @@
 use crate::asset::{AssetInfo, Format};
 use crate::model::Asset;
 use crate::platform::{LinuxFamily, Os, Platform};
+use crate::teacake::PlayHere;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
@@ -52,6 +53,12 @@ pub enum Action {
     WindowsApp,
     /// Set an Android app up to run on Linux through Teacake (see `teacake`).
     AndroidApp,
+    /// Open an app's page in Google Play, in the Android on this Linux, and wait for the
+    /// person to install it there (see the installer's `teacake`).
+    GooglePlay,
+    /// Set Google Play up on this Linux first. Only ever after the person was told what
+    /// comes and said yes, so a client asks for it by itself: no install carries it out.
+    SetUpGooglePlay,
     /// Hand a torrent's link to a torrent client, which does the downloading.
     Torrent,
     /// Fetch a game's installer from GOG with the person's sign-in, and set it up
@@ -495,6 +502,34 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 action: Action::OpenLauncher,
                 verb: format!("Open in {launcher}"),
                 steps,
+                command: None,
+            };
+        }
+        Format::StoreApp if p.os == Os::Linux && asset.url.starts_with("https://play.google.com/") => {
+            // (The button says what every other source's does. That it is
+            // Google Play's is on the card's title.)
+            let (action, steps) = match p.google_play_here() {
+                PlayHere::Ready => (
+                    Action::GooglePlay,
+                    [
+                        "Google Play opens on this app, in a window of its own",
+                        "You press Install there. The first time, you sign in to Google. Crumpet Market never sees your account",
+                        "Then it is in your Library and among your apps. Google Play keeps it up to date",
+                    ],
+                ),
+                _ => (
+                    Action::SetUpGooglePlay,
+                    [
+                        "The first time, Google Play has to be set up. You see what that means before anything happens",
+                        "Your system asks for your password once. After that, all apps install without this step",
+                        "Google Play then opens on this app. You sign in to Google there, and Crumpet Market never sees your account",
+                    ],
+                ),
+            };
+            return InstallPlan {
+                action,
+                verb: "Install".to_string(),
+                steps: steps.iter().map(|step| step.to_string()).collect(),
                 command: None,
             };
         }

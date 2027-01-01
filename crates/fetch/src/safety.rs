@@ -55,6 +55,8 @@ pub struct Permission {
     pub text: String,
 }
 
+/// What an app in Droidloom can reach, by Droidloom's own documents.
+const IN_DROIDLOOM: &str = "It runs in Droidloom, the Android on this computer. It can open your Documents, Downloads, Music, Pictures and Videos if you allow it there.";
 const LOOSE: &str = "Not sandboxed. It can access your files and anything else you can.";
 
 pub(crate) fn fact(mark: Mark, text: &str) -> Fact {
@@ -612,10 +614,12 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
             facts[3] = fact(
                 Mark::Note,
                 match option.plan.steps.iter().any(|step| step == plan::IN_DROIDLOOM) {
-                    true => "It runs in Droidloom, the Android on this computer. It can open your Documents, Downloads, Music, Pictures and Videos if you allow it there.",
+                    true => IN_DROIDLOOM,
                     false => "Teacake's own engine keeps it apart from your files and other apps, and asks before it may use them.",
                 },
             );
+        } else if matches!(option.plan.action, Action::GooglePlay | Action::SetUpGooglePlay) {
+            facts[3] = fact(Mark::Note, IN_DROIDLOOM);
         } else if matches!(format, Format::Apk | Format::ApkBundle) {
             facts[3] = fact(Mark::Good, "Sandboxed by Android. It can only access what you allow.");
         }

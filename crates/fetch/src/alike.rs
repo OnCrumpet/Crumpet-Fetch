@@ -181,10 +181,13 @@ impl Member {
             .filter(|id| sources.contains(&id.source))
             .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
-        // On Linux a winget entry is the Windows build, run through Proton: only
-        // where nothing else has it.
-        let windows_build = |id: &&AppId| platform.os == crate::platform::Os::Linux && id.source == SourceKind::Winget;
-        let id = here.iter().find(|id| !windows_build(id)).or(here.first())?.clone();
+        // On Linux a winget entry is the Windows build, run through Proton, and Google
+        // Play's is Android's: only where nothing else has it.
+        let borrowed = |id: &&AppId| {
+            platform.os == crate::platform::Os::Linux
+                && matches!(id.source, SourceKind::Winget | SourceKind::GooglePlay)
+        };
+        let id = here.iter().find(|id| !borrowed(id)).or(here.first())?.clone();
         let mut app = AppSummary::new(id, self.name.clone());
         app.summary = self.summary.clone();
         Some(app)

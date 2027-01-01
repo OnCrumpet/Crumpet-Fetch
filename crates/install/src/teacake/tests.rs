@@ -3,7 +3,7 @@ use crate::test_program::a_program;
 use crumpet_fetch::model::Asset;
 use std::cell::Cell;
 
-const PACKAGE: &str = "org.example.mines";
+pub(super) const PACKAGE: &str = "org.example.mines";
 const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
@@ -24,6 +24,7 @@ case "$*" in *"--engine droidloom"*) ends="--engine droidloom"; has="$here/droid
 engine="$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64"
 case "$json $*" in
     "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list") ;;
+    "yes google-play" | "yes google-play org."* | "yes list --no-start" | "yes setup apk-starter --with microg" | "yes setup droidloom --with "*" --agreed") ;;
     "no launch "*" $ends") [ -e "$has/$2" ]; exit ;;
     *) echo "usage" >&2; exit 2 ;;
 esac
@@ -32,7 +33,13 @@ if [ -e "$here/$1.waits" ]; then sleep 30; fi
 if [ -e "$here/$1.fails" ]; then cat "$here/$1.fails"; exit 6; fi
 case "$1" in
     info) cat "$here/info.says"; exit ;;
+    google-play)
+        if [ ! -e "$here/play.state" ]; then echo "usage" >&2; exit 2; fi
+        if [ -z "$2" ]; then echo "{\"ok\":true,\"data\":$(cat "$here/play.state")}"; exit; fi
+        if [ -e "$here/installs-at-once" ]; then mkdir -p "$here/droidloom"; : > "$here/droidloom/$2"; fi ;;
     setup)
+        if [ -e "$here/setup.slow" ]; then sleep 2; fi
+        if [ "$2" = droidloom ]; then echo '{"ok":true,"data":{"engine":"droidloom","restart":true}}'; exit; fi
         branch=teacake
         if [ -e "$here/no-engine" ]; then branch=stable; fi
         state="state-of-$(cat "$here/version")"
@@ -66,14 +73,14 @@ for last; do :; done
 rm -r "$here/flatpak/$last"
 "#;
 
-struct Trial {
-    dirs: Dirs,
-    root: PathBuf,
+pub(super) struct Trial {
+    pub(super) dirs: Dirs,
+    pub(super) root: PathBuf,
 }
 
 impl Trial {
     /// A computer with Flatpak and Teacake.
-    fn new(tag: &str) -> Trial {
+    pub(super) fn new(tag: &str) -> Trial {
         // (A quote in its name: the paths are written into a script.)
         let root = std::env::temp_dir().join(format!("crumpet-teacake-{tag}-it's-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -101,17 +108,17 @@ impl Trial {
         trial
     }
 
-    fn says(&self, name: &str, what: &str) {
+    pub(super) fn says(&self, name: &str, what: &str) {
         std::fs::write(self.root.join(name), what).unwrap();
     }
 
-    fn fails(&self, command: &str, code: &str, message: &str) {
+    pub(super) fn fails(&self, command: &str, code: &str, message: &str) {
         let said = format!(r#"{{"ok":false,"error":{{"code":"{code}","message":"{message}"}}}}"#);
         self.says(&format!("{command}.fails"), &said);
     }
 
     /// What it was asked since the last time, whole.
-    fn asked_whole(&self) -> Vec<String> {
+    pub(super) fn asked_whole(&self) -> Vec<String> {
         let asked = std::fs::read_to_string(self.root.join("asked")).unwrap_or_default();
         let _ = std::fs::remove_file(self.root.join("asked"));
         asked.lines().map(str::to_string).collect()
@@ -227,7 +234,7 @@ fn asset(package: &str, signer: &str) -> Asset {
 }
 
 /// Is asked for nothing.
-struct Nothing;
+pub(super) struct Nothing;
 impl Http for Nothing {
     fn get(&self, url: &str) -> Result<String> {
         panic!("{url}")

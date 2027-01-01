@@ -32,6 +32,87 @@ pub fn keeps_apart() -> bool {
     false
 }
 
+/// May Crumpet set Google Play up, where the person asks for it? It is Google's software,
+/// which Droidloom supplies: should Google object, this is the one line to change. The setup
+/// is then offered nowhere, and a Google Play that is there already is still opened.
+pub const SETS_UP_GOOGLE_PLAY: bool = true;
+
+/// What the person says yes to with Google Play's setup, kept with the other agreements.
+pub fn googles_terms() -> crate::agreements::Agreement {
+    crate::agreements::Agreement {
+        key: "google-play".to_string(),
+        name: "Google Play's terms of service".to_string(),
+        url: "https://play.google.com/about/play-terms/".to_string(),
+    }
+}
+
+/// What to tell the person before Google Play is set up on this device, a paragraph each.
+/// They have to have said yes to it: see `plan::Action::SetUpGooglePlay`.
+pub fn before_google_play(platform: &crate::platform::Platform) -> Vec<&'static str> {
+    let linux = platform.linux.as_ref();
+    let mut said = vec![
+        "This app comes from Google Play, which isn't on this computer yet. Crumpet Market can add it now. You only do this once.",
+        "It downloads about 1.3 GB, which takes a few minutes, and your system asks for your password.",
+    ];
+    // (Its packages can only be had together with all the others there.)
+    if linux.is_some_and(|linux| linux.family == crate::platform::LinuxFamily::Arch) {
+        said.push("On this system, it also installs all waiting system updates.");
+    }
+    if linux.is_some_and(|linux| linux.image) {
+        said.push("You have to restart the computer once afterwards.");
+    }
+    said.push("Google Play is Google's software, and not open source. It is supplied by the Droidloom project, which runs Android apps here, and not by Google. You sign in to Google there yourself: Crumpet Market never sees your account.");
+    said
+}
+
+/// What is known of Google Play on this Linux, where it runs in Droidloom, a whole Android
+/// (Teacake tells: see the installer's `teacake::google_play_here`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PlayHere {
+    /// Nobody asked, or this Teacake is older than the question. Nothing is said of Google
+    /// Play then, and none of its apps is offered.
+    #[default]
+    Unknown,
+    /// It can open an app's page.
+    Ready,
+    /// It is not here, and could be.
+    CanBeSetUp,
+    /// The Android here has microG in its place, which has no store.
+    HasMicroG,
+    /// The Android here was started without it, and takes it only when it is emptied.
+    AndroidInUse,
+    WrongProcessor,
+    NoGraphics,
+    NoWayland,
+}
+
+impl PlayHere {
+    /// Why no app can be had from Google Play here, for somebody who has heard of none of
+    /// this. `None`: one can, or nothing is known.
+    pub fn why_not(self, on_a_tv: bool) -> Option<&'static str> {
+        Some(match self {
+            PlayHere::Unknown | PlayHere::Ready => return None,
+            PlayHere::CanBeSetUp if !SETS_UP_GOOGLE_PLAY => "This app is only on Google Play, which isn't on this computer",
+            // (The system asks for a password in a window of its own, which no remote reaches.)
+            PlayHere::CanBeSetUp if on_a_tv => {
+                "This app is only on Google Play. To set that up, plug in a keyboard and mouse once and open Crumpet Market on the desktop"
+            }
+            PlayHere::CanBeSetUp => return None,
+            PlayHere::HasMicroG => {
+                "This app is only on Google Play. You chose microG for Android apps on this computer, which has no store"
+            }
+            PlayHere::AndroidInUse => {
+                "This app is only on Google Play. Android on this computer was started without it, and adding it now would delete the apps in there"
+            }
+            PlayHere::WrongProcessor => "This app is only on Google Play, which can't run on this computer's processor",
+            PlayHere::NoGraphics => "This app is only on Google Play, which can't run with this computer's graphics",
+            PlayHere::NoWayland => {
+                "This app is only on Google Play, which doesn't work in this kind of desktop session. Sign out, and choose the one with Wayland in its name where you sign in"
+            }
+        })
+    }
+}
+
 /// Is this version of Landlock enough? (Below nought: there is none.)
 #[cfg(target_os = "linux")]
 fn enough(version: libc::c_long) -> bool {

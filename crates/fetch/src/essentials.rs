@@ -152,7 +152,7 @@ impl Essential {
         // unless the list says that the one app is for both.
         let on_tv = platform.form_factor == FormFactor::Tv;
         let touch = platform.linux.as_ref().is_some_and(|linux| linux.ubuntu_touch);
-        let usable: Vec<AppId> = self
+        let mut usable: Vec<AppId> = self
             .ids
             .iter()
             .filter_map(|id| AppId::parse(id))
@@ -164,7 +164,9 @@ impl Essential {
             .filter(|id| id.source != SourceKind::Recipe || crate::recipe::made_for(&id.key, platform))
             .collect();
         let linux = platform.os == crate::platform::Os::Linux;
-        let foreign = |id: &AppId| linux && id.source == SourceKind::Winget;
+        let foreign = |id: &AppId| linux && matches!(id.source, SourceKind::Winget | SourceKind::GooglePlay);
+        // (The list has Google Play's first, for phones. On a Linux it is the last resort.)
+        usable.sort_by_key(|id| linux && id.source == SourceKind::GooglePlay);
         // The distribution's own package, by whichever of its names the device has.
         let manager = sources.iter().copied().find(|kind| linux && distribution(*kind));
         let packaged = || {

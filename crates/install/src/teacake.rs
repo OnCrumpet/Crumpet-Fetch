@@ -842,5 +842,11 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
     Ok(())
 }
 
+mod play;
+pub use play::{get_from_play, google_play_here, kept_from_play, set_up, Came, With};
+
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
+
+#[cfg(all(test, target_os = "linux"))]
+mod play_tests;

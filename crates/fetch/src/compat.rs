@@ -122,6 +122,9 @@ pub const VIA_PROTON_ONLY: &str = "Made for Windows. Crumpet Market sets it up t
 pub const VIA_TEACAKE: &str =
     "Made for Android. Crumpet Market sets it up to run here through Teacake. Many apps work, not all.";
 
+/// What the page of an app on Google Play says on a Linux.
+pub const VIA_GOOGLE_PLAY: &str = "Made for Android phones. Many work here, not all.";
+
 /// Why an APK is not offered where its source gives nothing to check it against.
 pub const NO_CHECKSUM: &str = "Made for Android, and published without the checksum that is needed to install it here";
 
@@ -295,7 +298,17 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
             _ => Verdict { level: Level::Compatible, note: None, score: 1 },
         };
     }
-    // 0. A Windows installer on a Linux where the store can set Windows programs up
+    // 0. An app on Google Play, on a Linux whose Android has that or can get it.
+    let on_google_play = info.format == Format::StoreApp && info.os == TargetOs::Known(Os::Android);
+    if on_google_play && p.os == Os::Linux {
+        return match p.why_no_google_play() {
+            None if p.offers_google_play() => {
+                Verdict { level: Level::Compatible, note: Some(VIA_GOOGLE_PLAY.to_string()), score: 1 }
+            }
+            why => Verdict::no(why.unwrap_or("Built for Android")),
+        };
+    }
+    //    A Windows installer on a Linux where the store can set Windows programs up
     //    (see `winrun`): usable, said plainly, and below anything made for Linux.
     if p.runs_windows() && info.os == TargetOs::Known(Os::Windows) && matches!(info.format, Format::Exe | Format::Msi) {
         let score = match &info.arch {
