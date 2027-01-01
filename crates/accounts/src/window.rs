@@ -43,6 +43,40 @@ fn to_forget(folder: &Path) -> PathBuf {
     folder.with_file_name(name)
 }
 
+/// Beside a window's folder: a sign-in was begun on it, and nobody is known to have signed in.
+/// What else a store's page is opened for with nobody signed in under Settings (a review is
+/// posted there) leaves a session too, which the person goes on using.
+fn begun_there(folder: &Path) -> PathBuf {
+    let mut name = folder.file_name().unwrap_or_default().to_os_string();
+    name.push("-begun"); // (not shown)
+    folder.with_file_name(name)
+}
+
+/// A sign-in is about to begin on this folder. (On a session that is there already it leaves
+/// nothing that was not there before.)
+pub fn begin(folder: &Path) -> Result<()> {
+    match session_kept(folder) {
+        true => Ok(()),
+        false => crumpet_fetch::library::write_private(&begun_there(folder), b""),
+    }
+}
+
+/// Is what the window holds there left from a sign-in that did not come to its end?
+pub fn was_begun(folder: &Path) -> bool {
+    begun_there(folder).exists()
+}
+
+/// That sign-in is over: somebody signed in, or what it left is gone.
+pub fn ended(folder: &Path) {
+    let _ = std::fs::remove_file(begun_there(folder));
+}
+
+/// The session there is not for whoever comes next: it goes before a window opens on it, and
+/// at the next start (see [`SignInWindow::settle`]).
+pub fn must_go(folder: &Path) -> Result<()> {
+    crumpet_fetch::library::write_private(&to_forget(folder), b"")
+}
+
 /// Whoever signs in to a store holds this from before its page opens until the account is
 /// kept, or the sign-in came to nothing: so no other Crumpet app takes what is there
 /// meanwhile for left over (see [`SignInWindow::came_to_nothing`]). `None` where another
@@ -224,6 +258,9 @@ impl SignInWindow {
     }
 
     fn ask_with(&self, mut command: Command, site: &str, data_dir: &Path) -> Result<Option<String>> {
+        // While it is open, no other Crumpet app takes what is there for left over. (A sign-in
+        // has this already.)
+        let _turn = signing_in(data_dir);
         // Signed out before, and the session could not be cleared then: never shown to
         // whoever signs in next.
         self.settle(store_of(site), data_dir)?;
