@@ -7,6 +7,22 @@ change its interfaces. Crumpet Market names the tag it is built on in its own
 
 ## Unreleased
 
+## 0.15.1 (2027-01-01)
+
+- `install::launch_told` starts a program as `launch_timed_with` does, and also says when it
+  closes with an error within its first minute. A program that closes straight away because a
+  library is missing is an error too when the script around it ends well, as the one of GOG's
+  Linux games does.
+- A keyring that is slow to answer, as just after a start, is no longer taken for nobody being
+  signed in to GOG: its answer is waited for a few seconds more, and after that it is what is said.
+- A Steam game whose last day of play Steam does not know has none. (Steam gives the second day
+  of 1970 for it, which was shown as a day.)
+- `crumpet_fetch_install::sign_in` signs in to Steam, GOG and Epic from beginning to end, for
+  every app that shows these accounts: in the sign-in window, in Crumpet Browser on a TV, or
+  on another device. It keeps the account, signs out again, clears up after a sign-in that
+  came to nothing, and asks Epic again what the person owns. An app lends it what it needs
+  through `Asks`, and shows the `Step`s.
+
 ## 0.15.0 (2026-12-31)
 
 - Three sources are gone, because their terms do not allow an app that earns money to use
