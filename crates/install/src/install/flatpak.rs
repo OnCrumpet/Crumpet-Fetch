@@ -267,7 +267,6 @@ fn install_runtime(
 ) -> Result<()> {
     let unread = |place: &str| {
         crumpet_fetch::told::Told::new(format!("{place} could not be read."))
-            .that_names_others()
             .detail("What this app needs to run is looked for there.")
             .action(crumpet_fetch::told::Action::TryAgain)
     };

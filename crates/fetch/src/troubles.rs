@@ -7,9 +7,10 @@
 //! What is sent is what was shown. Every app works the same where nothing is ever sent,
 //! and a copy somebody built themselves has no inbox to send to and never asks.
 //!
-//! What a fact may hold is decided in [`clean`]: an error's own words can have a name, a
-//! search or a folder in them, so everything of that kind is taken out before anything is
-//! written down. Who sent a report is not in it, and nothing tells that two reports came
+//! An error's own words can have a name, a search or a folder in them. Of a failed install
+//! only the sentence is told, as it stands in the code, without what was filled in
+//! ([`in_our_words`]). A crash can say anything, so everything of that kind is taken out of
+//! its words before they are written down ([`clean`]). Who sent a report is not in it, and nothing tells that two reports came
 //! from one person. Each has a random number of its own that only this device knows, by
 //! which the person can have that one deleted.
 //!
@@ -130,9 +131,9 @@ pub struct FailedInstall<'a> {
     /// The way it is installed, by the name the code has for it (`SystemPackage`).
     pub step: &'a str,
     pub error: &'a Error,
-    /// What the app is called: its name and its id. Taken out of the error, whether or not
-    /// the person adds the name.
-    pub names: &'a [&'a str],
+    /// Every sentence the client can say, in English, with `{}` where something is filled
+    /// in: what its translations go by. What an error says is told by these alone.
+    pub sentences: &'a [String],
 }
 
 impl Maker {
@@ -159,7 +160,7 @@ impl Maker {
     /// The program stopped by itself: what it said, the line of its code (a file's path as
     /// the compiler wrote it), and which of its pages was open.
     pub fn crash(&self, error: &str, file: &str, line: u32, page: &str) -> Report {
-        let error = Some(fact(&clean(error, &[]), 500)).filter(|said| !said.is_empty());
+        let error = Some(fact(&clean(error), 500)).filter(|said| !said.is_empty());
         Report {
             error: error.unwrap_or_else(|| "It said nothing.".to_string()), // (not shown)
             place: fact(&place(file, line), 200),
@@ -172,7 +173,7 @@ impl Maker {
         Report {
             store: fact(failed.store, 60),
             step: fact(failed.step, 40),
-            error: fact(&clean(&said(failed.error), failed.names), 500),
+            error: fact(&said(failed.error, failed.sentences), 500),
             ..self.report(Kind::Install)
         }
     }
@@ -269,8 +270,8 @@ pub fn worth_reporting(error: &Error) -> bool {
         Error::Io(e) => !matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded),
         Error::Told(told) => {
             matches!(told.action, Action::None | Action::TryAgain)
-                // (Which other apps and stores the person has is not for its makers.)
-                && !told.names_others
+                // (Nor is a sign-in that ended anything to mend.)
+                && !told.summary.starts_with("Sign in to ") // (not shown)
                 // (Not given, or wrong: the person knows.)
                 && !told.summary.contains("password")
                 && !crate::told::sounds_unreachable(&told.summary)
@@ -281,15 +282,54 @@ pub fn worth_reporting(error: &Error) -> bool {
     }
 }
 
-/// An error for its makers: the line the person was told, and the kind of fault where that
-/// line leaves it out. Never a tool's own output, which names whatever it was given.
-fn said(error: &Error) -> String {
-    match error {
-        Error::Told(told) => told.summary.replace(NAME, "<app>"),
-        Error::Io(e) => format!("{error} ({:?})", e.kind()),
-        Error::Parse(what) => format!("The answer could not be read: {what}"), // (not shown)
+/// An error for its makers: the sentence the person was told, without what was filled in,
+/// and which kind of fault it is. Never anything else: what fills a sentence may be the
+/// app, another one the person has, a store they added, a file, or whatever a tool said.
+fn said(error: &Error, sentences: &[String]) -> String {
+    let told = match error {
+        Error::Told(told) => told.summary.replace(NAME, "…"),
         other => other.to_string(),
+    };
+    // (not shown), all of these: names the code has for them.
+    let kind = match error {
+        Error::Status { code, .. } => format!("Status {code}"), // (not shown)
+        Error::Io(e) => format!("Io {:?}", e.kind()),           // (not shown)
+        Error::Parse(_) => "Parse".into(),                      // (not shown)
+        Error::NotFound(_) => "NotFound".into(),                // (not shown)
+        Error::DigestMismatch { .. } => "DigestMismatch".into(), // (not shown)
+        Error::Unsupported(_) => "Unsupported".into(),          // (not shown)
+        Error::Told(_) => "Told".into(),                        // (not shown)
+        _ => "Other".into(),                                    // (not shown)
+    };
+    match in_our_words(&told, sentences) {
+        Some(sentence) => format!("{sentence} ({kind})"),
+        None => kind,
     }
+}
+
+/// The one of `sentences` that `text` is, with "…" where something was filled in. Where
+/// several fit, the one with the most words of its own.
+fn in_our_words(text: &str, sentences: &[String]) -> Option<String> {
+    static GAP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\{[a-z0-9]*\}").expect("a pattern that is tried in the tests"));
+    let fits = |sentence: &str| {
+        let parts: Vec<&str> = GAP.split(sentence).collect();
+        let (Some(first), Some(last)) = (parts.first(), parts.last()) else { return false };
+        if parts.len() == 1 {
+            return text == sentence;
+        }
+        let Some(mut rest) = text.strip_prefix(first).and_then(|rest| rest.strip_suffix(last)) else { return false };
+        parts[1..parts.len() - 1].iter().all(|part| match rest.find(part) {
+            Some(at) => {
+                rest = &rest[at + part.len()..];
+                true
+            }
+            None => false,
+        })
+    };
+    let own = |sentence: &str| GAP.replace_all(sentence, "").chars().filter(|c| c.is_alphabetic()).count();
+    let best = sentences.iter().filter(|sentence| fits(sentence)).max_by_key(|sentence| own(sentence))?;
+    (own(best) > 0).then(|| GAP.replace_all(best, "…").into_owned())
 }
 
 /// A character that is not seen: one that could rewrite a screen or turn a line round.
@@ -338,17 +378,15 @@ const KNOWN_SITES: [&str; 12] = [
 
 /// An error's words without anything of the person's: what stands in quotes (Rust quotes
 /// every text it prints, a search or a file's name too), addresses, folders and files,
-/// keys, this account's name, and `names`.
-pub fn clean(text: &str, names: &[&str]) -> String {
+/// keys and this account's name.
+fn clean(text: &str) -> String {
     static ACCOUNT: LazyLock<Vec<String>> = LazyLock::new(|| {
         let var = |name: &str| std::env::var(name).ok();
         let home = var("HOME").or_else(|| var("USERPROFILE")).unwrap_or_default();
         let folder = home.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or_default().to_string();
         [Some(folder), var("USER"), var("USERNAME")].into_iter().flatten().collect()
     });
-    let mut all: Vec<&str> = names.to_vec();
-    all.extend(ACCOUNT.iter().map(String::as_str));
-    clean_of(text, &all)
+    clean_of(text, &ACCOUNT.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 fn clean_of(text: &str, names: &[&str]) -> String {
@@ -690,13 +728,14 @@ impl Reports {
     /// What could not be done for want of an answer, done now: send what is still to go, and
     /// delete what the person deleted.
     pub fn finish(&self, http: &dyn Http, choice: Choice) {
-        for sent in self.sent() {
-            let done = match sent.deleted {
-                true => self.delete(http, &sent.key),
-                false if sent.goes_again(choice) => self.post(http, &sent.key),
-                false => continue,
-            };
-            if done.is_err() {
+        let (deleted, others): (Vec<Sent>, Vec<Sent>) = self.sent().into_iter().partition(|sent| sent.deleted);
+        // (The deletions first: an inbox that is full for today still takes those.)
+        for sent in deleted {
+            let _ = self.delete(http, &sent.key);
+        }
+        for sent in others.iter().filter(|sent| sent.goes_again(choice)) {
+            // One that was refused is gone from the list, and says nothing of the next.
+            if self.post(http, &sent.key).is_err() && self.sent().iter().any(|one| one.key == sent.key) {
                 return;
             }
         }

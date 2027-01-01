@@ -43,10 +43,6 @@ pub struct Told {
     /// stand-in word put where the name goes would stay in English inside a
     /// translated sentence. Empty for a summary that names nothing.
     pub plain: String,
-    /// The summary names something of the person's beside what it is about: another app
-    /// they have, a store they added. Such a line is never put in a report to Crumpet's
-    /// makers (see `troubles`).
-    pub names_others: bool,
 }
 
 /// What would put it right, for a client to offer as its main button.
@@ -206,14 +202,7 @@ pub enum Section {
 impl Told {
     /// A line, with nothing under it and nothing to do about it.
     pub fn new(summary: impl Into<String>) -> Told {
-        Told {
-            summary: summary.into(),
-            detail: String::new(),
-            action: Action::None,
-            log: false,
-            plain: String::new(),
-            names_others: false,
-        }
+        Told { summary: summary.into(), detail: String::new(), action: Action::None, log: false, plain: String::new() }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Told {
@@ -234,12 +223,6 @@ impl Told {
 
     pub fn with_log(mut self) -> Told {
         self.log = true;
-        self
-    }
-
-    /// The summary names something else of the person's (see `names_others`).
-    pub fn that_names_others(mut self) -> Told {
-        self.names_others = true;
         self
     }
 

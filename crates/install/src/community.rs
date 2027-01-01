@@ -280,7 +280,6 @@ fn paths<'a>(all: impl Iterator<Item = &'a PathBuf>) -> String {
 fn too_old(newest: &Package, least: &str) -> Error {
     let name = &newest.name;
     Told::new(format!("This add-on needs {name} {least} or newer, which can't be had yet, so nothing was installed."))
-        .that_names_others()
         .detail(format!("The newest version of {name} that can be installed from here is {}.", newest.version))
         .into()
 }
@@ -360,7 +359,6 @@ pub(crate) fn remove_of(there: &[addons::Installed], dirs: &Dirs, id: &str) -> R
     let reason = Some(why.detail).filter(|detail| !detail.is_empty());
     said.splice(0..0, ["It is out of another copy.".to_string()].into_iter().chain(reason));
     Err(Told::new(format!("{} could not be taken out of the copy of the game in {}.", one.name, one.game.display()))
-        .that_names_others()
         .detail(said.join(" "))
         .action(why.action)
         .into())
@@ -518,5 +516,5 @@ fn not_here(id: &AppId, platform: &Platform) -> Error {
         Action::FindGame => "If it is, choose the folder it is in.".to_string(),
         _ => format!("The add-on goes into {name}. If it was only just installed, start it once first."),
     };
-    Told::new(format!("{name} wasn't found on this device.")).that_names_others().detail(detail).action(action).into()
+    Told::new(format!("{name} wasn't found on this device.")).detail(detail).action(action).into()
 }

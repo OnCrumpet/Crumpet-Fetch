@@ -865,7 +865,6 @@ fn against(kept: &Kept, package: &Package, root: &Path) -> Result<()> {
     match kept.installed.iter().find(|one| ids.contains(&one.id) && same_folder(one.root(), root)) {
         None => Ok(()),
         Some(one) => Err(Told::new(format!("Remove {} first: it doesn't work together with this one.", one.name))
-            .that_names_others()
             .detail("The list of this game's mods says so.")
             .into()),
     }
@@ -1359,7 +1358,7 @@ fn standing_there(
     let others: Vec<&Installed> = others.iter().filter(|one| same_folder(one.root(), root)).collect();
     let taken_by = |folder: &str| others.iter().find(|one| one.files.iter().any(|put| in_folder(&put.path, folder)));
     let another = |one: &Installed| -> Error {
-        Told::new(format!("Remove {} first: it has files in the same place.", one.name)).that_names_others().into()
+        Told::new(format!("Remove {} first: it has files in the same place.", one.name)).into()
     };
     let mut found: Vec<String> = Vec::new();
     for folder in own {

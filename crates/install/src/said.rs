@@ -392,7 +392,6 @@ pub fn needs(summary: &str, detail: &str, helper: crumpet_fetch::told::Helper) -
 /// An AI model that would not be removed: Windows keeps a file that a program has open.
 pub fn model_stays(name: &str) -> Told {
     Told::new(format!("{name} could not be removed. It is still here."))
-        .that_names_others()
         .detail("Jan may be using it. Close Jan and try again.")
         .action(Action::TryAgain)
 }
@@ -436,7 +435,6 @@ pub fn uninstall_first(there: &str) -> Error {
     Told::new(format!("Uninstall {there} first to install {NAME}."))
         .plain(format!("Uninstall {there} first to install this."))
         .detail(format!("{there} comes from a source that signs its apps, and Flatpak does not replace it with a file that source did not sign."))
-        .that_names_others()
         .into()
 }
 
@@ -451,7 +449,6 @@ pub fn not_an_app(reference: &str) -> Error {
 pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
     let command = format!("flatpak remote-delete --user {remote}"); // (not shown)
     Told::new(format!("The source called {name} in Flatpak is not {name}'s own."))
-        .that_names_others()
         .detail(format!(
             "It gets its apps from {address}, so Crumpet Market does not install from it. To remove it, run this in a terminal, then try again: {command}"
         ))

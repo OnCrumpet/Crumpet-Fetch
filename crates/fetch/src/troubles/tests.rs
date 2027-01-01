@@ -91,7 +91,7 @@ fn the_longest_report_is_one_the_inbox_takes() {
     let crash = maker.crash(&long, &long, 7, &long).with_words(&long);
     assert_eq!(crash, serde_json::from_str(EXAMPLES[3]).unwrap());
     let error = Error::from(Told::new(long.clone()));
-    let failed = FailedInstall { store: &long, step: &long, error: &error, names: &[] };
+    let failed = FailedInstall { store: &long, step: &long, error: &error, sentences: &[long.clone()] };
     let install = maker.failed_install(&failed).about(&long).with_words(&long);
     assert_eq!(install, serde_json::from_str(EXAMPLES[4]).unwrap());
 }
@@ -99,7 +99,7 @@ fn the_longest_report_is_one_the_inbox_takes() {
 #[test]
 fn all_that_is_sent_is_shown() {
     let install =
-        FailedInstall { store: "flathub", step: "install", error: &Error::NotFound("Gone.".into()), names: &[] };
+        FailedInstall { store: "flathub", step: "install", error: &Error::NotFound("Gone.".into()), sentences: &[] };
     for report in [
         crash().with_words("I pressed\nRemove."),
         maker().failed_install(&install).about("Some Game"),
@@ -177,20 +177,53 @@ fn a_place_in_the_code_has_no_folder_of_whoever_built_it() {
     }
 }
 
+/// Whatever fills an error's sentence may be something the person has: none of it is told.
 #[test]
-fn a_failed_install_does_not_say_which_app_unless_the_person_does() {
-    let error: Error =
-        Told::new("Update your system before installing {name}.").detail("target not found: some-game").into();
-    let failed =
-        FailedInstall { store: "flathub", step: "install", error: &error, names: &["Some Game", "org.example.Game"] };
-    let report = maker().failed_install(&failed);
-    let sent = serde_json::to_string(&report).unwrap().to_lowercase();
-    assert!(!sent.contains("game"), "{sent}");
-    assert!(serde_json::to_string(&report.about("Some Game")).unwrap().contains("Some Game"));
-    // Nor where the error itself has its name in it.
-    let error: Error = Told::new("Some Game is no archive: org.example.Game.").into();
-    let report = maker().failed_install(&FailedInstall { error: &error, ..failed });
-    assert_eq!(report.error, "<name> is no archive: <name>.");
+fn a_failed_install_tells_the_sentence_and_nothing_that_fills_it() {
+    let sentences = [
+        "{} could not be installed.",
+        "{} did not arrive as GOG says it should be. It was removed; try again.",
+        "{} did not arrive{}",
+        "{} would replace {}, so nothing was replaced. Remove {} first if you want {}.",
+        "{} answered with error {}.",
+        "{}: {}",
+        "{}",
+        "The file is empty.",
+    ]
+    .map(str::to_string);
+    for (error, left) in [
+        (
+            Told::new("{name} could not be installed.").detail("not found: some-game").into(),
+            "… could not be installed. (Told)",
+        ),
+        (
+            Error::Unsupported(
+                "setup_some_game_1.2.exe did not arrive as GOG says it should be. It was removed; try again.".into(),
+            ),
+            "… did not arrive as GOG says it should be. It was removed; try again. (Unsupported)",
+        ),
+        (
+            Error::Unsupported(
+                "lumen-bin would replace lumen, so nothing was replaced. Remove lumen first if you want lumen-bin."
+                    .into(),
+            ),
+            "… would replace …, so nothing was replaced. Remove … first if you want …. (Unsupported)",
+        ),
+        (
+            Error::Status { code: 404, url: "https://example.com/some-game".into() },
+            "… answered with error …. (Status 404)",
+        ),
+        (Told::new("The file is empty.").into(), "The file is empty. (Told)"),
+        // One nobody wrote a sentence for: only what kind it is.
+        (Error::Unsupported("Some Game: is odd".into()), "Unsupported"),
+        (Error::Parse("some-game at line 3".into()), "Parse"),
+        (Error::Io(std::io::ErrorKind::NotFound.into()), "Io NotFound"),
+    ] {
+        let failed = FailedInstall { store: "flathub", step: "install", error: &error, sentences: &sentences };
+        let report = maker().failed_install(&failed);
+        assert_eq!(report.error, left, "{error:?}");
+        assert!(serde_json::to_string(&report.about("Some Game")).unwrap().contains("Some Game"));
+    }
 }
 
 /// The account this runs as, whatever it is called.
@@ -199,7 +232,7 @@ fn the_account_s_own_name_is_taken_out() {
     let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap();
     let account = home.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap();
     assert!(account.chars().count() > 1, "{home}");
-    assert_eq!(clean(&format!("not for {account} here"), &[]), "not for <name> here");
+    assert_eq!(clean(&format!("not for {account} here")), "not for <name> here");
 }
 
 #[test]
@@ -214,7 +247,7 @@ fn what_is_the_person_s_own_affair_is_no_failure_to_report() {
         told("No internet connection.", Action::TryAgain),
         told("Update your system first.", Action::UpdateSystem),
         Told::new("{name} could not be installed.").detail("error: No space left on device").into(),
-        Told::new("Remove Some Game first.").that_names_others().into(),
+        told("Sign in to Ann's Shop first.", Action::None),
     ] {
         assert!(!worth_reporting(&error), "{error:?}");
     }
@@ -357,6 +390,71 @@ fn a_report_deleted_while_others_are_sent_is_not_sent() {
     let inbox = Deletes(&reports, Mutex::default());
     reports.finish(&inbox, Choice::Ask);
     assert_eq!(inbox.1.lock().unwrap().len(), 1);
+}
+
+/// Deleted while it is on its way: the deletion waits until it is there, or it would arrive
+/// after it, with nobody left who knows its number.
+#[test]
+fn a_deletion_waits_for_a_report_that_is_on_its_way() {
+    struct Slow(Mutex<Vec<String>>, std::sync::mpsc::Sender<()>);
+    impl Http for Slow {
+        fn get(&self, _: &str) -> Result<String> {
+            panic!("a report asks for nothing")
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            panic!("a report downloads nothing")
+        }
+        fn submit_json(&self, url: &str, _: &str) -> Result<String> {
+            if url.ends_with("/report") {
+                self.1.send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            self.0.lock().unwrap().push(url.rsplit('/').next().unwrap().to_string());
+            Ok(TAKEN.to_string())
+        }
+    }
+    let reports = reports("on-its-way");
+    let (began, begins) = std::sync::mpsc::channel();
+    let inbox = Slow(Mutex::default(), began);
+    std::thread::scope(|scope| {
+        scope.spawn(|| reports.send(&inbox, &crash(), true).unwrap());
+        begins.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        reports.delete(&inbox, reports.sent()[0].key()).unwrap();
+    });
+    assert_eq!(*inbox.0.lock().unwrap(), ["report", "delete"]);
+    assert_eq!(reports.sent(), []);
+}
+
+/// An inbox that takes no more today still deletes.
+#[test]
+fn deletions_do_not_wait_behind_what_cannot_be_sent() {
+    struct Full(Mutex<Vec<String>>);
+    impl Http for Full {
+        fn get(&self, _: &str) -> Result<String> {
+            panic!("a report asks for nothing")
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            panic!("a report downloads nothing")
+        }
+        fn submit_json(&self, url: &str, _: &str) -> Result<String> {
+            self.0.lock().unwrap().push(url.rsplit('/').next().unwrap().to_string());
+            Ok(if url.ends_with("/delete") { TAKEN } else { r#"{"ok":false,"later":true}"# }.to_string())
+        }
+    }
+    let reports = reports("full");
+    let sent = |key: &str, ago: u64, deleted: bool| Sent {
+        key: key.to_string(),
+        at: now_unix() - ago,
+        report: crash(),
+        arrived: false,
+        agreed: true,
+        deleted,
+    };
+    reports.write(SENT, &vec![sent("new", 1, false), sent("old", 9, true)]).unwrap();
+    let inbox = Full(Mutex::default());
+    reports.finish(&inbox, Choice::Ask);
+    assert_eq!(*inbox.0.lock().unwrap(), ["delete", "report"]);
+    assert_eq!(reports.sent().iter().map(Sent::key).collect::<Vec<_>>(), ["new"]);
 }
 
 #[test]
