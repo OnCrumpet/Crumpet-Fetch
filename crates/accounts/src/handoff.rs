@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 
 /// How long the page is answered for at most.
 const OPEN_FOR: Duration = Duration::from_secs(10 * 60);
-/// The most that may be sent: far more than an address or a review.
-const MOST: usize = 8 * 1024;
+/// The most that may be sent: a review of 3,000 letters, each of which may be nine bytes
+/// on its way (Japanese, Chinese, Korean, Hindi), and room to spare.
+const MOST: usize = 32 * 1024;
 /// Wrong addresses one device may ask for before it is no longer listened to. Counted
 /// for each device by itself: another device on the network asking for nonsense does
 /// not close the page to the person's phone.
@@ -308,7 +309,7 @@ const STYLE: &str = "*{box-sizing:border-box}body{font:18px/1.35 system-ui,sans-
     input:focus,textarea:focus{outline:0;border-color:#8aa6ff}button{margin-top:12px;width:100%;min-height:56px;padding:14px;font:inherit;font-weight:700;border:0;border-radius:14px;background:#8aa6ff;color:#0a1022}button:focus-visible{outline:3px solid #eceef3;outline-offset:3px}"; // (not shown)
 
 fn form(page: &Page) -> String {
-    let same = r#"id="text" name="text" required autofocus autocapitalize="off" autocomplete="off" spellcheck="false""#; // (not shown)
+    let same = r#"id="text" name="text" required autofocus autocapitalize="off" autocomplete="off" spellcheck="false" dir="auto""#; // (not shown)
     let field = match page.lines {
         true => format!("<textarea {same}></textarea>"),           // (not shown)
         false => format!(r#"<input {same} enterkeyhint="send">"#), // (not shown)

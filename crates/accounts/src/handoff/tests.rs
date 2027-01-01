@@ -142,6 +142,23 @@ fn the_box_suits_what_is_written_and_the_page_its_language() {
     let many = form(&Page { lines: true, language: "ar".into(), ..page() });
     assert!(many.contains(r#"<textarea id="text""#) && !many.contains("<input"), "{many}");
     assert!(many.contains(r#"<html lang="ar" dir="rtl">"#), "{many}");
+    // An address or a folder's path still reads from the left there, slashes in place.
+    assert!(many.contains(r#"spellcheck="false" dir="auto""#), "{many}");
+}
+
+/// A review may be long, and a Japanese letter is nine bytes on its way.
+#[test]
+fn a_long_review_in_any_letters_arrives() {
+    let handoff = start_on("127.0.0.1".parse().unwrap(), Page { lines: true, ..page() }).unwrap();
+    let url = handoff.url().to_string();
+    let body = format!("text={}", "%E3%81%82".repeat(crumpet_fetch::reviewing::TEXT_LIMIT));
+    let post = format!("POST {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", path_of(&url), body.len());
+    assert!(ask(&url, &post).contains("Sent."));
+    let came = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        handoff.take()
+    });
+    assert_eq!(came.map(|text| text.chars().count()), Some(crumpet_fetch::reviewing::TEXT_LIMIT));
 }
 
 #[test]
