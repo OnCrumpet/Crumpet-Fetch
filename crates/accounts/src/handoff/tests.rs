@@ -2,7 +2,14 @@ use super::*;
 use std::io::{Read, Write};
 
 fn page() -> Page {
-    Page { what: "Address <of> Prowlarr".into(), send: "Send to the TV".into(), done: "Sent.".into(), sealed: false }
+    Page {
+        what: "You are typing into".into(),
+        into: "Address <of> Prowlarr".into(),
+        send: "Send to TV".into(),
+        done: "Sent.".into(),
+        language: "en".into(),
+        ..Page::default()
+    }
 }
 
 /// Ask the server one raw request; its whole answer.
@@ -28,7 +35,7 @@ fn path_of(url: &str) -> String {
 #[test]
 fn sealed_words_arrive_in_the_address_and_nothing_else_is_taken() {
     let sealed =
-        Page { what: "Scan the code on your TV".into(), send: String::new(), done: "Sent.".into(), sealed: true };
+        Page { what: "Scan the code on your TV".into(), done: "Sent.".into(), sealed: true, ..Page::default() };
     let handoff = start_on("127.0.0.1".parse().unwrap(), sealed).unwrap();
     let url = handoff.url().to_string();
     let secret = path_of(&url);
@@ -68,11 +75,15 @@ fn a_phone_types_into_the_tv_through_the_secret_address_only() {
     // The page, with what is being typed, its words kept as words.
     let got = ask(&url, &format!("GET {secret} HTTP/1.1\r\nHost: x\r\n\r\n"));
     assert!(got.starts_with("HTTP/1.1 200"), "{got}");
-    assert!(got.contains("Address &lt;of&gt; Prowlarr") && got.contains("Send to the TV"));
+    assert!(got.contains(r#"<label for="text">Address &lt;of&gt; Prowlarr</label>"#) && got.contains("Send to TV"));
     assert!(got.contains("no-store") && got.contains("default-src 'none'"));
     // Any other address: nothing.
     let wrong = ask(&url, "GET /0123456789abcdef0123456789abcdef HTTP/1.1\r\n\r\n");
     assert!(wrong.starts_with("HTTP/1.1 404"));
+    // Nothing written is nothing sent: the box again, and no thanks for it.
+    let empty = ask(&url, &format!("POST {secret} HTTP/1.1\r\nContent-Length: 8\r\n\r\ntext=+++"));
+    assert!(empty.contains("<form") && !empty.contains("Sent."), "{empty}");
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(handoff.take(), None, "nothing sent yet");
     // What is sent arrives, decoded, and the page stops answering.
     let body = "text=http%3A%2F%2Fnas.local%3A9696+%C3%A9";
@@ -119,6 +130,35 @@ fn a_device_guessing_addresses_is_shut_out_and_nobody_else() {
     let right = format!("GET {} HTTP/1.1\r\n\r\n", path_of(&url));
     assert_eq!(ask_as_another_device(&url, &path_of(&url)), "", "hung up on unheard");
     assert!(ask(&url, &right).starts_with("HTTP/1.1 200"), "the phone is still answered");
+}
+
+/// One line is sent with the phone's own Enter; a review has room for more. And the page
+/// says which language it is in, which way it reads with it.
+#[test]
+fn the_box_suits_what_is_written_and_the_page_its_language() {
+    let one = form(&page(), None);
+    assert!(one.contains(r#"<input id="text""#) && !one.contains("<textarea"), "{one}");
+    assert!(one.contains(r#"<html lang="en" dir="ltr">"#), "{one}");
+    let many = form(&Page { lines: true, language: "ar".into(), ..page() }, None);
+    assert!(many.contains(r#"<textarea id="text""#) && !many.contains("<input"), "{many}");
+    assert!(many.contains(r#"<html lang="ar" dir="rtl">"#), "{many}");
+    // An address or a folder's path still reads from the left there, slashes in place.
+    assert!(many.contains(r#"spellcheck="false" dir="auto""#), "{many}");
+}
+
+/// A review may be long, and a Japanese letter is nine bytes on its way.
+#[test]
+fn a_long_review_in_any_letters_arrives() {
+    let handoff = start_on("127.0.0.1".parse().unwrap(), Page { lines: true, ..page() }).unwrap();
+    let url = handoff.url().to_string();
+    let body = format!("text={}", "%E3%81%82".repeat(crumpet_fetch::reviewing::TEXT_LIMIT));
+    let post = format!("POST {} HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}", path_of(&url), body.len());
+    assert!(ask(&url, &post).contains("Sent."));
+    let came = (0..50).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        handoff.take()
+    });
+    assert_eq!(came.map(|text| text.chars().count()), Some(crumpet_fetch::reviewing::TEXT_LIMIT));
 }
 
 /// The address of a page with a link is typed by whoever has no camera at hand.
