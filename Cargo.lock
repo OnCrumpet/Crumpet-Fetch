@@ -936,6 +936,7 @@ version = "0.15.0"
 dependencies = [
  "aws-lc-rs",
  "flate2",
+ "getrandom 0.3.4",
  "libc",
  "lz4_flex",
  "md-5",
