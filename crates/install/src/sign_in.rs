@@ -602,6 +602,8 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
         });
         return Err(why);
     }
+    // (Asked before it is over: what a sign-in in the window left half done is nobody's.)
+    let half_done = window::was_begun(&shop.session(dirs));
     window::ended(&shop.session(dirs));
     if let Some((steamid, played)) = steam {
         let before = match &before {
@@ -609,7 +611,7 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
             _ => None,
         };
         if !in_window {
-            not_anothers_session(&steamid, before, dirs);
+            not_anothers_session(&steamid, before, half_done, dirs);
         }
         kept.key_stays = of_another_account(&steamid, before, dirs, keeper);
         // (A keyring that would not forget that key is told at the next start.)
@@ -634,16 +636,18 @@ pub fn steams_hours(dirs: &Dirs) -> PathBuf {
 }
 
 /// Whoever signed in with the Steam app or in Crumpet Browser may find somebody else's session
-/// in the window: of the account before, or left for a key to be taken away with. It goes, or a
+/// in the window: of the account before, left for a key to be taken away with, or of a sign-in
+/// there that did not come to its end. It goes, or a
 /// review of theirs would be posted as the one before. (One that is nobody's known here, which
 /// a review was posted with, stays.)
-fn not_anothers_session(steamid: &str, before: Option<&str>, dirs: &Dirs) {
+fn not_anothers_session(steamid: &str, before: Option<&str>, half_done: bool, dirs: &Dirs) {
     let (session, config) = (Shop::Steam.session(dirs), &dirs.config);
     if !window::session_kept(&session) {
         return;
     }
     let of_another = |whose: &str| !whose.is_empty() && whose != steamid;
-    let theirs = before.is_some_and(of_another)
+    let theirs = half_done
+        || before.is_some_and(of_another)
         || steam_key::kept(config).is_some_and(|key| of_another(&key.account))
         || steam_key::owed(config, Some(steamid), true) == steam_key::Owed::Tell;
     if theirs {
