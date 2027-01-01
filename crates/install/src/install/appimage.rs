@@ -208,6 +208,7 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
         SourceKind::Gog => super::gog::folder_of(dirs, program),
         SourceKind::Epic => super::epic::folder_of(dirs, program),
         SourceKind::Amazon => super::amazon::folder_of(dirs, program),
+        SourceKind::Itch => super::itch::folder_of(dirs, program),
         _ => return None,
     };
     // (One for Windows has a folder with a whole Windows of its own.)
@@ -215,7 +216,11 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
     let said = "Saved games and settings in the game's own folder are removed with it.";
     // (GOG's for Linux may be here still where its version for Windows is: see `remove_replaced`.
     // It goes as well.)
-    let more = (app.source == SourceKind::Gog).then(|| super::gog::goes_too(dirs, &app.key, program)).flatten();
+    let more = match app.source {
+        SourceKind::Gog => super::gog::goes_too(dirs, &app.key, program),
+        SourceKind::Itch => super::itch::goes_too(dirs, &entry.id, program),
+        _ => None,
+    };
     Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
 }
 

@@ -759,7 +759,7 @@ fn a_game_that_is_running_is_not_replaced() {
         not_while_busy(|| std::process::Command::new(game.join("sleep")).arg("60").current_dir("/").spawn()).unwrap();
     let fresh = shop.dirs.cache.join("fresh");
     std::fs::create_dir_all(&fresh).unwrap();
-    let begun_since = super::super::gog::put_in_place(&fresh, &game, Brought::default(), &|_| None);
+    let begun_since = super::super::gog::put_in_place(&fresh, &game, Brought::default(), Some(&|_| None));
     inside.kill().unwrap();
     inside.wait().unwrap();
     assert!(refused.contains("Close the game first"), "{refused}");
@@ -1071,5 +1071,98 @@ fn saves_that_cannot_be_moved_are_said_to_be_where_they_are() {
         let rest = format!("the rest is still in {}. The next update tries again.", folder.display());
         assert!(said.ends_with(&rest), "{said}");
         assert!(std::fs::read_link(folder).is_ok());
+    }
+}
+
+/// A game begun in the middle of its update would find no save, begin a new one, and write that
+/// over the person's when it is closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_game_cannot_be_begun_before_its_saves_are_there() {
+    use super::super::carried::tests::THEN;
+    const PLAYS: &[u8] = b"#!/bin/sh\necho \"$(cat save.dat || echo none)\" >> ../played\n";
+    const PROTON: &str =
+        "cat \"$WINEPREFIX/../game/save.dat\" >> \"$WINEPREFIX/../played\" || echo none >> \"$WINEPREFIX/../played\"\n";
+    for os in [Os::Linux, Os::Windows] {
+        let (mut refused, mut last) = (0, false);
+        for at in 0.. {
+            let shop = Shop::with_proton("itch-begun", PROTON);
+            let held: Held = match os {
+                Os::Linux => &[("play.sh", 0o755, PLAYS)],
+                _ => &[("play.exe", 0o644, b"MZ one")],
+            };
+            let start = shop.set_up("a.zip", os, zipped(held)).unwrap().file.unwrap();
+            let home = start.parent().unwrap().to_path_buf();
+            let before = std::fs::read(&start).unwrap();
+            std::fs::write(home.join("game/save.dat"), "forty hours").unwrap();
+            let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+            let (begins, heard) = (start.clone(), said.clone());
+            let begin = move || {
+                let done = not_while_busy(|| std::process::Command::new(&begins).output()).unwrap();
+                *heard.borrow_mut() = String::from_utf8_lossy(&done.stderr).to_string();
+            };
+            THEN.set(Some((at, Box::new(begin))));
+            shop.set_up("a.zip", os, zipped(held)).unwrap();
+            last = THEN.take().is_some();
+            refused += usize::from(said.borrow().contains(BEING_UPDATED));
+            let played = std::fs::read_to_string(home.join("played")).unwrap_or_default();
+            assert!(!played.contains("none"), "{os:?}, step {at}: it found no save");
+            assert_eq!(std::fs::read(&start).unwrap(), before, "nothing holds it any more");
+            if last {
+                break;
+            }
+        }
+        assert!(last && refused > 3, "{os:?}: {refused}");
+    }
+}
+
+/// Where the update failed or was cut short, the game is started as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_holds_the_start_of_a_game_is_nothing_once_nobody_updates_it() {
+    let shop = Shop::new("itch-held");
+    let start = shop.linux(&[("play.sh", 0o755, b"#!/bin/sh\necho plays\n")]).unwrap();
+    let (home, before) = (start.parent().unwrap(), std::fs::read(&start).unwrap());
+    let (program, words) = (started_in(home), || std::process::Command::new(&start).output().unwrap());
+    let turn = Turn::now(home).unwrap();
+    let held = HeldBack::of(home, home).unwrap();
+    assert!(!words().status.success() && words().stdout.is_empty());
+    assert_eq!(started_in(home), program, "what starts it is known meanwhile");
+    // Held twice, where it was cut short: still one line, which goes.
+    assert!(HeldBack::of(home, home).unwrap().0.is_empty());
+    drop(turn);
+    assert_eq!(words().stdout, b"plays\n");
+    held.let_go();
+    assert_eq!(std::fs::read(&start).unwrap(), before);
+}
+
+/// "gameinfo" says something of GOG's games alone: here it is a file like any other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_called_as_gogs_own_says_nothing_of_the_others() {
+    let shop = Shop::new("itch-gameinfo");
+    let held: Held =
+        &[("play.sh", 0o755, SCRIPT), ("gameinfo", 0o644, b"none played"), ("save.dat", 0o644, b"new game")];
+    let game = shop.linux(held).unwrap().parent().unwrap().join("game");
+    for name in ["gameinfo", "save.dat"] {
+        std::fs::write(game.join(name), b"forty hours").unwrap();
+    }
+    shop.linux(held).unwrap();
+    for name in ["gameinfo", "save.dat"] {
+        assert_eq!(std::fs::read(game.join(name)).unwrap(), b"forty hours", "{name}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_question_before_removing_a_game_names_what_goes_with_it() {
+    let shop = Shop::with_proton("itch-goes-too", "");
+    let linux = shop.linux(&[("play.sh", 0o755, SCRIPT)]).unwrap();
+    let said = |path: &Path| super::super::saves_go_too(&shop.dirs, &an_entry(shop.id, path, true)).unwrap();
+    let plain = "Saved games and settings in the game's own folder are removed with it.";
+    assert_eq!(said(&linux), plain);
+    let windows = shop.set_up("a.zip", Os::Windows, zipped(&[("play.exe", 0o644, b"MZ")])).unwrap().file.unwrap();
+    for (here, other) in [(&linux, &windows), (&windows, &linux)] {
+        assert_eq!(said(here), format!("{plain} So is what is left in {}.", other.parent().unwrap().display()));
     }
 }

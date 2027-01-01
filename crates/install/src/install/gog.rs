@@ -30,7 +30,7 @@
 //! then plays was not looked at.]
 
 use super::carried::{carry_over, is_there, step, Brought, Carried};
-use super::carried::{hold_the_start, let_it_start, Theirs};
+use super::carried::{hold_the_start, let_it_start, Starts, Theirs};
 use super::carried::{is_empty, is_written_down, name_before, sync_all_in, sync_names_beside, write_down};
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
@@ -718,7 +718,7 @@ fn unpack_alone(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Opt
         }
     }
     look_at_installers(installer, into);
-    let kept = put_in_place(&fresh, into, brought, &|_| Some(PathBuf::from("start.sh")))?;
+    let kept = put_in_place(&fresh, into, brought, None)?;
     Ok(Unpacked { start: into.join("start.sh"), kept })
 }
 
@@ -878,22 +878,18 @@ fn with_what_is_aside(error: Error, into: &Path) -> Error {
 ///
 /// What the person has in the old folder (saved games, settings a game keeps beside itself)
 /// goes with them into the new one: see `carried`. `brought` is what came in `fresh`, and
-/// `starts` says which program in a version's folder starts it, by its place there.
+/// `starts` says which program in a version's folder starts it, for a game that is not GOG's.
 /// [Whether GOG's games keep saves there was not looked into: some surely do.]
 ///
 /// The new one is put in place first and the old one's own things moved in after, so that at
 /// no moment are they anywhere but in one of the two folders. It cannot be started until they
 /// are: it would find no save, begin a new one, and write that over the one that came
-/// meanwhile (see `hold_the_start`). The old one is `<into>.replaced`
+/// meanwhile (see `hold_the_start`; of another store's game, whoever calls this sees to it:
+/// `itch::HeldBack`). The old one is `<into>.replaced`
 /// until all of them are out of it, and `<into>.finished` once it may be deleted, so that one
 /// deleted half way is never read again. One that something cannot be moved out of becomes
 /// `<into>.kept-1`, and each later update tries again.
-pub(super) fn put_in_place(
-    fresh: &Path,
-    into: &Path,
-    brought: Brought,
-    starts: &dyn Fn(&Path) -> Option<PathBuf>,
-) -> Result<Kept> {
+pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought, starts: Starts) -> Result<Kept> {
     let mut kept = Kept::default();
     let placed = place(fresh, into, brought, starts, &mut kept);
     // (What was found at one step may have been moved on, or be found again, at the next.)
@@ -920,13 +916,9 @@ pub(super) fn put_in_place(
     Ok(kept)
 }
 
-fn place(
-    fresh: &Path,
-    into: &Path,
-    brought: Brought,
-    starts: &dyn Fn(&Path) -> Option<PathBuf>,
-    kept: &mut Kept,
-) -> Result<()> {
+fn place(fresh: &Path, into: &Path, brought: Brought, starts: Starts, kept: &mut Kept) -> Result<()> {
+    let gogs = starts.is_none();
+    let starts = |folder: &Path| starts.and_then(|starts| starts(folder));
     let coming = starts(fresh);
     let (old, finished) = (into.with_extension("replaced"), into.with_extension("finished"));
     let delete = |old: &Path| {
@@ -946,7 +938,7 @@ fn place(
     // Everything of the person's out of `from`, which is deleted then. Says whether it was.
     // (`is` is what starts the version that is in `into` now.)
     let mut empty_out = |from: &Path, is: Option<&Path>, is_the_last: bool| {
-        let Carried { left, beside, parts, used } = carry_over((from, starts(from).as_deref()), (into, is));
+        let Carried { left, beside, parts, used } = carry_over((from, starts(from).as_deref()), (into, is), gogs);
         kept.beside.extend(beside);
         kept.parts.extend(parts);
         // (What the version that goes reads is not what the next one does.)
@@ -978,7 +970,7 @@ fn place(
     let was = starts(into).filter(|_| was_there);
     let aside = set_aside(into);
     // Nor is this one started while what was set aside comes back into it.
-    if was_there && !aside.is_empty() {
+    if was_there && !aside.is_empty() && gogs {
         hold_the_start(into)?;
         if in_use(into) {
             let_it_start(into)?;
@@ -1003,11 +995,13 @@ fn place(
         left.push(stays);
     }
     // (Also where an update was cut short before it came to this.)
-    let_it_start(into)?;
+    if gogs {
+        let_it_start(into)?;
+    }
     step();
     // In the new one's folder before that is in its place: from then on the person may play.
-    brought.write_with(into, fresh)?;
-    if was_there || !aside.is_empty() {
+    brought.write_with(into, fresh, gogs)?;
+    if gogs && (was_there || !aside.is_empty()) {
         hold_the_start(fresh)?;
     }
     step();
@@ -1042,7 +1036,7 @@ fn place(
     }
     step();
     // (Where that fails, what stands in for it starts the game.)
-    if let Err(e) = let_it_start(into) {
+    if let Some(Err(e)) = gogs.then(|| let_it_start(into)) {
         let held = "What starts the game has not its own name yet"; // (not shown)
         super::journal::note(format!("{held}: {e}"));
     }

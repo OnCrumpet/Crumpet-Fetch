@@ -104,6 +104,13 @@ impl Drop for Removing {
     }
 }
 
+/// What goes with a game of itch.io's when it is removed, beside the folder that `program`, which
+/// starts it, is in: its version for another system (see `folders_of`).
+pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> {
+    let other = folders_of(dirs, id)?.into_iter().find(|folder| !program.starts_with(folder) && folder.is_dir())?;
+    Some(format!("So is what is left in {}.", other.display()))
+}
+
 /// Is a game of itch.io's still here? Asked after `install::remove_app` said no: it does while
 /// the game is being installed or updated, and nothing of it was removed then. Its entry stays in
 /// the library, or nothing would lead to the game any more.
@@ -186,6 +193,7 @@ pub fn carry_out(
             asset,
             open,
             accepted,
+            turn: &own,
             home,
             runner: runner.as_deref(),
             os: file.os,
@@ -244,6 +252,8 @@ struct Setting<'a> {
     asset: &'a Asset,
     open: &'a dyn Fn(&Path) -> Result<()>,
     accepted: &'a [String],
+    /// What the turn at this game is beside (see `carry_out`).
+    turn: &'a Path,
     /// The folder that is all this game's.
     home: &'a Path,
     /// What runs Windows programs, where the game is one and this is not Windows.
@@ -350,17 +360,75 @@ impl Setting<'_> {
     }
 }
 
+/// What starts a game, held while what the person saved is not in the newer version's folder
+/// yet: the game would begin a new save, and write that over theirs when it is closed.
+///
+/// It is a line in the script that starts it, which asks whether somebody has the turn at the
+/// game. So one that stays there, where this was cut short, keeps nobody from starting it. It
+/// starts too where nobody can say who has the turn.
+/// [On Windows no script starts a game, and nothing holds it.]
+struct HeldBack(Vec<(PathBuf, Vec<u8>)>);
+
+impl HeldBack {
+    fn of(home: &Path, turn: &Path) -> Result<HeldBack> {
+        let lock = crumpet_fetch::turn::lock_of(turn);
+        let lock = lock.to_str().ok_or_else(cannot_unpack)?.replace('\'', "'\\''");
+        let line = format!(
+            "[ ! -e '{lock}' ] || {{ flock -n '{lock}' true 2>/dev/null; [ $? -ne 1 ]; }} || {{ echo '{BEING_UPDATED}' >&2; exit 1; }}\n"
+        );
+        let mut held = HeldBack(Vec::new());
+        for script in [home.join(START), crate::winrun::launcher_of(home)] {
+            let Ok(was) = std::fs::read(&script) else { continue };
+            // (Not a second time, where an update was cut short.)
+            let first = was.iter().position(|byte| *byte == b'\n').filter(|_| was.starts_with(b"#!/bin/sh"));
+            let Some(first) = first.filter(|first| !was[first + 1..].starts_with(line.as_bytes())) else { continue };
+            let now = [&was[..=first], line.as_bytes(), &was[first + 1..]].concat();
+            if let Err(e) = put_script(&script, &now) {
+                held.let_go();
+                return Err(e);
+            }
+            held.0.push((script, was));
+        }
+        Ok(held)
+    }
+
+    /// The version from before is there still, and is started as it was.
+    fn let_go(self) {
+        for (script, was) in self.0 {
+            let _ = put_script(&script, &was);
+        }
+    }
+}
+
+const BEING_UPDATED: &str = "This game is being updated. Start it again in a moment."; // (not shown)
+
+/// Written whole, then put in place.
+fn put_script(script: &Path, text: &[u8]) -> Result<()> {
+    let fresh = script.with_file_name(".start.sh.coming"); // (not shown)
+    std::fs::write(&fresh, text)?;
+    may_run(&fresh)?;
+    std::fs::rename(&fresh, script)?;
+    Ok(())
+}
+
 impl Setting<'_> {
     /// Put the new version, which `start` starts, in place of the one that is in `into`.
     fn put_in_place(&self, fresh: &Path, into: &Path, brought: Brought, start: Option<&Start>) -> Result<Kept> {
         let before = self.before.and_then(|program| program.strip_prefix(into).ok());
-        super::gog::put_in_place(fresh, into, brought, &|folder| {
+        let starts = |folder: &Path| {
             if folder == fresh {
                 return start.map(|start| start.program.clone());
             }
             let known = before.filter(|program| folder.join(program).is_file()).map(Path::to_path_buf);
             known.or_else(|| Some(start_in(folder, self.os, self.id)?.program))
-        })
+        };
+        let held = HeldBack::of(self.home, self.turn)?;
+        let kept = super::gog::put_in_place(fresh, into, brought, Some(&starts));
+        // (Where it went well, what starts the newer version is written next, in its place.)
+        if kept.is_err() {
+            held.let_go();
+        }
+        kept
     }
 
     /// Run the installer that lies in `fresh`, in the game's own Windows. What an older version
@@ -445,10 +513,8 @@ fn write_start(home: &Path, program: &Path, words: &[String]) -> Result<PathBuf>
         path(program.parent().unwrap_or(home))?,
         path(program)?,
     );
-    let (fresh, start) = (home.join(".start.sh.coming"), home.join(START)); // (not shown)
-    std::fs::write(&fresh, script)?;
-    may_run(&fresh)?;
-    std::fs::rename(&fresh, &start)?;
+    let start = home.join(START);
+    put_script(&start, script.as_bytes())?;
     Ok(start)
 }
 

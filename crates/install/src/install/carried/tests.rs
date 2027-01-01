@@ -5,11 +5,11 @@ use super::*;
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-type Happening = Box<dyn FnOnce()>;
+pub(in crate::install) type Happening = Box<dyn FnOnce()>;
 
 thread_local! {
     /// What happens after so many steps from now.
-    static THEN: RefCell<Option<(u32, Happening)>> = const { RefCell::new(None) };
+    pub(in crate::install) static THEN: RefCell<Option<(u32, Happening)>> = const { RefCell::new(None) };
     static ON_TWO_DISKS: Cell<bool> = const { Cell::new(false) };
     /// The folders that were waited for until they were on the disk, each with what was in it.
     static SYNCED: RefCell<Vec<(PathBuf, Vec<String>)>> = const { RefCell::new(Vec::new()) };
@@ -71,7 +71,13 @@ impl Place {
     /// Install a version that brings these files, over what is there.
     fn install(&self, files: Files) -> Kept {
         let (fresh, brought) = self.unpacked(files);
-        put_in_place(&fresh, &self.game(), brought, &starts).unwrap()
+        put_in_place(&fresh, &self.game(), brought, None).unwrap()
+    }
+
+    /// The same for a game that is not GOG's, whose program can be anywhere.
+    fn install_itchs(&self, files: Files) -> Kept {
+        let (fresh, brought) = self.unpacked(files);
+        put_in_place(&fresh, &self.game(), brought, Some(&starts)).unwrap()
     }
 
     fn unpacked(&self, files: Files) -> (PathBuf, Brought) {
@@ -226,7 +232,7 @@ fn of_two_saves_the_newest_is_read_and_the_other_is_beside_it() {
         place.play("save.dat", "forty hours", old);
         std::fs::rename(place.game(), place.0.join("7.replaced")).unwrap();
         let (fresh, brought) = place.unpacked(&[("run", "two")]);
-        brought.write_with(&place.0.join("7.replaced"), &fresh).unwrap();
+        brought.write_with(&place.0.join("7.replaced"), &fresh, true).unwrap();
         std::fs::rename(fresh, place.game()).unwrap();
         place.play("save.dat", "one minute", new);
         let kept = place.install(&[("run", "three")]);
@@ -328,10 +334,10 @@ fn a_list_that_is_not_whole_is_none() {
     place.install(&[("run", "one"), ("a.pak", "one")]);
     let list = place.game().join(LIST);
     let whole = std::fs::read_to_string(&list).unwrap();
-    assert!(Brought::of(&place.game()).1);
+    assert!(Brought::of(&place.game(), true).1);
     for broken in [&whole[..whole.trim_end().rfind('\n').unwrap() + 1], "", "files 1\n", "files 1\nx y z a\n"] {
         std::fs::write(&list, broken).unwrap();
-        assert!(!Brought::of(&place.game()).1, "{broken}");
+        assert!(!Brought::of(&place.game(), true).1, "{broken}");
     }
 }
 
@@ -365,7 +371,7 @@ fn what_cannot_be_moved_is_said_and_is_no_reason_not_to_update_again() {
     let (fresh, brought) = place.unpacked(&[("run", "four")]);
     let gone = fresh.clone();
     THEN.set(Some((1, Box::new(move || std::fs::remove_dir_all(gone).unwrap()))));
-    let failed = put_in_place(&fresh, &place.game(), brought, &starts).unwrap_err().to_string();
+    let failed = put_in_place(&fresh, &place.game(), brought, None).unwrap_err().to_string();
     assert!(THEN.take().is_none() && place.read("run") == "three");
     assert!(failed.ends_with(&format!("could not be moved is still in {}.", aside.display())), "{failed}");
     // Once the disk is back, what is there is brought in.
@@ -403,7 +409,7 @@ fn the_version_that_was_there_is_put_back_where_the_new_one_cannot_be_put_in_pla
     // Once the old one is taken away, the new one is gone.
     let gone = fresh.clone();
     THEN.set(Some((1, Box::new(move || std::fs::remove_dir_all(gone).unwrap()))));
-    assert!(put_in_place(&fresh, &place.game(), brought, &starts).is_err());
+    assert!(put_in_place(&fresh, &place.game(), brought, None).is_err());
     assert!(THEN.take().is_none(), "it was not asked to put the new one there");
     assert_eq!(place.all(), ["7/run=one", "7/save.dat=forty hours"]);
     // Also where it had been taken away by an update that was cut short.
@@ -411,7 +417,7 @@ fn the_version_that_was_there_is_put_back_where_the_new_one_cannot_be_put_in_pla
     let (fresh, brought) = place.unpacked(&[("run", "two")]);
     let gone = fresh.clone();
     THEN.set(Some((1, Box::new(move || std::fs::remove_dir_all(gone).unwrap()))));
-    assert!(put_in_place(&fresh, &place.game(), brought, &starts).is_err());
+    assert!(put_in_place(&fresh, &place.game(), brought, None).is_err());
     assert!(THEN.take().is_none());
     assert_eq!(place.all(), ["7/run=one", "7/save.dat=forty hours"]);
 }
@@ -438,7 +444,7 @@ fn cut_short(place: &Place, files: Files, after: u32) -> bool {
     let (fresh, brought) = place.unpacked(files);
     THEN.set(Some((after, Box::new(|| std::panic::resume_unwind(Box::new(ThePower))))));
     let game = place.game();
-    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| put_in_place(&fresh, &game, brought, &starts)));
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| put_in_place(&fresh, &game, brought, None)));
     THEN.set(None);
     match done {
         Ok(done) => done.map(|_| true).unwrap(),
@@ -603,7 +609,7 @@ fn a_link_the_person_made_is_still_what_the_game_reads() {
     let version = |text| {
         let (fresh, brought) = place.unpacked(&[("run", text), ("save.dat", "new game"), ("lib.1", text)]);
         symlink("lib.1", fresh.join("lib")).unwrap();
-        put_in_place(&fresh, &place.game(), brought, &starts).unwrap()
+        put_in_place(&fresh, &place.game(), brought, None).unwrap()
     };
     version("one");
     std::fs::remove_file(place.game().join("save.dat")).unwrap();
@@ -770,7 +776,7 @@ fn a_folder_of_saves_that_is_a_link_stays_in_use() {
     // One with something of the person's in it is not put aside for the link.
     std::fs::rename(place.game(), place.0.join("7.kept-1")).unwrap();
     let (fresh, brought) = place.unpacked(version);
-    brought.write_with(Path::new(""), &fresh).unwrap();
+    brought.write_with(Path::new(""), &fresh, true).unwrap();
     std::fs::rename(fresh, place.game()).unwrap();
     place.play("saves/two.sav", "one minute", 1);
     place.install(version);
@@ -897,7 +903,7 @@ fn what_is_new_is_written_through_before_what_is_old_goes() {
                 }
             }),
         )));
-        put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+        put_in_place(&fresh, &place.game(), brought, None).unwrap();
         THEN.set(None);
         ON_TWO_DISKS.set(false);
     }
@@ -1017,7 +1023,7 @@ fn a_game_that_is_started_while_it_is_updated_keeps_its_folder() {
                 }
             }),
         )));
-        let update = put_in_place(&fresh, &place.game(), brought, &super::tests::starts);
+        let update = put_in_place(&fresh, &place.game(), brought, None);
         THEN.set(None);
         let playing = started.borrow_mut().take();
         if let Some(mut playing) = playing {
@@ -1065,7 +1071,7 @@ fn the_new_version_is_not_started_before_what_was_saved_is_in_it() {
                     }
                 }),
             )));
-            put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+            put_in_place(&fresh, &place.game(), brought, None).unwrap();
             THEN.set(None);
             ON_TWO_DISKS.set(false);
             assert_eq!([place.read("start.sh"), place.read("save.dat")], ["two", "forty hours"]);
@@ -1108,7 +1114,7 @@ fn the_version_that_is_there_is_not_started_while_saves_come_back_into_it() {
                     }
                 }),
             )));
-            put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+            put_in_place(&fresh, &place.game(), brought, None).unwrap();
             THEN.set(None);
             ON_TWO_DISKS.set(false);
             assert_eq!([place.read("start.sh"), place.read("save.dat")], ["three", "forty hours"]);
@@ -1173,7 +1179,7 @@ fn what_stands_in_for_the_start_starts_a_game_whose_update_was_cut_short() {
     let place = Place::new("stand in's");
     let (fresh, brought) = place.unpacked(&[("start.sh", "#!/bin/sh\necho \"plays $1\"\n")]);
     std::fs::set_permissions(fresh.join("start.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    brought.write_with(&place.game(), &fresh).unwrap();
+    brought.write_with(&place.game(), &fresh, true).unwrap();
     hold_the_start(&fresh).unwrap();
     std::fs::rename(&fresh, place.game()).unwrap();
     let start = || {
@@ -1303,12 +1309,12 @@ fn a_save_with_too_long_a_name_is_left_where_it_was_and_said() {
 fn what_cannot_be_looked_at_is_taken_for_the_persons() {
     let place = Place::new("not-read");
     place.install(&[("run", "one"), ("a/b/c", "one")]);
-    let version = Version::of(&place.0);
+    let version = Version::of(&place.0, true);
     assert!(version.holds_theirs(Path::new("not there")));
     let game = place.game();
-    assert!(!Version::of(&game).holds_theirs(Path::new("a")));
+    assert!(!Version::of(&game, true).holds_theirs(Path::new("a")));
     place.play("a/b/own", "theirs", 1);
-    assert!(Version::of(&game).holds_theirs(Path::new("a")), "also in a folder in a folder");
+    assert!(Version::of(&game, true).holds_theirs(Path::new("a")), "also in a folder in a folder");
     // (Whoever is not root cannot read this one.)
     #[cfg(unix)]
     {
@@ -1348,7 +1354,7 @@ fn what_a_game_has_by_the_names_used_here_leads_nowhere() {
         let (fresh, brought) = place.unpacked(&[("run", text), (".crumpet-files/a", "a folder"), ("two\nlines", text)]);
         std::os::unix::fs::symlink(&outside, fresh.join(LIST_COMING)).unwrap();
         std::os::unix::fs::symlink(&outside, fresh.join(COMING)).unwrap();
-        put_in_place(&fresh, &place.game(), brought, &starts).unwrap()
+        put_in_place(&fresh, &place.game(), brought, None).unwrap()
     };
     ON_TWO_DISKS.set(true);
     odd("one");
@@ -1357,7 +1363,7 @@ fn what_a_game_has_by_the_names_used_here_leads_nowhere() {
     let kept = odd("three");
     ON_TWO_DISKS.set(false);
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "not to be touched");
-    assert!(Brought::of(&place.game()).1);
+    assert!(Brought::of(&place.game(), true).1);
     assert_eq!([place.read("two\nlines"), place.read("save.dat")], ["three", "forty hours"]);
     assert!(kept.left.is_empty() && !is_there(&place.game().join("two\nlines (older)")));
 }
@@ -1377,7 +1383,7 @@ fn an_old_version_deleted_half_way_is_not_looked_at_again() {
         let (there, seen) = (finished.clone(), seen.clone());
         let old = place.0.join("7.replaced");
         THEN.set(Some((step, Box::new(move || seen.set(seen.get() + u32::from(is_there(&there) && !is_there(&old)))))));
-        put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+        put_in_place(&fresh, &place.game(), brought, None).unwrap();
         THEN.set(None);
         assert!(!is_there(&finished) && place.read("save.dat") == "forty hours");
     }
@@ -1498,7 +1504,7 @@ fn a_game_is_not_updated_while_it_runs() {
             std::thread::sleep(Duration::from_millis(5));
         }
         let (fresh, brought) = place.unpacked(&[("run", "two")]);
-        let update = put_in_place(&fresh, &place.game(), brought, &starts);
+        let update = put_in_place(&fresh, &place.game(), brought, None);
         let still_runs = running.try_wait().unwrap().is_none();
         let _ = running.kill();
         running.wait().unwrap();
@@ -1521,7 +1527,7 @@ fn moved(tag: &str, known: bool, old: &[&str], new: &[&str]) -> Vec<String> {
             let programs = [old[0], new[0]].map(PathBuf::from);
             programs.into_iter().find(|program| known && of.join(program).is_file())
         };
-        let kept = put_in_place(&fresh, &place.game(), brought, &program).unwrap();
+        let kept = put_in_place(&fresh, &place.game(), brought, Some(&program)).unwrap();
         assert!(kept.left.is_empty(), "{tag}");
     };
     version(old, "old");
@@ -1549,7 +1555,7 @@ fn what_was_saved_goes_where_the_program_went() {
             "in-place",
             &["play", "data/a.pak", "*data/one"],
             &["bin/play", "data/a.pak"],
-            &["bin/data/one=theirs", "bin/play=new", "data/a.pak=new"],
+            &["bin/play=new", "data/a.pak=new", "data/one=theirs"],
         ),
         ("all-in-place", &["play", "data/a.pak"], &["bin/play", "data/a.pak"], &["bin/play=new", "data/a.pak=new"]),
         // And one that the person played into is theirs where the game reads it.
@@ -1563,6 +1569,19 @@ fn what_was_saved_goes_where_the_program_went() {
                 "bin/data/b.ini (came with the game)=new",
                 "bin/data/b.ini=theirs",
                 "bin/play=new",
+            ],
+        ),
+        // The same in a folder that is called after the version.
+        (
+            "deeper",
+            &["G-1/play", "G-1/saves/one", "*G-1/saves/one", "*G-1/saves/two", "*G-1/own"],
+            &["G-2/bin/play", "G-2/saves/one"],
+            &[
+                "G-2/bin/own=theirs",
+                "G-2/bin/play=new",
+                "G-2/saves/one (came with the game)=new",
+                "G-2/saves/one=theirs",
+                "G-2/saves/two=theirs",
             ],
         ),
         // What was just moved to where another was is no part of the new version.
@@ -1603,10 +1622,10 @@ fn what_has_its_name_taken_is_kept_under_another() {
 fn of_two_saves_from_two_folders_the_newest_is_read() {
     for (inner, outer) in [(1, 2), (2, 1)] {
         let place = Place::new("two");
-        place.install(&[("G-1/run", "one")]);
+        place.install_itchs(&[("G-1/run", "one")]);
         place.play("G-1/saves/one", "inner", inner);
         place.play("saves/one", "outer", outer);
-        place.install(&[("run", "two")]);
+        place.install_itchs(&[("run", "two")]);
         let (newest, other) = if inner > outer { ("inner", "outer") } else { ("outer", "inner") };
         assert_eq!(
             place.all(),
@@ -1631,7 +1650,7 @@ fn nothing_is_moved_through_a_link() {
     std::os::unix::fs::symlink(root.join("elsewhere"), root.join("old/G")).unwrap();
     let (old, new) = (root.join("old"), root.join("new"));
     let program = Some(Path::new("G/play"));
-    assert!(!carry_over((&old, program), (&new, program)).left);
+    assert!(!carry_over((&old, program), (&new, program), false).left);
     assert!(root.join("elsewhere/one").is_file());
     assert!(std::fs::read_link(new.join("G (older)")).is_ok(), "the link itself is kept");
     let _ = std::fs::remove_dir_all(&root);
@@ -1642,10 +1661,22 @@ fn nothing_is_moved_through_a_link() {
 #[test]
 fn a_copy_cut_short_is_looked_for_where_its_folder_went() {
     let place = Place::new("half-moved");
-    place.install(&[("G-1/run", "one")]);
+    place.install_itchs(&[("G-1/run", "one")]);
     place.play("G-1/.crumpet-coming-1", "forty ho", 1);
     place.play("G-1/.crumpet-coming-2", "only here", 1);
     let (fresh, brought) = place.unpacked(&[("G-2/run", "two"), ("G-2/save.dat", "forty hours")]);
-    put_in_place(&fresh, &place.game(), brought, &starts).unwrap();
+    put_in_place(&fresh, &place.game(), brought, Some(&starts)).unwrap();
     assert_eq!(place.all(), ["7/G-2/run=two", "7/G-2/save.dat=forty hours", "7/G-2/saved 1 (older)=only here"]);
+}
+
+/// A game of GOG's that the person took all but the saves of away by hand: each folder is where it
+/// was all the same.
+#[test]
+fn what_is_left_of_a_game_without_its_start_stays_in_its_folder() {
+    for aside in ["7", "7.kept-1"] {
+        let place = Place::new("no-start");
+        write(&place.0.join(aside).join("saves/one"), "forty hours");
+        place.install(&[("start.sh", "#!two"), ("a.pak", "two")]);
+        assert_eq!(place.all(), ["7/a.pak=two", "7/saves/one=forty hours", "7/start.sh=#!two"], "{aside}");
+    }
 }
