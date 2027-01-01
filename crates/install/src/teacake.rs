@@ -98,10 +98,12 @@ pub fn here(dirs: &Dirs, library: &crumpet_fetch::library::Library) -> Vec<crump
                 let folder = folder_of(dirs, Path::new(run))?;
                 Some(known(package_of(&folder)?, Engine::of(&folder) == Engine::Droidloom))
             }
-            // (Its label begins with the kind of file it was.)
+            // (Its label begins with the kind of file it was. What is from Google Play is
+            // nothing else, and had no file.)
             None => {
                 let kind = crumpet_fetch::asset::Format::Apk.label();
-                let was = app.label.split(" · ").next() == Some(kind);
+                let from_play = app.id.starts_with("play:"); // (not shown)
+                let was = from_play || app.label.split(" · ").next() == Some(kind);
                 was.then(|| known(String::new(), false))
             }
         }

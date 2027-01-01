@@ -135,6 +135,10 @@ fn an_app_that_is_here_from_elsewhere_is_removed_first() {
         not_from_elsewhere(&trial.dirs, Some(ForApp { id: ID, here: Some(entry) }), PACKAGE)
     };
     assert!(asked(&entry).is_err());
+    // (That one is an Android app to the catalog too, and not one made for Linux.)
+    let library = Library { library: vec![entry.clone()], ..Default::default() };
+    let known = here(&trial.dirs, &library);
+    assert_eq!(known.iter().map(|app| (app.id.as_str(), app.package.as_str())).collect::<Vec<_>>(), [(ID, "")]);
     entry.path = Some(trial.folder().join(RUN).display().to_string());
     assert!(asked(&entry).is_ok(), "installed again over itself");
     assert!(trial.asked_whole().is_empty(), "Google Play was not opened");
