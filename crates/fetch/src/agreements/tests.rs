@@ -36,4 +36,9 @@ fn an_apps_own_agreements_come_first_else_its_licence_where_it_is_published() {
     let accepted = [Accepted { agreement: app.agreements[0].clone(), on: "2026-12-02".into() }];
     assert!(not_yet(&app.agreements, &accepted).is_empty());
     assert_eq!(not_yet(&own, &accepted).len(), 1);
+    // And is noted once, with the day it was first accepted.
+    let mut accepted = accepted.to_vec();
+    accept(&mut accepted, &[app.agreements[0].clone(), own[0].clone()], "2026-12-29");
+    let days: Vec<(&str, &str)> = accepted.iter().map(|one| (one.agreement.key.as_str(), one.on.as_str())).collect();
+    assert_eq!(days, [("app:winget:Example.Tool:EULA", "2026-12-02"), ("app:winget:Example.Tool", "2026-12-29")]);
 }

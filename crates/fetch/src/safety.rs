@@ -176,6 +176,8 @@ fn cost(candidate: &Candidate) -> Option<u64> {
                 | SourceKind::Amazon
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
+                | SourceKind::Itch
+                | SourceKind::FreeToGame
                 | SourceKind::MicrosoftStore
                 | SourceKind::MacAppStore
                 | SourceKind::GooglePlay
@@ -292,8 +294,9 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
 pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     use Mark::{Good, Note, Risk};
     use SourceKind as S;
-    // The person's own files come from no source there is something to say of.
-    if kind == S::Retro {
+    // The person's own files come from no source there is something to say of, nor does
+    // what another program put here.
+    if matches!(kind, S::Retro | S::Elsewhere) {
         return Vec::new();
     }
     // The place itself looks at nothing that is put on it: said of it by name.
@@ -336,14 +339,15 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Launchers => {
             (Note, "The game's maker offers it through a launcher of its own. Nobody else reviews it there.")
         }
+        S::FreeToGame => (Note, "FreeToGame chooses the games it lists. How it checks them is not known."),
         S::Amazon => (Note, "Amazon chooses the games it gives. How it checks them is not known."),
         S::Server => (Note, "Crumpet Market's maintainers try each version, but nobody reviews its code."),
         S::Winget => (Note, "Microsoft runs automatic checks, and moderators approve each listing."),
         S::Snap => (Note, "The Snap Store runs automatic checks. Few apps are reviewed by a person."),
         S::Recipe => (Note, "Crumpet Market's maintainers review the recipe, but nobody reviews the app."),
-        S::Web | S::Retro => (Note, "Nobody reviews it. It is a website like any other."),
+        S::Web | S::Retro | S::Elsewhere => (Note, "Nobody reviews it. It is a website like any other."),
         S::HuggingFace => (Note, "Anyone can publish a model there. Hugging Face scans the smaller files for malware."),
-        S::GitHub | S::GitLab | S::Codeberg => (Risk, unreviewed.as_str()),
+        S::GitHub | S::GitLab | S::Codeberg | S::Itch => (Risk, unreviewed.as_str()),
         S::Aur => (Risk, "The AUR has no review process. Other users can report bad packages."),
         S::Own => (Risk, "This list has no review process. Whoever runs it decides what is on it."),
         // Said of each repository by name on an app's page (see `fdroid::who_built`).
@@ -371,6 +375,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::Repo => (Note, "Some repositories build from source. Others pass on the developer's own file."),
         S::FlatpakStore => (Note, "Whoever runs the store builds it, or passes on the developer's own build."),
         S::Torrent => (Risk, "Whoever made the torrent put the files in it. That may not be the developer."),
+        S::Itch => (Note, "itch.io does not build it. The file comes straight from whoever put it there."),
         S::HuggingFace => (Note, "Its maker trained it. Whoever published it here made the file you get."),
         S::GitHub | S::GitLab | S::Codeberg => (Note, unbuilt.as_str()),
         S::AddOns => (Note, "Whoever made the add-on builds it, not the maker of the game."),
@@ -382,6 +387,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
     let download = match kind {
         S::Pacman | S::Apt | S::Dnf | S::Zypper | S::Apk | S::Flathub | S::Snap | S::FDroid => (Good, signed.as_str()),
         S::FlatpakStore => (Good, "Signed by the store and checked before it is installed."),
+        S::FreeToGame => (Note, "The game comes from its maker's own site. Crumpet Market does not see the files."),
         S::Launchers => (Note, "Its launcher downloads it. Crumpet Market does not see the files."),
         S::HuggingFace if on_android(system) => {
             (Note, "PocketPal AI downloads it. Crumpet Market does not see the file.")
@@ -407,7 +413,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             Note,
             "Every piece is checked against the torrent. That does not prove the files are what their names say.",
         ),
-        S::Web | S::Retro | S::XboxCloud => (Note, "Nothing is downloaded."),
+        // (It publishes no checksum an app could compare with.)
+        S::Itch => (Note, "It comes from itch.io over a secure connection. There is no checksum to check it against."),
+        S::Web | S::Retro | S::XboxCloud | S::Elsewhere => (Note, "Nothing is downloaded."),
     };
     let reach = match kind {
         S::Flathub | S::FlatpakStore => (Good, "Sandboxed. Each app is limited to its own permissions, shown on its page."),
@@ -426,6 +434,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             "Not sandboxed. It can access your files and anything else you can, and installing needs administrator rights.",
         )
         }
+        S::FreeToGame => (Note, "A browser game can only do what a browser lets a website do. A game for Windows is not sandboxed."),
         S::Homebrew | S::Steam | S::Gog | S::Epic | S::Amazon | S::Launchers | S::Scoop | S::Sparkle => (Note, LOOSE),
         S::Fonts => (Good, "It can access nothing. Your apps only draw letters with it."),
         S::DebGet => (
@@ -437,10 +446,10 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         // On Android each app is kept apart from the rest by Android itself, wherever
         // its file came from: a GitHub project's APK on a phone was said to "access
         // your files" beside the page's own "Sandboxed by Android".
-        S::GitHub | S::GitLab | S::Codeberg if on_android(system) => {
+        S::GitHub | S::GitLab | S::Codeberg | S::Itch if on_android(system) => {
             (Good, "Sandboxed by Android. It can only access what you allow.")
         }
-        S::GitHub | S::GitLab | S::Codeberg | S::Own | S::Recipe | S::Torrent | S::Retro | S::AppImageHub => (Risk, LOOSE),
+        S::GitHub | S::GitLab | S::Codeberg | S::Itch | S::Own | S::Recipe | S::Torrent | S::Retro | S::Elsewhere | S::AppImageHub => (Risk, LOOSE),
         // [World of Warcraft lets an add-on do only what the game allows; a plugin of
         // BepInEx is a program that runs as part of the game.]
         S::AddOns => (
@@ -457,6 +466,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
+        S::FreeToGame => (Note, "Crumpet Market does not update it. The game or its maker's launcher does."),
         // (One that Crumpet itself installed has its own word: see `source::theirs`.)
         S::Amazon => (Note, "The app that installed it updates it."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
@@ -464,6 +474,7 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
             Note,
             "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
         ),
+        S::Itch => (Note, "Crumpet Market updates a game it downloaded itself, while you are signed in to itch.io."),
         S::Torrent => (Note, "Crumpet Market cannot update it. A newer version is another torrent."),
         S::HuggingFace => (Note, "It stays as it is. A newer model is another one to install."),
         // snapd refreshes what it installed, several times a day, and asks nobody.
@@ -897,6 +908,8 @@ pub fn before_first_install(kind: SourceKind, system: &str) -> Option<(String, S
             "{} has no review process. The file comes straight from the developer and runs without a sandbox, so it can do whatever you can. Install only what you trust.",
             kind.label()
         ),
+        SourceKind::Itch if on_android(system) => "itch.io has no review process. Anyone can put a game there. Android keeps it apart from your other apps, and it can use only what you allow, but install only what you trust.".to_string(),
+        SourceKind::Itch => "itch.io has no review process. Anyone can put a game there, and it runs without a sandbox, so it can do whatever you can. Install only what you trust.".to_string(),
         SourceKind::AppImageHub => "AppImageHub is a list of apps that come straight from their developers. Each is checked to start, but nobody reviews what it does, and it runs without a sandbox, so it can do whatever you can. Install only what you trust.".to_string(),
         SourceKind::Torrent => "Nobody reviews a torrent, and anyone can make one and name it anything. The download is checked against the torrent, which does not prove the files are what their names say. Programs from torrents are a common way for malware to spread. Open only what you trust.".to_string(),
         SourceKind::Own => "This app is on a list you added yourself. Nobody but the list's keeper vouches for it, and it runs without a sandbox, so it can do whatever you can. Install only what you trust.".to_string(),
@@ -1069,7 +1082,7 @@ mod tests {
 
     /// Every source there is something to say of (see `of_source`).
     fn all() -> impl Iterator<Item = SourceKind> {
-        SourceKind::ALL.into_iter().filter(|kind| *kind != SourceKind::Retro)
+        SourceKind::ALL.into_iter().filter(|kind| !matches!(kind, SourceKind::Retro | SourceKind::Elsewhere))
     }
 
     #[test]

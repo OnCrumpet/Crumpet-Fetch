@@ -1661,6 +1661,35 @@ mod tests {
         assert_eq!(catalog.search("steamodded").apps.len(), 2, "what is on no other source is still there");
     }
 
+    /// An app that is about games, and not about what is added to them, has these on a game's
+    /// page and nowhere else.
+    #[test]
+    fn sources_kept_for_add_ons_alone_are_not_searched() {
+        let web = Arc::new(Web::with(&[("search/repositories", PROJECTS), ("/release.json", BIGWIGS)]));
+        let sources: Vec<Arc<dyn Source>> = vec![Arc::new(AddOns::with_api(web.clone(), "https://api"))];
+        let linux = Platform::preset("linux-x64-arch").unwrap();
+        let mut catalog = crate::Catalog::with_sources(linux, web.clone(), sources, Default::default());
+        catalog.only_add_ons = vec![SourceKind::AddOns, SourceKind::GitHub];
+        assert_eq!(catalog.search("wow big wigs").apps, Vec::new());
+        assert_eq!(catalog.active_sources(), Vec::new());
+        assert_eq!(web.asked(), Vec::<String>::new());
+        let found = catalog.community_add_ons(&world_of_warcraft().id());
+        assert!(!found.apps.is_empty());
+        // And switched off by the person, they are off.
+        catalog.disabled = vec![SourceKind::GitHub];
+        assert_eq!(catalog.community_add_ons(&world_of_warcraft().id()).apps, Vec::new());
+    }
+
+    #[test]
+    fn what_is_said_below_add_ons_is_true_of_them() {
+        let some = |whole, more| Community { apps: vec![AppSummary::new(valheim(), "One")], whole, more };
+        assert_eq!(some(true, false).note(true), "");
+        assert!(some(true, true).note(true).contains("Search for one"));
+        assert!(!some(true, true).note(false).contains("Search"), "where none would find it");
+        assert!(some(false, true).note(true).contains("may be more"));
+        assert_eq!(Community { apps: Vec::new(), whole: false, more: false }.note(true), "");
+    }
+
     /// A store that has an app of any name, and writes down what it was asked.
     #[derive(Default)]
     struct Shop(Mutex<Vec<String>>);

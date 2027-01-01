@@ -307,12 +307,30 @@ pub fn sign_in_to_epic() -> Error {
         .into()
 }
 
+/// itch.io gives a game's files to other programs only for somebody who signed in, a free
+/// one's too.
+pub fn sign_in_to_itch() -> Error {
+    use crumpet_fetch::told::Account;
+    Told::new("Sign in to itch.io to install this game.")
+        .detail(
+            "itch.io gives a game's files only to somebody who is signed in. You can also get it on its page there.",
+        )
+        .action(Action::SignIn(Account::Itch))
+        .into()
+}
+
 /// A game whose files are about to be replaced is running, or something has its folder open.
 pub fn close_the_game_first() -> Error {
     Told::new("Close the game first, then try again.")
         .detail("Or something else has its folder open.")
         .action(Action::TryAgain)
         .into()
+}
+
+/// What came of a newer version has nothing in it that could be started, and an older one
+/// that can be is here.
+pub fn nothing_starts_it() -> Error {
+    Told::new("Nothing in the new version starts the game, so the one you have stays.").into()
 }
 
 /// Epic no longer takes the sign-in that was kept.
@@ -356,6 +374,19 @@ pub fn no_room_for_game() -> Error {
 /// The same game is being downloaded, by this app or another of Crumpet's.
 pub fn already_downloading() -> Error {
     Told::new("This game is already being downloaded.")
+        .detail("Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
+/// The same app is being installed by another of Crumpet's apps.
+pub fn already_installing() -> Error {
+    Told::new("This is already being installed.").detail("Try again when it is done.").action(Action::TryAgain).into()
+}
+
+/// It is to be taken off, and a Crumpet app is at it: what that puts in would be in no library.
+pub fn busy_with_it() -> Error {
+    Told::new("This is being installed, updated or removed right now.")
         .detail("Try again when it is done.")
         .action(Action::TryAgain)
         .into()
@@ -458,6 +489,16 @@ pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
 /// The tool that takes an app off ended well, and the app is still there.
 pub fn still_there() -> Error {
     Told::new(format!("{NAME} is still on this device")).into()
+}
+
+/// Some of an app's files could not be taken off the disk: it is in the library still, to be
+/// tried again.
+pub fn files_stay() -> Error {
+    Told::new(format!("{NAME} could not be uninstalled."))
+        .plain("This could not be uninstalled.")
+        .detail("Some of its files could not be removed. If it is open, close it and try again.")
+        .action(Action::TryAgain)
+        .into()
 }
 
 /// Its own tool has nothing to take off, and Windows still lists it as installed.

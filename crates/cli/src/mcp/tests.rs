@@ -140,7 +140,7 @@ fn the_persons_own_things_are_not_told_of() {
     let file = format!("retro:{}", std::env::temp_dir().join("game.sfc").display());
     let torrent = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567";
     // (Sparkle knows only the apps on this Mac: an answer would say that one is there.)
-    for id in [&file, "own:mine/app", torrent, "sparkle:org.example.app"] {
+    for id in [&file, "own:mine/app", "elsewhere:lutris/5", torrent, "sparkle:org.example.app"] {
         let refused = lookup.answer("app_details", json!({ "id": id })).unwrap_err();
         assert!(refused.contains("the person's own"), "{id}: {refused}");
     }

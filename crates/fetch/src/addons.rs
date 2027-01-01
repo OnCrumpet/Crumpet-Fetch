@@ -22,6 +22,18 @@ pub struct Community {
 }
 
 impl Community {
+    /// What to say below them, in English: that there may be more, or how to find them.
+    /// Empty where these are all. `searched`: the client's search looks for add-ons too.
+    pub fn note(&self, searched: bool) -> &'static str {
+        match (self.apps.is_empty(), self.whole, self.more) {
+            (true, ..) => "",
+            (_, false, _) => "Not every site answered, so there may be more.",
+            (_, true, true) if searched => "There are more. Search for one by its name to find it.",
+            (_, true, true) => "There are more than these.",
+            (_, true, false) => "",
+        }
+    }
+
     /// The first of a list that was had whole.
     pub(crate) fn first_of(mut apps: Vec<AppSummary>, limit: usize) -> Community {
         let more = apps.len() > limit;

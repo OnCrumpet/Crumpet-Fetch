@@ -349,22 +349,24 @@ impl Policy {
     /// Is this left out in Family mode for its age? Something with no rating is not:
     /// most apps have none, and hiding them all would leave little (but see
     /// [`Policy::nobody_vouches`]). (What is for
-    /// adults is left out whatever its rating says.) A game of Epic's or a launcher's with
-    /// none is. Nearly all that Epic sells is rated, so little is left out.
+    /// adults is left out whatever its rating says.) A game of Epic's, a launcher's or
+    /// FreeToGame's with none is. (FreeToGame's never have one, so with an age chosen it is not
+    /// asked: see `Catalog::nobody_rates`.) Nearly all that Epic sells is rated, so little is
+    /// left out.
     /// [397 of Epic's 400 newest had a rating on 2026-12-24, and of 200 it put first only
     /// what is not sold yet had none. Of the launchers' 50, seven are not at Steam, which
     /// rates the others.]
     pub fn too_old(&self, app: &crate::model::AppSummary) -> bool {
-        use crate::model::SourceKind::{Epic, Launchers};
+        use crate::model::SourceKind::{Epic, FreeToGame, Launchers};
         let Some(age) = self.up_to_age.filter(|_| self.family_mode) else { return false };
-        let hidden_unrated = matches!(app.id.source, Epic | Launchers);
+        let hidden_unrated = matches!(app.id.source, Epic | Launchers | FreeToGame);
         app.min_age.map_or(hidden_unrated, |min| min > age)
     }
 
     /// With an age chosen in Family mode: does this come from where anyone can put anything
-    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, and lists like AppImageHub's;
-    /// add-ons for games and apps; an AI model on Hugging Face, which answers whatever it is
-    /// asked)? What people chose for the
+    /// and nobody says for whom it is (GitHub, GitLab, Codeberg, itch.io, and lists like
+    /// AppImageHub's; add-ons for games and apps; an AI model on Hugging Face, which answers
+    /// whatever it is asked)? What people chose for the
     /// store's own list is vouched for, and so is what the store's makers publish. Nor is it
     /// said here of anything on Google Play, whose ratings are on its own pages: it is there
     /// on the lists for being well known, not for being for children. The same goes for what
@@ -373,13 +375,18 @@ impl Policy {
     /// already: that has to be updated and removed as before. An age there is a project's
     /// own word (its `crumpet.json`), which can make it older and vouches for nothing.
     pub fn nobody_vouches(&self, app: &crate::model::AppSummary) -> bool {
-        let open = app.id.source.is_forge() || app.id.source.is_a_kept_list();
+        self.nobody_vouches_for(&app.id)
+    }
+
+    /// The same where no more than its id is known.
+    pub fn nobody_vouches_for(&self, id: &crate::model::AppId) -> bool {
+        use crate::model::SourceKind::{AddOns, Extensions, GooglePlay, HuggingFace, Itch};
         let by_age = self.family_mode && self.up_to_age.is_some();
+        let open = id.source.is_forge() || id.source.is_a_kept_list();
         // (An add-on for a game is anyone's too, whatever age the game is for.)
-        use crate::model::SourceKind::{AddOns, Extensions, GooglePlay, HuggingFace};
-        let anyones = open || matches!(app.id.source, AddOns | Extensions | HuggingFace);
-        let told_elsewhere = app.id.source == GooglePlay || app.id.source.lists_nothing();
-        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(&app.id))
+        let anyones = open || matches!(id.source, AddOns | Extensions | HuggingFace | Itch);
+        let told_elsewhere = id.source == GooglePlay || id.source.lists_nothing();
+        by_age && (told_elsewhere || anyones && !crate::index::chosen_by_people(id))
     }
 }
 
@@ -542,6 +549,7 @@ mod tests {
             assert!(!Policy { up_to_age: None, ..twelve }.nobody_vouches(&unsaid), "no age chosen");
         }
         assert!(twelve.too_old(&of(crate::model::SourceKind::Launchers, None)));
+        assert!(twelve.too_old(&of(crate::model::SourceKind::FreeToGame, None)));
         assert!(!twelve.too_old(&epic(Some(12))));
         assert!(!Policy { up_to_age: None, ..twelve }.too_old(&epic(None)), "no age chosen");
         assert!(!Policy { family_mode: false, ..twelve }.too_old(&epic(None)), "only in Family mode");
