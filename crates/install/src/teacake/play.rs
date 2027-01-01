@@ -513,3 +513,6 @@ pub fn games_here(dirs: &Dirs, library: &[InstalledApp]) -> Vec<Copy> {
     });
     games.collect()
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
