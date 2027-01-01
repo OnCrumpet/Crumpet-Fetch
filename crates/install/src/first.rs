@@ -17,13 +17,17 @@
 //! the client's.
 
 use crate::install::Dirs;
-use crate::needs;
+use crate::{needs, winrun};
 use crumpet_fetch::agreements::{self, Accepted, Agreement, How};
 use crumpet_fetch::catalog::Catalog;
 use crumpet_fetch::error::Error;
+use crumpet_fetch::http::Http;
+use crumpet_fetch::library::InstalledApp;
 use crumpet_fetch::model::{AppDetails, AppId, AppSummary, InstallOption, SourceKind};
 use crumpet_fetch::plan::{Action, InstallPlan};
 use crumpet_fetch::platform::{Os, Platform};
+use crumpet_fetch::retro::starts;
+use crumpet_fetch::runrecipe;
 use crumpet_fetch::source::steam;
 use crumpet_fetch::told::{self, First, Helper, Told};
 
@@ -92,6 +96,15 @@ pub fn missing_after_all(error: &Error, platform: &Platform, sources: &[SourceKi
         told::Action::InstallFirst(first) => Some(first.clone()),
         _ => None,
     }
+}
+
+/// The program that one of the person's own console games is started in and that is not here
+/// ([`starts::Here::start`]), to be put in like any helper: [`look_up`] finds it, and once it
+/// is here the game is started with what [`Catalog::players`] says then. None where nothing
+/// to install would put it right.
+pub fn for_own_game(missing: &starts::Missing) -> Option<First> {
+    let get = missing.get()?;
+    Some(First { name: get.name.to_string(), any: vec![get.app.clone()], ..First::default() })
 }
 
 /// What was found to install.
@@ -176,7 +189,9 @@ fn goes_before(id: &AppId, platform: &Platform, needs_python: bool) -> Option<To
     missing.then(|| crate::said::windows_needs_python().told(""))
 }
 
-fn licences(
+/// The licences installing this accepts that the person has not accepted yet: its own, and
+/// those of the `pieces` its run recipe puts in (see [`look_up`]).
+pub fn licences(
     app: &AppSummary,
     option: &InstallOption,
     accepted: &[Accepted],
@@ -191,6 +206,27 @@ fn licences(
         }
         _ => owed_by_plan(app, &option.plan, accepted),
     }
+}
+
+/// What the run recipe that an install of this Windows program would follow puts in with it,
+/// for [`licences`] and [`look_up`]: `name` and `url` are its installer's, `here` the
+/// library's entry for it, and `system` as [`runrecipe::system_of`] names it. Asks the
+/// published list, so not on the window's thread.
+pub fn pieces_put_in(
+    http: &dyn Http,
+    dirs: &Dirs,
+    system: &str,
+    (id, here): (&AppId, Option<&InstalledApp>),
+    name: &str,
+    url: &str,
+) -> Vec<String> {
+    let (own, kept) = (dirs.config.join("run-recipes"), dirs.cache.join("run-recipes-kept.json"));
+    let offers = runrecipe::offers_kept(http, &own, Some(&kept), name, url);
+    // (One they chose before is followed again.)
+    let folder = winrun::folder_for_app(dirs, &id.to_string(), here);
+    let chosen = winrun::chosen_recipe(dirs, &folder, url);
+    let picked = runrecipe::pick(&offers, chosen.as_deref(), system);
+    picked.map(|offer| offer.recipe.winetricks.clone()).unwrap_or_default()
 }
 
 /// The licences this plan tells winget to accept that the person has not accepted yet, or
@@ -391,6 +427,23 @@ mod tests {
         // Not looked up yet, it has no id: nothing is taken for it by an empty one.
         assert!(line.done("").is_empty() && line.let_go("").is_empty());
         assert_eq!(line.let_go_of_page("steam:570").len(), 1);
+    }
+
+    /// What one's own game waits for is found and put in like any other helper.
+    #[test]
+    fn the_program_a_game_of_ones_own_is_missing_is_put_in_first() {
+        let catalog = Catalog::demo(Platform::preset("linux-x64-debian").unwrap());
+        let here = starts::Here::demo();
+        let shelf = crumpet_fetch::demo::games::own_games();
+        let first = |key: &str| {
+            let game = shelf.games.iter().find(|game| game.system.key == key).unwrap();
+            for_own_game(&here.start(&Default::default(), game, false).unwrap_err())
+        };
+        let glassbox = first("gc").unwrap();
+        assert_eq!((glassbox.name.as_str(), glassbox.any.len()), ("Glassbox", 1));
+        let found = look_up(&glassbox, &catalog, &[], &|_, _, _| Vec::new()).unwrap();
+        assert_eq!(found.details.summary.name, "Glassbox");
+        assert!(first("psx").is_none(), "a file that is missing is nothing to install");
     }
 
     #[test]

@@ -7,12 +7,21 @@
 //! games sort them, and for a zip by what is in it. A file whose system cannot be told
 //! is handed back as such, so that a client can say why it is not listed.
 //!
-//! Which program starts them, and with what, is [`retroarch`]'s.
+//! [`look`] finds the games RetroArch was always asked for; [`look_at_all`] also those for
+//! other programs, which may be whole folders ([`MORE`]). What a game is, who made it and
+//! when is [`facts`]'; the folders, which every Crumpet app on the device shares, are kept
+//! by [`kept`]. What starts a game, or what is missing for that, is answered by
+//! [`starts`], from what [`retroarch`] and [`emulators`] find here.
 
+pub mod emulators;
+pub mod facts;
+mod folders;
+pub mod kept;
 pub mod retroarch;
+pub mod starts;
 mod systems;
 
-pub use systems::{System, SYSTEMS};
+pub use systems::{System, MORE, SYSTEMS};
 
 use crate::games::Copy;
 use crate::model::SourceKind;
@@ -89,18 +98,28 @@ fn plain(name: &str) -> String {
     name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// The systems asked for: those of [`look`], or every one.
+#[derive(Clone, Copy)]
+struct Asked(bool);
+
+impl Asked {
+    fn systems(self) -> impl Iterator<Item = &'static System> {
+        SYSTEMS.iter().chain(if self.0 { MORE } else { &[] })
+    }
+}
+
 /// The system a folder of this name holds games of.
-fn of_folder(path: &Path) -> Option<&'static System> {
+fn of_folder(path: &Path, asked: Asked) -> Option<&'static System> {
     let name = plain(&path.file_name()?.to_string_lossy());
     let is = |system: &&System| {
         plain(system.name) == name || plain(system.database) == name || system.folders.contains(&name.as_str())
     };
-    SYSTEMS.iter().find(is)
+    asked.systems().find(is)
 }
 
 /// The one system whose games end so.
-fn of_ending(ending: &str) -> Option<&'static System> {
-    SYSTEMS.iter().find(|system| system.endings.contains(&ending))
+fn of_ending(ending: &str, asked: Asked) -> Option<&'static System> {
+    asked.systems().find(|system| system.endings.contains(&ending))
 }
 
 /// A Mega Drive game says so in its header. (Notes and manuals end in `.md` too.)
@@ -152,23 +171,28 @@ enum Is {
     Nothing,
 }
 
-fn what(path: &Path, folder: Option<&'static System>) -> Is {
+fn what(path: &Path, folder: Option<&'static System>, asked: Asked) -> Is {
     let ending = ending(path);
     let archive = ARCHIVES.contains(&ending.as_str());
     if let Some(system) = folder.filter(|system| system.takes(&ending) || archive) {
         return match ending.as_str() {
-            "md" if !says_sega(path) => Is::Nothing, // (not shown)
+            "md" if !says_sega(path) => Is::Nothing,            // (not shown)
+            "exe" if folders::for_windows(path) => Is::Nothing, // (not shown)
             _ => Is::Game(system),
         };
     }
-    if let Some(system) = of_ending(&ending) {
+    // (Beside an arcade game's zip lies a folder with its disk, which is a part of it.)
+    if folder.is_some_and(|system| system.key == "arcade") {
+        return Is::Nothing;
+    }
+    if let Some(system) = of_ending(&ending, asked) {
         return if ending != "md" || says_sega(path) { Is::Game(system) } else { Is::Nothing };
     }
     if ending == "zip" {
         // (Not shown to be unknown: it was looked into, and may be anything.)
         let names = names_in_zip(path).unwrap_or_default();
         let system = names.iter().map(|name| self::ending(Path::new(name))).filter(|ending| ending != "md");
-        return system.into_iter().find_map(|ending| of_ending(&ending)).map_or(Is::Nothing, Is::Game);
+        return system.into_iter().find_map(|ending| of_ending(&ending, asked)).map_or(Is::Nothing, Is::Game);
     }
     if DISCS.contains(&ending.as_str()) || ending == "7z" {
         return Is::Unknown;
@@ -176,12 +200,30 @@ fn what(path: &Path, folder: Option<&'static System>) -> Is {
     Is::Nothing
 }
 
-/// The files a list of files names, as paths beside it.
+/// The most files read out of one list. (The largest there are name a hundred.)
+const PARTS: usize = 2000;
+
+/// The files a list of files names, as paths beside it; of a `.ccd`, which names none, the
+/// files that go with it.
 fn parts(list: &Path) -> Vec<PathBuf> {
     let Some(folder) = list.parent() else { return Vec::new() };
     let ending = ending(list);
     if ending == "ccd" {
-        return ["img", "sub", "cue"].map(|part| list.with_extension(part)).into();
+        // (".IMG" and ".Img" too: which small letters are capitals is counted through.)
+        let written = |part: &str, which: usize| -> String {
+            let letter = |(at, c): (usize, char)| if which >> at & 1 == 1 { c.to_ascii_uppercase() } else { c };
+            part.chars().enumerate().map(letter).collect()
+        };
+        let there = |part: &'static str| {
+            (0..8).map(move |which| list.with_extension(written(part, which))).filter(|path| path.is_file())
+        };
+        let mut found: Vec<PathBuf> = there("img").collect();
+        if found.is_empty() {
+            // (The one it cannot be without: said to be missing.)
+            found.push(list.with_extension("img"));
+        }
+        found.extend(there("sub").chain(there("cue")));
+        return found;
     }
     // (A list is short; something else that ends so is not read whole.)
     if std::fs::metadata(list).map_or(true, |about| about.len() > 1 << 20) {
@@ -202,10 +244,15 @@ fn parts(list: &Path) -> Vec<PathBuf> {
             }
             // 1 0 4 2352 track01.bin 0
             "gdi" => quoted().or_else(|| line.split_whitespace().nth(4).map(str::to_string)),
-            _ => quoted(),
+            // DATAFILE "track 1.bin" 04:02:10. (Of a disc's text, too, much is between quotes.)
+            _ => {
+                let word = line.split(|c: char| c.is_whitespace() || c == '"').next()?;
+                let files = ["FILE", "DATAFILE", "AUDIOFILE"].iter().any(|file| word.eq_ignore_ascii_case(file));
+                files.then(quoted).flatten()
+            }
         }
     };
-    text.lines().filter_map(named).map(|name| folder.join(name.replace('\\', "/"))).collect()
+    text.lines().filter_map(named).take(PARTS).map(|name| folder.join(name.replace('\\', "/"))).collect()
 }
 
 /// The disc a file says it is: "(Disc 2)", "(Disk 2 of 3)", "(CD2)".
@@ -263,19 +310,39 @@ fn read_name(stem: &str) -> (String, String, Option<u32>) {
     (name, rest, which)
 }
 
-/// Everything in the chosen folders, read again each time.
+/// The games in the chosen folders for the systems in [`SYSTEMS`], read again each time.
 pub fn look(folders: &[PathBuf]) -> Shelf {
+    gather(folders, Asked(false))
+}
+
+/// Everything in the chosen folders, read again each time: also the games of the systems
+/// in [`MORE`], of which some are whole folders. Such a game's path is the folder.
+pub fn look_at_all(folders: &[PathBuf]) -> Shelf {
+    gather(folders, Asked(true))
+}
+
+fn gather(folders: &[PathBuf], asked: Asked) -> Shelf {
     let mut shelf = Shelf::default();
-    let mut found: Vec<(PathBuf, &'static System)> = Vec::new();
+    let mut found: Vec<Loose> = Vec::new();
     let mut named: HashSet<PathBuf> = HashSet::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut files = 0;
     // (The folder a chosen one is in may say it: ".../snes/europe".)
-    let start = |folder: &PathBuf| of_folder(folder).or_else(|| of_folder(folder.parent()?));
+    let start = |folder: &PathBuf| of_folder(folder, asked).or_else(|| of_folder(folder.parent()?, asked));
     let mut waiting: Vec<(PathBuf, Option<&'static System>, usize)> = Vec::new();
+    let mut wholes: Vec<folders::Whole> = Vec::new();
     for folder in folders {
         match folder.is_dir() {
-            true => waiting.push((folder.clone(), start(folder), 0)),
+            // (Someone may choose the folder of one game: "dos/Ember". Of ScummVM's games any
+            // file makes a folder one, so that it cannot be told there.)
+            true => {
+                let holder = of_folder(folder, asked).is_none().then(|| start(folder)).flatten();
+                let holder = holder.filter(|system| system.key == "dos"); // (not shown)
+                match asked.0.then(|| folders::whole(folder, holder)).flatten() {
+                    Some(game) => wholes.push(game),
+                    None => waiting.push((folder.clone(), start(folder), 0)),
+                }
+            }
             false => shelf.missing.push(folder.clone()),
         }
     }
@@ -284,6 +351,8 @@ pub fn look(folders: &[PathBuf]) -> Shelf {
         if !std::fs::canonicalize(&folder).is_ok_and(|real| seen.insert(real)) {
             continue;
         }
+        // (A .bat that lies with a game for Windows is none for MS-DOS.)
+        let no_dos = system.is_some_and(|system| system.key == "dos") && folders::programs(&folder).is_empty();
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
             if entry.file_name().to_string_lossy().starts_with('.') {
@@ -291,8 +360,16 @@ pub fn look(folders: &[PathBuf]) -> Shelf {
             }
             if path.is_dir() {
                 let name = plain(&entry.file_name().to_string_lossy());
-                if deep < DEEP && !NOT_GAMES.contains(&name.as_str()) {
-                    waiting.push((path.clone(), of_folder(&path).or(system), deep + 1));
+                if NOT_GAMES.contains(&name.as_str()) {
+                    continue;
+                }
+                let own = of_folder(&path, asked);
+                if let Some(game) = (asked.0 && own.is_none()).then(|| folders::whole(&path, system)).flatten() {
+                    // (Counted: each of these was looked into.)
+                    files += 1;
+                    wholes.push(game);
+                } else if deep < DEEP {
+                    waiting.push((path.clone(), own.or(system), deep + 1));
                 }
                 continue;
             }
@@ -307,18 +384,40 @@ pub fn look(folders: &[PathBuf]) -> Shelf {
                 waiting.clear();
                 break;
             }
-            let is = what(&path, system);
+            if no_dos && folders::PROGRAMS.contains(&ending(&path).as_str()) {
+                continue;
+            }
+            let is = what(&path, system, asked);
             if !matches!(is, Is::Nothing) && LISTS.contains(&ending(&path).as_str()) {
                 named.extend(parts(&path));
             }
             match is {
-                Is::Game(system) => found.push((path, system)),
+                Is::Game(system) => {
+                    let name = match system.key {
+                        "arcade" => match facts::by_word("arcade", &stem(&path)) {
+                            Some(facts::Word::Game(facts)) => Some(facts.name),
+                            // (What a machine starts from is no game.)
+                            Some(facts::Word::Starts) => continue,
+                            None => None,
+                        },
+                        _ => None,
+                    };
+                    found.push(Loose { path, system, name });
+                }
                 Is::Unknown => shelf.unknown.push(path),
                 Is::Nothing => {}
             }
         }
     }
-    found.retain(|(path, _)| !named.contains(path));
+    for game in wholes {
+        // (Once each, as above; and a name that is no text could not be handed on.)
+        if game.path.to_str().is_none() {
+            shelf.unknown.push(game.path);
+        } else if std::fs::canonicalize(&game.path).is_ok_and(|real| seen.insert(real)) {
+            found.push(Loose { path: game.path, system: game.system, name: Some(game.name) });
+        }
+    }
+    found.retain(|game| !named.contains(&game.path));
     shelf.unknown.retain(|path| !named.contains(path));
     shelf.unknown.sort();
     shelf.missing.sort();
@@ -326,15 +425,31 @@ pub fn look(folders: &[PathBuf]) -> Shelf {
     shelf
 }
 
+/// A game as it was come upon, with its name where something other than its file says it.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct Loose {
+    path: PathBuf,
+    system: &'static System,
+    name: Option<String>,
+}
+
 /// Their names. Of a game on several discs only the first is one to start; of two files
 /// with the same name (one from each region, say) each is called all its file is.
-fn told_apart(mut found: Vec<(PathBuf, &'static System)>) -> Vec<Found> {
+fn told_apart(mut found: Vec<Loose>) -> Vec<Found> {
     found.sort();
     let mut first: HashMap<(&str, PathBuf, String, String), (u32, usize)> = HashMap::new();
     let mut kept: Vec<(Found, String)> = Vec::new();
-    for (path, system) in found {
-        let stem = stem(&path);
-        let (name, rest, disc) = read_name(&stem);
+    for Loose { path, system, name } in found {
+        let mut stem = stem(&path);
+        // ("Tidewater.iso.gz", "Tidewater.xiso.iso".)
+        for inner in [".iso", ".xiso"].iter().filter(|_| MORE.contains(system)) {
+            stem = stem.strip_suffix(inner).map(String::from).unwrap_or(stem);
+        }
+        let (name, rest, disc) = match name {
+            // (Of two sets of one arcade game, or two folders of one game, each says which.)
+            Some(name) => (name, format!(" ({stem})"), None),
+            None => read_name(&stem),
+        };
         let game = Found { system, name: name.clone(), path };
         if let Some(disc) = disc {
             let folder = game.path.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -399,8 +514,25 @@ pub fn folders_in(folder: &Path) -> Vec<PathBuf> {
 pub fn places(home: &Path) -> Vec<PathBuf> {
     let user = home.file_name().map(PathBuf::from).unwrap_or_default();
     // (Where desktops put drives, by the system: a folder for each person, or none.)
-    let drives = [Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()];
-    std::iter::once(home.to_path_buf()).chain(drives.iter().flat_map(|place| folders_in(place))).collect()
+    let drives = match std::env::consts::OS {
+        "windows" => {
+            // (Asking for a drive that is not there answers at once. A: and B: are for floppy
+            // disks, which would be heard looking.)
+            let letters = ('C'..='Z').map(|letter| PathBuf::from(format!("{letter}:\\"))); // (not shown)
+            letters.filter(|drive| drive.is_dir()).collect()
+        }
+        "macos" => folders_in(Path::new("/Volumes")),
+        _ => [Path::new("/run/media").join(&user), Path::new("/media").join(&user), "/mnt".into()]
+            .iter()
+            .flat_map(|place| folders_in(place))
+            .collect::<Vec<_>>(),
+    };
+    std::iter::once(home.to_path_buf()).filter(|home| home.is_absolute()).chain(drives).collect()
+}
+
+/// The system of this key, of all that are known.
+pub fn system(key: &str) -> Option<&'static System> {
+    SYSTEMS.iter().chain(MORE).find(|system| system.key == key)
 }
 
 #[cfg(test)]

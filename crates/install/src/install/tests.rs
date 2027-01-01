@@ -6,7 +6,7 @@ use crumpet_fetch::asset::{AssetInfo, Format};
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::platform::Platform;
 
-mod planning_and_installing {
+pub(super) mod planning_and_installing {
     use super::*;
     use crumpet_fetch::asset::classify;
     use crumpet_fetch::http::hex;
@@ -695,7 +695,7 @@ mod planning_and_installing {
         assert!(crate::install::copy_downloaded(&dirs.downloads.join("missing"), &to, &dirs).is_err());
     }
 
-    pub(super) fn temp_dirs(tag: &str) -> Dirs {
+    pub(in crate::install) fn temp_dirs(tag: &str) -> Dirs {
         let root = std::env::temp_dir().join(format!("bilby-install-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         Dirs {
@@ -2717,7 +2717,19 @@ mod gog_games {
         let said = crate::install::saves_go_too(&dirs, &other).unwrap();
         let both = format!("So is what is left in {}, {}.", aside.display(), windows.display());
         assert!(said.ends_with(&both), "{said}");
-        assert!(crate::install::remove_app(&dirs, &library, &entry));
+        // What cannot be deleted is still said to be there, also once the game itself has gone,
+        // and goes the next time. (A file, where a folder is expected, is not deleted.)
+        std::fs::remove_dir(&aside).unwrap();
+        std::fs::write(&aside, "").unwrap();
+        assert!(crate::install::take_off(&dirs, &library, &entry).is_err());
+        assert!(!into.exists() && !windows.exists() && aside.exists());
+        assert!(crate::install::take_off(&dirs, &library, &entry).is_err());
+        std::fs::remove_file(&aside).unwrap();
+        std::fs::create_dir_all(&aside).unwrap();
+        // So is a Windows whose way in went, and not the rest: the person is told of it again.
+        std::fs::create_dir_all(windows.join("prefix/drive_c")).unwrap();
+        assert!(crate::install::saves_go_too(&dirs, &other).unwrap().ends_with(&both));
+        crate::install::take_off(&dirs, &library, &entry).unwrap();
         assert!(!into.exists() && !windows.exists() && !aside.exists());
         let _ = std::fs::remove_dir_all(dirs.downloads.parent().unwrap());
     }
@@ -2726,6 +2738,7 @@ mod gog_games {
     #[cfg(target_os = "linux")]
     #[test]
     fn nothing_is_fetched_for_a_game_that_is_running_or_is_being_updated() {
+        let _one_at_a_time = crate::carry::tests::LENDING.lock().unwrap_or_else(|e| e.into_inner());
         let (dirs, _, into) = kept_and_unpacked("gog-runs");
         let gog = Gog { installer: installer(true), asked: Mutex::default() };
         let update = || {
@@ -2879,6 +2892,7 @@ mod gog_games {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_game_is_fetched_with_the_lent_key_and_set_up_and_not_without_one() {
+        let _one_at_a_time = crate::carry::tests::LENDING.lock().unwrap_or_else(|e| e.into_inner());
         let dirs = temp_dirs("gog-game");
         let gog = Gog { installer: installer(true), asked: Mutex::default() };
         let asset = game("linux");

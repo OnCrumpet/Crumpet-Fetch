@@ -238,6 +238,31 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
         Action::EpicGame => python(crate::winrun::python(dirs).is_none()),
         Action::AiModel if crate::ai_models::Jan::here(dirs).is_none() => Some(jan(platform.os)),
         // (Whether PocketPal AI is on an Android is known once it is asked to open.)
+        Action::Flatpak if !to_install(platform, Helper::Flatpak).is_empty() => Some(First {
+            name: crate::first::name_of(Helper::Flatpak).to_string(),
+            any: to_install(platform, Helper::Flatpak),
+            ..First::default()
+        }),
+        // (A game of itch.io's is for this system or for Windows: its address says.)
+        Action::ItchGame => {
+            let file = crumpet_fetch::account::ItchDownload::read(&option.asset.url)?;
+            python(file.os == Os::Windows && crate::winrun::lacks_python(dirs))
+        }
+        _ => None,
+    }
+}
+
+/// Does this app bring a source of apps with it (Flatpak, snapd)? A client asks for the PIN
+/// before one, where one is set, and looks anew at what this device has after it. (Arch has
+/// snapd in the AUR only.)
+pub fn brings_a_source(app: &AppId) -> Option<Helper> {
+    let own = matches!(
+        app.source,
+        SourceKind::Pacman | SourceKind::Aur | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk
+    );
+    match app.key.to_lowercase().as_str() {
+        "flatpak" if own => Some(Helper::Flatpak),
+        "snapd" if own => Some(Helper::Snapd),
         _ => None,
     }
 }
