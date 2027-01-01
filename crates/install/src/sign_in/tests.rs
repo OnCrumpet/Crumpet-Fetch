@@ -142,7 +142,6 @@ impl Asks for App {
         let name = match what {
             What::Gog => "gog",
             What::Epic => "epic",
-            _ => panic!("nobody signs in to that one here"),
         };
         let sent = vec![Sent::Answer(self.phone?.to_string()), Sent::MadeUp];
         Some(Box::new(Phone(name, sent.into())))
