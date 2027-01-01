@@ -24,6 +24,7 @@ pub mod running;
 pub mod said;
 pub mod servers;
 mod side_program;
+pub mod sign_in;
 pub mod storage;
 pub mod teacake;
 #[cfg(all(test, unix))]

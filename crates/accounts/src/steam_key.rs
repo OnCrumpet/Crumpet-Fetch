@@ -57,6 +57,14 @@ pub fn settled(config: &Path) {
     let _ = std::fs::remove_file(owed_note(config));
 }
 
+/// The session that key was to be taken away with is going: the person is told instead. (It
+/// is no longer said whose it is, so whoever signs in next is not asked for theirs.)
+pub fn no_session_for_it(config: &Path) {
+    if owed_note(config).exists() {
+        let _ = crumpet_fetch::library::write_private(&owed_note(config), b"");
+    }
+}
+
 /// What to do about a key that is still to be taken away on Steam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Owed {
