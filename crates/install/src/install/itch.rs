@@ -682,8 +682,12 @@ fn unzip(file: std::fs::File, to: &mut Unpacking) -> Result<()> {
         to.count()?;
         let mut entry = zip.by_index(index).map_err(|_| cannot_unpack())?;
         // (`enclosed_name` reads a Windows name with its backslashes too. One that begins at the
-        // top of the disk it would take for one in the folder: here that is no name.)
-        let from_the_top = entry.name().is_ok_and(|name| name.starts_with(['/', '\\']));
+        // top of a disk ("/a", or on Windows "C:/a") it would take for one in the folder: here
+        // that is no name.)
+        let from_the_top = entry.name().is_ok_and(|name| {
+            let first = Path::new(&*name).components().next();
+            name.starts_with(['/', '\\']) || matches!(first, Some(Component::Prefix(_) | Component::RootDir))
+        });
         let named = entry.enclosed_name().filter(|_| !from_the_top);
         let Some(inside) = named.and_then(|name| plain(&name)) else { continue };
         let mode = entry.unix_mode();
