@@ -806,6 +806,10 @@ impl Catalog {
         catalog.servers = Some(servers.clone());
         catalog.sources.push(servers);
         catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
+        // (Google Play asks nobody anything: it has an app's address and nothing else.)
+        if platform.offers_google_play() {
+            catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
+        }
         catalog.keep_theirs();
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
