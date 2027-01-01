@@ -103,7 +103,7 @@ fn every_game_on_the_device_and_in_the_accounts_is_in_one_library() {
         );
         home.put(
             &format!("{steam}/userdata/{account}/config/localconfig.vdf"),
-            "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"apps\"\n{\n\"620\"\n{\n\"LastPlayed\"\t\"1000\"\n\"Playtime\"\t\"90\"\n}\n}\n}\n}\n}\n}\n",
+            "\"UserLocalConfigStore\"\n{\n\"Software\"\n{\n\"Valve\"\n{\n\"Steam\"\n{\n\"apps\"\n{\n\"620\"\n{\n\"LastPlayed\"\t\"1700000000\"\n\"Playtime\"\t\"90\"\n}\n}\n}\n}\n}\n}\n",
         );
     }
     home.put("bin/steam", "x");
@@ -184,7 +184,7 @@ fn every_game_on_the_device_and_in_the_accounts_is_in_one_library() {
     ];
     assert_eq!(names(&all), everything);
     let game = |name: &str| all.games.iter().find(|game| game.name() == name).unwrap();
-    assert_eq!((game("Glasswing").played(), game("Glasswing").last()), (90 * 60, 1_000));
+    assert_eq!((game("Glasswing").played(), game("Glasswing").last()), (90 * 60, 1_700_000_000));
     assert_eq!(game("Lantern Reach").played(), 2 * 3600);
     assert!(game("Moss").installed() && game("Kite").installed() && !game("Orchard").installed());
     assert!(all.unread.iter().any(|(launcher, _)| *launcher == Launcher::Heroic), "{:?}", all.unread);
