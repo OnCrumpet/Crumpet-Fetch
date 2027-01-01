@@ -36,7 +36,7 @@ fn installed(id: &str, played: u64) -> InstalledApp {
 }
 
 #[test]
-fn liked_and_hidden_are_one_or_the_other_and_can_be_forgotten() {
+fn liked_and_hidden_are_one_or_the_other_and_each_is_forgotten_by_itself() {
     let mut taste = Taste::default();
     let racer = game("steam:1", "racing");
     taste.like(&racer, NOW);
@@ -45,7 +45,13 @@ fn liked_and_hidden_are_one_or_the_other_and_can_be_forgotten() {
     taste.hide(&racer, NOW);
     assert!(taste.hides(&racer.id) && !taste.likes(&racer.id));
     taste.opened(&racer, NOW);
-    taste.forget("steam:1");
+    taste.removed(&racer, NOW - 60, NOW);
+    // Neither that its page was opened nor that it was removed is what the person said of it.
+    taste.forget_page("steam:1");
+    assert!(taste.looked.is_empty() && taste.left.len() == 1 && taste.hides(&racer.id));
+    taste.forget_removal("steam:1");
+    assert!(taste.left.is_empty() && taste.hides(&racer.id));
+    taste.take_back("steam:1");
     assert_eq!(taste, Taste::default());
 }
 
@@ -158,6 +164,7 @@ fn a_damaged_file_is_off_and_deleting_takes_its_copies_too() {
     let library = folder.library();
     std::fs::write(Taste::file(&library), "{\"on\": true, \"liked\": [\"Hill").unwrap();
     assert_eq!(Taste::read(&library).on, Some(false));
+    assert!(Taste::anything_kept(&library), "what it held is still there");
     Taste::change(&library, |taste| taste.on = Some(true)).unwrap();
     assert_eq!(Taste::read(&library).on, Some(true));
     let copies = || {
@@ -165,8 +172,13 @@ fn a_damaged_file_is_off_and_deleting_takes_its_copies_too() {
         all.filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-")).count()
     };
     assert_eq!(copies(), 1);
+    assert!(Taste::anything_kept(&library), "the copy");
+    // (As a write that was cut short leaves it.)
+    let half = Taste::file(&library).with_file_name("taste.json.1234.tmp");
+    std::fs::write(&half, "{}").unwrap();
     Taste::delete_all(&library).unwrap();
-    assert_eq!((copies(), Taste::read(&library).on), (0, Some(true)));
+    assert_eq!((copies(), half.exists(), Taste::read(&library).on), (0, false, Some(true)));
+    assert!(!Taste::anything_kept(&library), "only the yes");
 }
 
 #[cfg(unix)]
@@ -188,10 +200,12 @@ fn nothing_that_asks_the_network_knows_of_it() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 look(&path, knows);
-            } else if path.extension().is_some_and(|ending| ending == "rs") {
+            } else if path.extension().is_some_and(|ending| ending == "rs") && !path.ends_with("tests.rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
                 if ["taste::", "taste.json", "::taste", "mod taste"].iter().any(|word| text.contains(word)) {
-                    knows.push(path.file_name().unwrap().to_string_lossy().into_owned());
+                    knows.push(
+                        path.iter().rev().take(3).map(|part| part.to_string_lossy()).collect::<Vec<_>>().join(" < "),
+                    );
                 }
             }
         }
@@ -200,6 +214,5 @@ fn nothing_that_asks_the_network_knows_of_it() {
     let mut knows = Vec::new();
     look(crates, &mut knows);
     knows.sort();
-    knows.dedup();
-    assert_eq!(knows, ["lib.rs", "picks.rs", "taste.rs", "tests.rs"]);
+    assert_eq!(knows, ["lib.rs < src < fetch", "picks.rs < src < fetch", "taste.rs < src < fetch"]);
 }

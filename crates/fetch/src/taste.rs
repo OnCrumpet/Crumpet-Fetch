@@ -144,6 +144,13 @@ pub fn may_be_kept(app: &AppSummary) -> bool {
     !app.adult && !app.restricted && !matches!(app.id.source, SourceKind::Torrent | SourceKind::Own)
 }
 
+/// Is `other` what was set aside of a damaged file of this name, or what a write that was cut
+/// short left of it (`library::write_private`)?
+fn is_copy_of(name: &str, other: &str) -> bool {
+    let rest = other.strip_prefix(name).unwrap_or_default();
+    rest.starts_with(".corrupt-") || rest.starts_with('.') && rest.ends_with(".tmp")
+}
+
 impl Known {
     fn of(app: &AppSummary, now: u64) -> Known {
         Known { id: app.id.to_string(), name: app.name.clone(), kind: kind_of(app), at: now }
@@ -203,14 +210,28 @@ impl Taste {
         let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(|name| name.to_str())) else {
             return Ok(bare);
         };
-        let aside = format!("{name}.corrupt-");
         for entry in std::fs::read_dir(folder)? {
             let entry = entry?;
-            if entry.file_name().to_str().is_some_and(|name| name.starts_with(&aside)) {
+            if entry.file_name().to_str().is_some_and(|other| is_copy_of(name, other)) {
                 std::fs::remove_file(entry.path())?;
             }
         }
         Ok(bare)
+    }
+
+    /// Is there anything for [`Taste::delete_all`] to delete? A damaged file and the copies
+    /// of one hold what was learnt as well, though nothing of it can be shown.
+    pub fn anything_kept(library: &Path) -> bool {
+        let file = Taste::file(library);
+        let kept = match std::fs::read(&file) {
+            Ok(text) => serde_json::from_slice::<Taste>(&text)
+                .map_or(true, |taste| taste != Taste { on: taste.on, paused: taste.paused, ..Taste::default() }),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
+        let name = file.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        kept || file.parent().and_then(|folder| std::fs::read_dir(folder).ok()).is_some_and(|all| {
+            all.flatten().any(|entry| entry.file_name().to_str().is_some_and(|other| is_copy_of(name, other)))
+        })
     }
 
     /// Is anything learnt and suggested now? `from_the_start` is how the client begins,
@@ -250,12 +271,14 @@ impl Taste {
         }
     }
 
-    /// Nothing of this one is remembered any more, liked, hidden or looked at.
-    pub fn forget(&mut self, id: &str) {
-        for list in [&mut self.liked, &mut self.hidden, &mut self.left] {
-            list.retain(|known| known.id != id);
-        }
+    /// That its page was opened. What the person said of it themselves stays.
+    pub fn forget_page(&mut self, id: &str) {
         self.looked.retain(|looked| looked.id != id);
+    }
+
+    /// That it was removed soon after it came.
+    pub fn forget_removal(&mut self, id: &str) {
+        self.left.retain(|known| known.id != id);
     }
 
     pub fn lean(&mut self, kind: &str, leaning: Leaning) {

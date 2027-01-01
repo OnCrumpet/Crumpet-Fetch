@@ -183,11 +183,9 @@ impl Kept {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
-    fn write(&self, dir: &Path) {
-        let fresh = dir.join("picks.json.new");
-        let _ = std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::write(&fresh, serde_json::to_string(self).unwrap_or_default()))
-            .and_then(|_| std::fs::rename(&fresh, dir.join(KEPT_AS)));
+    /// (Readable by the person alone: a reason may name what they like.)
+    fn write(&self, dir: &Path) -> crate::error::Result<()> {
+        crate::library::write_private(&dir.join(KEPT_AS), serde_json::to_string(self)?.as_bytes())
     }
 }
 
@@ -381,9 +379,35 @@ impl Catalog {
         }
         let after = personal(kept);
         if let (true, Some(dir)) = (before.iter().any(|reason| !after.contains(reason)), dir) {
-            kept.write(dir);
+            let _ = kept.write(dir);
         }
         picks
+    }
+
+    /// Nothing that a pick says of the person is kept any longer, in the file either: they
+    /// had what suggestions go by deleted. The picks themselves stay for the day.
+    pub fn forget_why_picked(&self, dir: Option<&Path>) -> crate::error::Result<()> {
+        let mut held = self.picks_kept.lock().unwrap_or_else(|held| held.into_inner());
+        let kept = held.get_or_insert_with(|| dir.map(Kept::read).unwrap_or_default());
+        let mut any = false;
+        for pick in kept.days.iter_mut().flat_map(|day| &mut day.picks).filter(|pick| pick.why.is_personal()) {
+            pick.why = Why::Any;
+            pick.strong = false;
+            any = true;
+        }
+        // (What a write that was cut short left names them just as well.)
+        for entry in dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            if name.strip_prefix(KEPT_AS).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp")) {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        match dir {
+            // (One that an earlier change could not write may still be in the file.)
+            Some(dir) if any || dir.join(KEPT_AS).exists() => kept.write(dir),
+            _ => Ok(()),
+        }
     }
 
     fn todays(&self, kept: &mut Kept, dir: Option<&Path>, from: From) -> Vec<Pick> {
@@ -473,7 +497,7 @@ impl Catalog {
                 }
             }
             if let Some(dir) = dir {
-                kept.write(dir);
+                let _ = kept.write(dir);
             }
         }
         picks

@@ -702,3 +702,41 @@ fn switched_off_or_forgotten_no_reason_of_the_persons_is_left_in_the_file() {
         let _ = std::fs::remove_dir_all(&dir.0);
     }
 }
+
+#[test]
+fn deleting_takes_the_reasons_out_of_the_file_or_says_it_could_not() {
+    let (catalog, dir, lists) = (catalog(false), Folder::new("why-deleted"), races());
+    let rows = catalog.featured();
+    let on = signs(&liking("flathub:org.example.Game100", "Hill Racer", "racing"), true);
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: Some(&on),
+        day: 20_000,
+        how_many: 5,
+    };
+    catalog.picks_of_the_day(Some(&dir.0), from);
+    let file = dir.0.join(KEPT_AS);
+    let kept = || std::fs::read_to_string(&file).unwrap();
+    assert!(kept().contains("Hill Racer"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0, "nobody else may read it");
+    }
+    // Something in the way of writing it is said, and the next try mends it.
+    let before = kept();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    assert!(catalog.forget_why_picked(Some(&dir.0)).is_err());
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, before).unwrap();
+    let half = dir.0.join("picks.json.1234.tmp");
+    std::fs::write(&half, kept()).unwrap();
+    catalog.forget_why_picked(Some(&dir.0)).unwrap();
+    assert!(!half.exists());
+    assert!(!kept().contains("Hill Racer") && !kept().contains("liked"), "{}", kept());
+}
