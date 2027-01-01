@@ -28,6 +28,7 @@ fn each_device_keeps_its_list_in_the_folder_and_brings_in_the_others() {
         author: String::new(),
         summary: String::new(),
         brought: false,
+        adult: false,
     });
     write(&folder, "bbbb", &windows).unwrap();
 
@@ -59,6 +60,7 @@ fn what_cannot_be_had_yet_is_offered_later_and_a_folder_that_went_is_not_made_ag
         author: String::new(),
         summary: String::new(),
         brought: false,
+        adult: false,
     });
     write(&folder, "bbbb", &windows).unwrap();
     let mut linux = Library::default();

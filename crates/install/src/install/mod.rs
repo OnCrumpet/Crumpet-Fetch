@@ -23,6 +23,7 @@ pub mod aur;
 pub mod brew;
 mod browser;
 mod bundle;
+mod carried;
 mod click;
 pub mod epic;
 pub mod finish;
@@ -499,9 +500,6 @@ fn execute_step(
     }
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
-    }
-    if plan.action == Action::AmazonGame {
-        return amazon::carry_out(http, dirs, asset, progress);
     }
 
     if plan.action == Action::Torrent {
@@ -1064,7 +1062,6 @@ fn execute_step(
         | Action::Torrent
         | Action::GogGame
         | Action::EpicGame
-        | Action::AmazonGame
         | Action::OpenLauncher
         | Action::AddOn
         | Action::Extension
