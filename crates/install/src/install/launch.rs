@@ -617,15 +617,45 @@ pub fn launch_timed(path: &Path, played: Box<dyn FnMut(u64, bool) + Send>) -> Re
 }
 
 /// The same, with arguments: a game handed to the program that plays it.
-pub fn launch_timed_with(path: &Path, args: &[String], mut played: Box<dyn FnMut(u64, bool) + Send>) -> Result<bool> {
-    let Some((mut child, started)) = start_watched(path, args, std::time::Duration::from_millis(2500))? else {
+pub fn launch_timed_with(path: &Path, args: &[String], played: Box<dyn FnMut(u64, bool) + Send>) -> Result<bool> {
+    launch_told(path, args, played, None)
+}
+
+/// How long after its start a program that ends with an error has still not really been
+/// used. (A Windows game's own first moments come after Proton has made ready for it, which
+/// takes most of this the first time.)
+const SOON: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// What a start that came to nothing is told to, with why.
+pub type ClosedSoon = Box<dyn FnOnce(Error) + Send>;
+
+/// The same, and a program that is past its first moments but ends with an error soon
+/// after them is said to `closed_soon`, before `played` is told that it ended: a game that
+/// found no way to draw was gone again without a word. `played` is then told of no time.
+pub fn launch_told(
+    path: &Path,
+    args: &[String],
+    mut played: Box<dyn FnMut(u64, bool) + Send>,
+    mut closed_soon: Option<ClosedSoon>,
+) -> Result<bool> {
+    let Some(Started { mut child, at, said }) = start_watched(path, args, std::time::Duration::from_millis(2500))?
+    else {
         return Ok(false);
     };
     std::thread::spawn(move || {
         let mut told = 0u64;
         loop {
-            let ended = !matches!(child.try_wait(), Ok(None));
-            let run = started.elapsed().as_secs();
+            let now = child.try_wait();
+            let ended = !matches!(now, Ok(None));
+            let run = at.elapsed();
+            let soon = matches!(now, Ok(Some(status)) if run < SOON && broke_off(&status));
+            if let Some(tell) = closed_soon.take_if(|_| soon) {
+                let said = String::from_utf8_lossy(&said.lock().unwrap_or_else(|e| e.into_inner())).to_string();
+                tell(closed_later(&said));
+                played(0, true);
+                break;
+            }
+            let run = run.as_secs();
             if ended || run >= told + 300 {
                 if run > told || ended {
                     played(run.saturating_sub(told), ended);
@@ -641,6 +671,42 @@ pub fn launch_timed_with(path: &Path, args: &[String], mut played: Box<dyn FnMut
     Ok(true)
 }
 
+/// Did a program end by itself with an error? Not where it was told to end: the person
+/// closed it, from a task manager say, or the system did as it shut down.
+fn broke_off(status: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        let told = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL];
+        // (A shell that started it passes that on as 128 and the signal's number.)
+        let by = status.signal().or_else(|| status.code().filter(|code| *code > 128).map(|code| code - 128));
+        if by.is_some_and(|by| told.contains(&by)) {
+            return false;
+        }
+    }
+    !status.success()
+}
+
+/// Why a program ended soon after its first moments. What it printed is quoted only where
+/// it names a known cause: the last words of a program that got as far as running are mostly
+/// chatter, and Proton's always.
+fn closed_later(said: &str) -> Error {
+    match lacks_library(said) {
+        true => closed(said),
+        false => Error::Unsupported("It closed soon after it started, with an error.".to_string()),
+    }
+}
+
+/// Was the last thing printed that a library is missing? That is the system's own word, for a
+/// program that never began. (Only the last: a script that goes on after it found another way.)
+fn lacks_library(said: &str) -> bool {
+    let last = said.lines().map(str::trim).rfind(|line| !line.is_empty()).unwrap_or("");
+    last.contains(LACKS_LIBRARY)
+}
+
+/// How the system says so.
+const LACKS_LIBRARY: &str = "error while loading shared libraries"; // (not shown)
+
 /// The program that opens this, and what it is told: an AI model starts nothing itself, the
 /// app that runs it does.
 fn started_with(dirs: &crate::install::Dirs, path: &Path, args: &[String]) -> Result<(PathBuf, Vec<OsString>)> {
@@ -650,13 +716,17 @@ fn started_with(dirs: &crate::install::Dirs, path: &Path, args: &[String]) -> Re
     }
 }
 
+/// A program that is past its first moments.
+struct Started {
+    child: std::process::Child,
+    at: std::time::Instant,
+    /// The start of what it printed as errors.
+    said: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+}
+
 /// Start a program and watch its first moments (see [`launch_watched`]). Hands back
 /// the program where it is still running when the watching is over.
-fn start_watched(
-    path: &Path,
-    args: &[String],
-    watch: std::time::Duration,
-) -> Result<Option<(std::process::Child, std::time::Instant)>> {
+fn start_watched(path: &Path, args: &[String], watch: std::time::Duration) -> Result<Option<Started>> {
     // A font is not run: its files are shown, where the desktop opens one to look at.
     if super::fonts::is_font(path) {
         return open_with_system(path).map(|_| None);
@@ -722,16 +792,19 @@ fn start_watched(
             Err(_) => break false,
         }
     };
+    if running {
+        return Ok(Some(Started { child, at: started, said }));
+    }
     // Closed: what it printed last is read before it is looked at (not longer than
     // a moment: something it started may hold the pipe open).
-    if failed {
-        let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
-    }
+    let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
     let said = String::from_utf8_lossy(&said.lock().unwrap_or_else(|e| e.into_inner())).to_string();
-    if failed {
+    // (The script GOG's Linux games are started by ends well whatever became of the game:
+    // one that lacked a library was "opened", and nothing came.)
+    if failed || lacks_library(&said) {
         return Err(closed(&said));
     }
-    Ok(running.then_some((child, started)))
+    Ok(None)
 }
 
 /// Hand what a program prints as errors to a small program of its own (`cat`, into
@@ -812,8 +885,7 @@ pub fn why_it_closed(said: &str) -> String {
     if lower.contains("sandbox") {
         return "It closed straight away: its built-in browser could not start its sandbox on this system. This is a known limit of some Linux setups for apps built this way; its developer's page usually says how to allow it.".to_string();
     }
-    let lacks_library = "error while loading shared libraries"; // (not shown)
-    if lower.contains(lacks_library) {
+    if lower.contains(LACKS_LIBRARY) {
         let library = said
             .lines()
             .find(|l| l.contains("shared libraries")) // (not shown)

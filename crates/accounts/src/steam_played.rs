@@ -62,7 +62,7 @@ pub fn read(text: &str) -> HashMap<u32, Played> {
                     let entry = found.entry(game).or_default();
                     match key.to_lowercase().as_str() {
                         "playtime" => entry.seconds = number.saturating_mul(60),
-                        "lastplayed" => entry.last = number,
+                        "lastplayed" => entry.last = known_day(number),
                         _ => {}
                     }
                 }
@@ -145,6 +145,18 @@ pub fn keep(file: &Path, played: &[(u32, u64, u64)]) -> crumpet_fetch::error::Re
     crumpet_fetch::library::write_private(file, serde_json::to_string(played).unwrap_or_default().as_bytes())
 }
 
+/// When Steam says a game was last started, or 0 where it doesn't know: for a game played
+/// before it kept such days it gives the second day of 1970, and a page said "21k days since
+/// last played". Nothing was played on Steam before the day it opened.
+fn known_day(last: u64) -> u64 {
+    const STEAM_OPENED: u64 = 1_063_324_800; // 12 September 2003
+    if last < STEAM_OPENED {
+        0
+    } else {
+        last
+    }
+}
+
 /// What [`keep`] wrote, by game. Nothing where there is no such file, or it is not ours.
 pub fn kept(file: &Path) -> HashMap<u32, Played> {
     let played: Vec<(u32, u64, u64)> =
@@ -153,7 +165,9 @@ pub fn kept(file: &Path) -> HashMap<u32, Played> {
         .into_iter()
         .take(crate::steam_account::MOST_PLAYED)
         // More than a lifetime of minutes is not a time.
-        .map(|(game, minutes, last)| (game, Played { seconds: minutes.min(60_000_000).saturating_mul(60), last }))
+        .map(|(game, minutes, last)| {
+            (game, Played { seconds: minutes.min(60_000_000).saturating_mul(60), last: known_day(last) })
+        })
         .filter(|(_, played)| played.seconds > 0 || played.last > 0)
         .collect()
 }
@@ -261,6 +275,16 @@ mod tests {
 	"Deeper" { "Software" { "Valve" { "Steam" { "apps" { "20" { "Playtime" "44" } } } } } }
 }
 "#;
+
+    #[test]
+    fn a_day_steam_does_not_know_is_none() {
+        let file = std::env::temp_dir().join(format!("crumpet-steam-days-{}", std::process::id()));
+        keep(&file, &[(70, 90, 86_400), (440, 5, 1_700_000_000)]).unwrap();
+        let kept = kept(&file);
+        assert_eq!(kept.get(&70), Some(&Played { seconds: 90 * 60, last: 0 }));
+        assert_eq!(kept.get(&440), Some(&Played { seconds: 5 * 60, last: 1_700_000_000 }));
+        let _ = std::fs::remove_file(&file);
+    }
 
     #[test]
     fn steams_own_file_says_how_long_each_game_was_played() {

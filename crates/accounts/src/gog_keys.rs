@@ -99,7 +99,7 @@ impl GogKeys {
                 return Ok(Working { access: had.access.clone(), not_kept: None });
             }
         }
-        let lasting = kept.flatten().ok_or_else(sign_in_first)?;
+        let lasting = lasting(keeper)?.ok_or_else(sign_in_first)?;
         let keys = gog_account::renew(http, &lasting)?;
         let signed_out = || self.sign_in() != sign_in;
         if signed_out() || keeper.look(GOG).is_some_and(|now| now.as_ref() != Some(&lasting)) {
@@ -132,9 +132,30 @@ impl GogKeys {
     pub fn with_lasting<T>(&self, keeper: &Keeper, ask: impl FnOnce(&str) -> Result<T>) -> Result<Option<T>> {
         let _asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
         let _turn = Turn::wait(&self.shared);
-        keeper.take(GOG).map(|lasting| ask(&lasting)).transpose()
+        lasting(keeper)?.map(|lasting| ask(&lasting)).transpose()
     }
 }
+
+/// The lasting key as it is kept, `None` where nobody is signed in. A keyring that does not
+/// answer is another matter: just after the app has started everything asks it at once, and
+/// a game's page said "Sign in to GOG" to somebody who was signed in. It is given a few
+/// seconds more, and after that it is what is said.
+fn lasting(keeper: &Keeper) -> Result<Option<String>> {
+    let asked = Instant::now();
+    loop {
+        if let Some(kept) = keeper.look(GOG) {
+            return Ok(kept);
+        }
+        if asked.elapsed() >= KEYRING_WAIT {
+            return Err(Error::Unsupported("The system's keyring did not answer.".into()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// How long the keyring is asked again for. (Nobody's game should wait long for one that is
+/// locked, which answers only once its password is typed.)
+const KEYRING_WAIT: Duration = Duration::from_secs(8);
 
 /// GOG is not signed in to, and what was asked for needs it.
 fn sign_in_first() -> Error {
@@ -290,5 +311,41 @@ mod tests {
         assert!(keys.working(&gog, &keeper, HOUR).unwrap().not_kept.is_some());
         let again = keys.working(&gog, &keeper, HOUR).unwrap();
         assert_eq!((again.access.as_str(), again.not_kept.is_none()), ("working-1", true));
+    }
+
+    /// A keyring that answers only from the third time it is asked, as one may just after
+    /// the app has started; or never.
+    struct Late(Mutex<u32>, u32);
+    impl Vault for Late {
+        fn place(&self) -> Place {
+            Place::Keyring
+        }
+        fn get(&self, _: &str) -> Result<Option<String>> {
+            let mut asked = self.0.lock().unwrap();
+            *asked += 1;
+            match *asked > self.1 {
+                true => Ok(Some("lasting-0".into())),
+                false => Err(Error::Unsupported("busy".into())),
+            }
+        }
+        fn set(&self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn forget(&self, _: &str) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_keyring_that_is_slow_to_answer_is_not_somebody_signed_out() {
+        let folder = Folder::new("late");
+        let late = |times| Keeper::new(Arc::new(Late(Mutex::new(0), times)));
+        let keys = GogKeys::new(&folder.0);
+        let key = keys.with_lasting(&late(2), |lasting| Ok(lasting.to_string())).unwrap();
+        assert_eq!(key.as_deref(), Some("lasting-0"));
+        assert_eq!(keys.working(&Gog::default(), &late(3), HOUR).unwrap().access, "working-1");
+        // One that never does is what is said, not that nobody is signed in.
+        let said = GogKeys::new(&folder.0).with_lasting(&late(u32::MAX), |_| Ok(())).unwrap_err().to_string();
+        assert!(said.contains("did not answer"), "{said}");
     }
 }
