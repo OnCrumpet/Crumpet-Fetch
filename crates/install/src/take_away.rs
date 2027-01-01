@@ -147,8 +147,11 @@ pub fn add_on(
 /// could not be written down, and the error says so.
 pub fn files(id: &str, dirs: &Dirs, save: crate::carry::Save) -> Result<Gone> {
     let _turn = turn_at(id, dirs)?;
-    // What the library will be without it. (Nothing changes yet, but it is written down: where
-    // that cannot be done, no file goes either.)
+    // (First what another Crumpet app wrote meanwhile, which a client may take in only after the
+    // change: an update it has just finished put the app in another place. And where a client
+    // finds here that nothing can be written down, no file goes.)
+    save(&mut |_| {})?;
+    // What the library will be without it.
     let (mut entry, mut left) = (None, Library::default());
     save(&mut |library| {
         left = library.clone();

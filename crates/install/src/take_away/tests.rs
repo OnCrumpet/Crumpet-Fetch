@@ -180,14 +180,41 @@ fn it_leaves_the_library_only_once_its_files_are_gone() {
     let gone = files("gog:7", &dirs, &|change| {
         seen.borrow_mut().push((shelf.ids().len(), file.exists()));
         // (Written down at first, and not any more once its files are gone.)
-        shelf.1.set(seen.borrow().len() == 1);
+        shelf.1.set(seen.borrow().len() < 3);
         shelf.save(change)
     });
     assert_eq!(gone.unwrap_err().to_string(), "The disk is full.");
-    assert_eq!((seen.take(), shelf.ids().len()), (vec![(1, true), (1, false), (0, false)], 1));
+    assert_eq!((seen.take(), shelf.ids().len()), (vec![(1, true), (1, true), (1, false), (0, false)], 1));
     shelf.1.set(true);
     assert_eq!(files("gog:7", &dirs, &|change| shelf.save(change)).unwrap(), Gone::Uninstalled);
     assert!(shelf.ids().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Another Crumpet app has just updated it, and this one takes that in only as it saves: the
+/// new version is what goes.
+#[test]
+fn what_goes_is_what_the_other_app_put_there_last() {
+    let (root, dirs) = dirs_in("stale");
+    let [old, new] = ["apps/Kestrel-1.AppImage", "apps/Kestrel-2.AppImage"].map(|name| root.join(name));
+    std::fs::write(&new, "").unwrap();
+    let at = |file: &PathBuf| {
+        let mut app = entry("github:kestrel-sh/kestrel");
+        app.store_managed = true;
+        app.path = Some(file.display().to_string());
+        app
+    };
+    let shelf = Shelf::of(vec![at(&old)]);
+    let taken_in = std::cell::Cell::new(false);
+    let gone = files("github:kestrel-sh/kestrel", &dirs, &|change| {
+        shelf.save(change)?;
+        if !taken_in.replace(true) {
+            shelf.0.borrow_mut().library = vec![at(&new)];
+        }
+        Ok(())
+    });
+    assert_eq!(gone.unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty() && !new.exists());
     let _ = std::fs::remove_dir_all(&root);
 }
 
