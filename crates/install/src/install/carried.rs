@@ -272,6 +272,14 @@ impl Brought {
         self.write(game)
     }
 
+    /// Did a version bring this, or something in it?
+    fn has_in(&self, inside: &Path) -> bool {
+        let place = place_in_list(inside);
+        self.files
+            .keys()
+            .any(|file| file.strip_prefix(&place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+    }
+
     /// Is this the version in that folder, by what it says of itself?
     fn is_version_in(&self, folder: &Path) -> bool {
         self.files.contains_key(GAME_INFO) && self.has(folder, Path::new(GAME_INFO)) == Known::Yes
@@ -641,7 +649,16 @@ impl Moving<'_> {
     fn other_places(&self, here: &Path, to: &Path) -> Vec<PathBuf> {
         let name = here.file_name().unwrap_or_default();
         let beside_the_program = self.pairs.iter().any(|(from, _)| here.parent() == Some(from));
-        let around = to.ancestors().skip(2).filter(|_| beside_the_program).map(|folder| folder.join(name));
+        // (Only where the game itself brought it there before, and so moved it: what it made
+        // beside its program is looked for there again, whatever lies further up. Nor is it
+        // another one that was further up before.)
+        let moved_it = beside_the_program && self.was.brought.has_in(here);
+        let was_there = |place: &Path| {
+            let mut before = self.pairs.iter().filter_map(|(from, to)| Some(from.join(place.strip_prefix(to).ok()?)));
+            before.any(|before| before != here && is_there(&self.was.folder.join(before)))
+        };
+        let around = to.ancestors().skip(2).filter(|_| moved_it).map(|folder| folder.join(name));
+        let around = around.filter(|place| !was_there(place));
         let before = self.pairs.iter().filter_map(|(from, to)| Some(to.join(here.strip_prefix(from).ok()?)));
         around.chain(before).collect()
     }

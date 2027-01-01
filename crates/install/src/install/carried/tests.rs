@@ -1609,6 +1609,31 @@ fn what_was_saved_goes_where_the_program_went() {
             &["G-2/play", "G-2/bin/saves/one"],
             &["G-2/bin/saves/one (came with the game)=new", "G-2/bin/saves/one=theirs", "G-2/play=new"],
         ),
+        // What the person has beside the program stays beside it, whatever has its name further up.
+        (
+            "own-beside",
+            &["bin/play", "a.ini", "*bin/a.ini", "saves/demo", "*bin/saves/one"],
+            &["bin/play", "a.ini", "saves/demo"],
+            &["a.ini=new", "bin/a.ini=theirs", "bin/play=new", "bin/saves/one=theirs", "saves/demo=new"],
+        ),
+        (
+            "own-beside-2",
+            &["G-1/bin/play", "G-1/data/a", "*G-1/bin/data/one"],
+            &["G-2/bin/play", "G-2/data/a"],
+            &["G-2/bin/data/one=theirs", "G-2/bin/play=new", "G-2/data/a=new"],
+        ),
+        (
+            "new-further-up",
+            &["bin/play", "*bin/a.ini"],
+            &["bin/play", "a.ini"],
+            &["a.ini=new", "bin/a.ini=theirs", "bin/play=new"],
+        ),
+        (
+            "two-of-the-games",
+            &["bin/play", "a.ini", "bin/a.ini", "*bin/a.ini"],
+            &["bin/play", "a.ini"],
+            &["a.ini=new", "bin/a.ini=theirs", "bin/play=new"],
+        ),
         // What was just moved to where another was is no part of the new version.
         (
             "one-up",
