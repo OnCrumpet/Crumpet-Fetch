@@ -49,7 +49,7 @@ fn device(tag: &str, file: Vec<u8>, apps: &str, own: &str, system: &str, install
     std::fs::create_dir_all(root.join("cache/bundles")).unwrap();
     let here = root.display();
     let script = format!(
-        "#!/bin/sh\nenv > '{here}/env'\ncase \"$1 $2\" in\n'list '*) printf '{apps}';;\n'remotes --user') printf '{own}';;\n'remotes --system') printf '{system}';;\n'install '*) echo \"$@\" >> '{here}/asked'; for last; do :; done; [ -f \"$last\" ] && cp \"$last\" '{here}/given'; {install};;\nesac\n"
+        "#!/bin/sh\nenv > '{here}/env'\ncase \"$1 $2\" in\n'list '*) printf '{apps}';;\n'remotes --user') printf '{own}';;\n'remotes --system') printf '{system}';;\n'remotes --show-disabled') printf '{own}{system}' | cut -f1;;\n'remote-add '*) echo \"$@\" >> '{here}/added'; {install};;\n'install '*) echo \"$@\" >> '{here}/asked'; for last; do :; done; [ -f \"$last\" ] && cp \"$last\" '{here}/given'; {install};;\nesac\n"
     );
     let flatpak = root.join("flatpak-program");
     std::fs::write(&flatpak, script).unwrap();
@@ -229,6 +229,43 @@ fn only_the_real_flathub_is_installed_from() {
     // Nor does a file's runtime come from there.
     let d = device("file-other", harbor(), "", OTHER, REAL, ":");
     assert!(d.file(&[]).is_err() && d.asked().is_empty());
+}
+
+/// Flatpak comes without any source of apps on some systems. Installing from Flathub adds it
+/// first: for everyone, and for this person alone where that is refused.
+#[test]
+fn flathub_is_added_where_flatpak_has_no_such_source() {
+    let installs = |tag: &str, own: &str, system: &str, does: &str| {
+        let d = device(tag, Vec::new(), "", own, system, does);
+        let done = d.install(Action::Flatpak, "tv.plex.PlexHTPC", &[]);
+        let added = std::fs::read_to_string(d.root.join("added")).unwrap_or_default();
+        (done, added.lines().map(String::from).collect::<Vec<_>>(), d.asked())
+    };
+    const FROM: &str = "--if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo";
+    let (done, added, asked) = installs("none", "", "", ":");
+    assert!(done.unwrap().message.contains("Installed from Flathub"));
+    assert_eq!((added, asked.len()), (vec![format!("remote-add {FROM}")], 1));
+
+    let refused = "case \"$*\" in 'remote-add --if'*) echo 'error: Not allowed' >&2; exit 1;; esac";
+    let (done, added, asked) = installs("refused", "", "", refused);
+    assert!(done.is_ok());
+    assert_eq!(added, [format!("remote-add {FROM}"), format!("remote-add --user {FROM}")]);
+    assert_eq!(asked, ["install --assumeyes --or-update flathub tv.plex.PlexHTPC"]);
+
+    // Neither way: why, and nothing is tried without it.
+    let (done, _, asked) = installs("never", "", "", "echo 'error: No network' >&2; exit 1");
+    let told = done.unwrap_err().told("Plex");
+    assert_eq!(
+        (told.summary.as_str(), told.detail.as_str()),
+        ("Flathub could not be added.", "Flatpak said: error: No network")
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+
+    // One that is there is left as it is.
+    for (tag, own, system) in [("own", REAL, ""), ("everyones", "", REAL)] {
+        let (done, added, _) = installs(tag, own, system, ":");
+        assert!(done.is_ok() && added.is_empty(), "{tag}: {added:?}");
+    }
 }
 
 #[test]

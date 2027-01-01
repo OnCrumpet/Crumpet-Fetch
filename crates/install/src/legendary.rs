@@ -352,6 +352,15 @@ pub fn library(http: &dyn Http, dirs: &Dirs, kept: &dyn Kept, going: &mut dyn Fn
     library_with(http, dirs, kept, &PAUSES, false, going)
 }
 
+/// How many things in the person's library Legendary has been told of so far: for showing that
+/// something happens while a large one is read, in [`sign_in`] or [`library`], which takes
+/// minutes. (A game's extra content counts as a thing of its own, so in the end it is a
+/// little more than the games owned.)
+pub fn read_so_far(dirs: &Dirs) -> usize {
+    let all = std::fs::read_dir(data(dirs).join("metadata")).into_iter().flatten().flatten();
+    all.filter(|one| one.path().extension().is_some_and(|kind| kind == "json")).count()
+}
+
 /// How long is waited before Legendary goes on: longer each time that brought nothing more.
 const PAUSES: [Duration; 3] = if cfg!(test) {
     [Duration::from_millis(1), Duration::from_millis(2), Duration::from_millis(3)]

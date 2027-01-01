@@ -145,6 +145,11 @@ pub fn keep(file: &Path, played: &[(u32, u64, u64)]) -> crumpet_fetch::error::Re
     crumpet_fetch::library::write_private(file, serde_json::to_string(played).unwrap_or_default().as_bytes())
 }
 
+/// Where that is kept, in Crumpet's settings folder (`Dirs::config`): one file for every app.
+pub fn file(config: &Path) -> std::path::PathBuf {
+    config.join("steam-played.json")
+}
+
 /// When Steam says a game was last started, or 0 where it doesn't know: for a game played
 /// before it kept such days it gives the second day of 1970, and a page said "21k days since
 /// last played". Nothing was played on Steam before the day it opened.

@@ -9,10 +9,11 @@
 //!
 //! Only as much of the two file formats as that index needs is read here: one file
 //! out of a zip (including the large-file form the index uses), and the rows of one
-//! ordinary table of an SQLite file. Both were checked against the real index.
+//! table (`sqlite`). Both were checked against the real index.
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::sqlite;
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -111,154 +112,12 @@ pub fn file_in_zip(zip: &[u8], name: &str, limit: usize) -> Option<Vec<u8>> {
     None
 }
 
-/// A value in a row of an SQLite table.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Value {
-    Null,
-    Int(i64),
-    Text(String),
-    Other,
-}
-
-impl Value {
-    fn text(&self) -> &str {
-        match self {
-            Value::Text(text) => text,
-            _ => "",
-        }
-    }
-}
-
-/// SQLite's variable-length number: seven bits a byte, most significant first, and
-/// all eight of a ninth byte.
-fn varint(bytes: &[u8], at: &mut usize) -> Option<u64> {
-    let mut value = 0u64;
-    for n in 0..9 {
-        let byte = *bytes.get(*at)? as u64;
-        *at += 1;
-        if n == 8 {
-            return Some((value << 8) | byte);
-        }
-        value = (value << 7) | (byte & 0x7f);
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
-}
-
-fn be(bytes: &[u8], at: usize, len: usize) -> Option<u64> {
-    Some(bytes.get(at..at + len)?.iter().fold(0u64, |value, byte| (value << 8) | *byte as u64))
-}
-
-/// One row: a header saying what kind each value is, then the values.
-fn record(payload: &[u8]) -> Option<Vec<Value>> {
-    let mut at = 0;
-    let header_end = usize::try_from(varint(payload, &mut at)?).ok()?;
-    let mut kinds = Vec::new();
-    while at < header_end {
-        kinds.push(varint(payload, &mut at)?);
-    }
-    let mut at = header_end;
-    let mut values = Vec::with_capacity(kinds.len());
-    for kind in kinds {
-        let (len, value) = match kind {
-            0 => (0, Value::Null),
-            1..=6 => {
-                let len = [1, 2, 3, 4, 6, 8][kind as usize - 1];
-                let raw = be(payload, at, len)?;
-                // Sign-extend from however many bytes it was kept in.
-                let shift = 64 - 8 * len as u32;
-                (len, Value::Int(((raw << shift) as i64) >> shift))
-            }
-            7 => (8, Value::Other),
-            8 => (0, Value::Int(0)),
-            9 => (0, Value::Int(1)),
-            kind if kind >= 13 && kind % 2 == 1 => {
-                let len = usize::try_from((kind - 13) / 2).ok()?;
-                (len, Value::Text(String::from_utf8_lossy(payload.get(at..at + len)?).into_owned()))
-            }
-            kind if kind >= 12 => (usize::try_from((kind - 12) / 2).ok()?, Value::Other),
-            _ => return None,
-        };
-        at += len;
-        values.push(value);
-    }
-    Some(values)
-}
-
-/// Every row of the table whose tree starts at page `root`. A row too long for its
-/// page is left out: nothing this reads has any.
-fn rows_from(db: &[u8], page_size: usize, usable: usize, root: usize, depth: u8, out: &mut Vec<Vec<Value>>) {
-    if root == 0 || depth > 20 {
-        return;
-    }
-    let Some(page) = db.get((root - 1) * page_size..root * page_size) else { return };
-    // The first page begins with the file's own header.
-    let head = if root == 1 { 100 } else { 0 };
-    let (Some(&kind), Some(cells)) = (page.get(head), be(page, head + 3, 2)) else { return };
-    let pointers = head + if kind == 5 { 12 } else { 8 };
-    for n in 0..cells as usize {
-        let Some(mut at) = be(page, pointers + 2 * n, 2).map(|at| at as usize) else { return };
-        match kind {
-            // A page of pointers to pages lower in the tree.
-            5 => {
-                if let Some(child) = be(page, at, 4) {
-                    rows_from(db, page_size, usable, child as usize, depth + 1, out);
-                }
-            }
-            // A page of rows.
-            13 => {
-                let (Some(len), Some(_rowid)) = (varint(page, &mut at), varint(page, &mut at)) else { continue };
-                let len = len as usize;
-                if len > usable.saturating_sub(35) {
-                    continue;
-                }
-                if let Some(row) = page.get(at..at + len).and_then(record) {
-                    out.push(row);
-                }
-            }
-            _ => return,
-        }
-    }
-    if kind == 5 {
-        if let Some(last) = be(page, head + 8, 4) {
-            rows_from(db, page_size, usable, last as usize, depth + 1, out);
-        }
-    }
-}
-
-/// The rows of an ordinary table in an SQLite file.
-pub fn table_rows(db: &[u8], table: &str) -> Option<Vec<Vec<Value>>> {
-    if db.get(..16)? != b"SQLite format 3\0" {
-        return None;
-    }
-    let page_size = match be(db, 16, 2)? as usize {
-        1 => 65536,
-        size => size,
-    };
-    if page_size < 512 || !page_size.is_power_of_two() {
-        return None;
-    }
-    let usable = page_size - *db.get(20)? as usize;
-    // The first page lists the tables: kind, name, table, first page, definition.
-    let mut tables = Vec::new();
-    rows_from(db, page_size, usable, 1, 0, &mut tables);
-    let root = tables.iter().find_map(|row| match (row.first()?, row.get(1)?, row.get(3)?) {
-        (Value::Text(kind), Value::Text(name), Value::Int(root)) if kind == "table" && name == table => Some(*root),
-        _ => None,
-    })?;
-    let mut rows = Vec::new();
-    rows_from(db, page_size, usable, usize::try_from(root).ok()?, 0, &mut rows);
-    Some(rows)
-}
-
 /// The packages in an index file as downloaded.
 pub fn packages_in(index: &[u8]) -> Result<Vec<Package>> {
     let unreadable = || Error::Parse("The list of Windows programs could not be read.".into());
     let db = file_in_zip(index, "Public/index.db", 200 * 1024 * 1024).ok_or_else(unreadable)?;
     // Columns: the row's number, id, name, moniker, latest version, ...
-    let rows = table_rows(&db, "packages").ok_or_else(unreadable)?;
+    let rows = sqlite::table(&db, "packages").ok_or_else(unreadable)?.rows;
     let packages: Vec<Package> = rows
         .iter()
         .filter(|row| row.len() >= 5)
@@ -752,7 +611,7 @@ mod tests {
     /// A zip holding one stored file, and the smallest SQLite file with one table of
     /// two rows, both made by hand: the real index is too large to keep here.
     #[test]
-    fn a_file_is_read_out_of_a_zip_and_rows_out_of_a_table() {
+    fn a_file_is_read_out_of_a_zip() {
         let stored = b"hello";
         let mut zip = Vec::new();
         zip.extend_from_slice(b"PK\x03\x04");
@@ -780,13 +639,6 @@ mod tests {
         assert!(file_in_zip(&zip, "b.txt", 100).is_none());
         assert!(file_in_zip(&zip, "a.txt", 3).is_none(), "larger than allowed");
         assert!(file_in_zip(b"not a zip", "a.txt", 100).is_none());
-
-        assert!(table_rows(b"not a database", "packages").is_none());
-        // A number kept in one byte keeps its sign; text is as long as its header says.
-        let row = record(&[4, 1, 15, 0, 0xFE, b'x', 0, 0]).unwrap();
-        assert_eq!(row[0], Value::Int(-2));
-        assert_eq!(row[1], Value::Text("x".into()));
-        assert_eq!(row[2], Value::Null);
     }
 
     /// Against the real index, when a copy is beside the tests (it is not kept in the

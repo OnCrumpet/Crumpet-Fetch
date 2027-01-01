@@ -64,6 +64,17 @@ impl Computer {
     /// `None` on a phone or a tablet, which runs no computer's games. Reads files and may
     /// start small programs of the system's: not for the thread that draws.
     pub fn here(platform: &Platform, games: &Path) -> Option<Computer> {
+        Computer::with_most_room(platform, &[games])
+    }
+
+    /// The same, where there are several folders a game can go to (Steam asks which): with the
+    /// room of the one that has the most.
+    pub fn with_most_room(platform: &Platform, games: &[&Path]) -> Option<Computer> {
+        let each = games.iter().filter_map(|games| Computer::with_room_at(platform, games));
+        each.max_by_key(|computer| computer.free)
+    }
+
+    fn with_room_at(platform: &Platform, games: &Path) -> Option<Computer> {
         // (A client can be shown as if on another device: then nothing here is that one's.)
         let same = matches!(
             (platform.os, std::env::consts::OS),
