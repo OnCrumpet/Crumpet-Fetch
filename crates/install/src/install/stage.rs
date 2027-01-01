@@ -49,7 +49,10 @@ impl Stage {
             Stage::AddingPieces => "Adding what the app needs…".to_string(),
             Stage::Installing => format!("Installing {name}"),
             Stage::AddingGooglePlay => "Setting up Google Play…".to_string(),
-            Stage::InGooglePlay => "Waiting for Google Play…".to_string(),
+            Stage::InGooglePlay => {
+                "Continue in the Play Store window. If Google asks for a way to pay, Skip is enough for free apps."
+                    .to_string()
+            }
         }
     }
 

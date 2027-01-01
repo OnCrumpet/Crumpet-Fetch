@@ -526,7 +526,10 @@ fn execute_step(
         });
     }
 
+    let play_package = asset.url.rsplit_once("details?id=").map(|(_, package)| package).unwrap_or_default();
     if plan.action == Action::SetUpGooglePlay {
+        // (Before the setup, which would be for nothing.)
+        crate::teacake::not_from_elsewhere(dirs, app, play_package)?;
         // (Said yes to by the client's question: see `teacake::before_google_play`.)
         if !accepted.contains(&crumpet_fetch::teacake::googles_terms().key) {
             return Err(crumpet_fetch::told::Told::new("Google Play has to be set up first.")
@@ -544,8 +547,7 @@ fn execute_step(
     }
 
     if matches!(plan.action, Action::GooglePlay | Action::SetUpGooglePlay) {
-        let package = asset.url.rsplit_once("details?id=").map(|(_, package)| package).unwrap_or_default();
-        let started_by = crate::teacake::get_from_play(dirs, app, package, progress)?;
+        let started_by = crate::teacake::get_from_play(dirs, app, play_package, progress)?;
         let message = match started_by {
             Some(_) => "Installed from Google Play.",
             None => "Google Play is taking it from here. Once it is installed there, it is in your Library.",

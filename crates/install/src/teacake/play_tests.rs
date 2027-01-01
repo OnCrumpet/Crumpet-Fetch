@@ -1,6 +1,7 @@
-use super::play::{get_within, here_with, kept_from_play, microg_with, set_up_with, MicroG, With};
+use super::play::{games_here, get_within, here_with, kept_from_play, microg_with, set_up_with, MicroG, With};
 use super::tests::*;
 use super::*;
+use crumpet_fetch::library::Library;
 use crumpet_fetch::teacake::PlayHere;
 use std::time::Duration;
 
@@ -72,33 +73,85 @@ fn an_app_from_google_play_is_kept_once_it_has_come() {
     assert_eq!(Engine::of(run.parent().unwrap()), Engine::Droidloom, "removed there too");
     // Without starting Android to look.
     assert!(trial.asked_whole().iter().all(|line| !line.ends_with(" list")));
-    assert!(kept_from_play(&trial.dirs).is_empty(), "given once");
+    let mut library = Library::default();
+    let came = kept_from_play(&trial.dirs, &library);
+    assert_eq!(came.len(), 1, "until the library has it: it may not have been saved");
+    assert!(gets(&trial, 50).is_ok(), "nor is it taken for another source's");
+    library.record_install(came[0].entry(1));
+    assert!(kept_from_play(&trial.dirs, &library).is_empty());
 }
 
 /// A large one, or a person who takes their time: nothing waits for ever, and it is found.
 #[test]
 fn one_that_comes_later_is_found_later() {
     let trial = Trial::new("play-later");
+    let mut library = Library::default();
     state(&trial, "ready", "null");
     assert_eq!(gets(&trial, 50).unwrap(), None);
-    assert!(kept_from_play(&trial.dirs).is_empty(), "not there yet");
+    assert!(kept_from_play(&trial.dirs, &library).is_empty(), "not there yet");
     std::fs::create_dir_all(trial.root.join("droidloom")).unwrap();
     trial.says("droidloom/org.example.mines", "");
     trial.says("droidloom/org.example.other", "");
-    let came = kept_from_play(&trial.dirs);
+    let came = kept_from_play(&trial.dirs, &library);
     assert_eq!(came.iter().map(|came| came.id.as_str()).collect::<Vec<_>>(), [ID], "only what was asked for here");
     assert!(came[0].run.is_file());
     let entry = came[0].entry(7);
     assert_eq!((entry.id.as_str(), entry.name.as_str(), entry.installed_at), (ID, "Mines", 7));
     assert!(entry.store_managed && is_launcher(Path::new(entry.path.as_ref().unwrap())), "opened and removed here");
+    library.record_install(entry);
+}
+
+/// Another is waited for when it lands: it is found all the same.
+#[test]
+fn one_that_comes_while_another_is_awaited_is_not_lost() {
+    let trial = Trial::new("play-two");
+    state(&trial, "ready", "null");
+    assert_eq!(gets(&trial, 50).unwrap(), None);
+    std::fs::create_dir_all(trial.root.join("droidloom")).unwrap();
+    for package in [PACKAGE, "org.example.other"] {
+        trial.says(&format!("droidloom/{package}"), "");
+    }
+    let app = ForApp { id: "play:org.example.other", here: None };
+    let (wait, every) = (Duration::from_secs(5), Duration::from_millis(20));
+    let other = get_within(&trial.dirs, Some(app), "org.example.other", wait, every, &mut |_, _| true);
+    assert!(other.unwrap().unwrap().ends_with("org.example.other/run"));
+    let came = kept_from_play(&trial.dirs, &Library::default());
+    assert!(came.iter().any(|came| came.id == ID));
+}
+
+/// The same app from F-Droid is not passed off as the one from Google Play.
+#[test]
+fn an_app_that_is_here_from_elsewhere_is_removed_first() {
+    let trial = Trial::new("play-twice");
+    state(&trial, "ready", "null");
+    trial.says("installs-at-once", "");
+    std::fs::create_dir_all(trial.folder()).unwrap();
+    std::fs::write(trial.folder().join(RUN), "").unwrap();
+    let said = gets(&trial, 50).unwrap_err().to_string();
+    assert!(said.contains("another version of this app"), "{said}");
+    assert!(trial.asked_whole().is_empty(), "Google Play was not opened");
+}
+
+/// Two of the system's installers at once could break it.
+#[test]
+fn only_one_crumpet_app_sets_up_at_a_time() {
+    let trial = Trial::new("play-turn");
+    state(&trial, "no_droidloom", "null");
+    std::fs::create_dir_all(runner_home(&trial.dirs)).unwrap();
+    let turn = crumpet_fetch::turn::Turn::now(&runner_home(&trial.dirs).join("set-up"));
+    assert!(sets_up(&trial, PLAY).unwrap_err().to_string().contains("could not be set up"));
+    assert!(!trial.asked_whole().iter().any(|line| line.contains("setup")));
+    drop(turn);
+    assert!(sets_up(&trial, PLAY).is_ok());
 }
 
 /// Nobody was sent for anything: nothing is started to find that out.
 #[test]
 fn nothing_is_asked_where_nothing_is_awaited() {
     let trial = Trial::new("play-none");
+    let library = Library::default();
     state(&trial, "ready", "null");
-    assert!(kept_from_play(&trial.dirs).is_empty());
+    assert!(kept_from_play(&trial.dirs, &library).is_empty());
     assert!(trial.asked_whole().is_empty());
 }
 
@@ -171,16 +224,16 @@ fn microg_goes_into_the_engine_that_new_apps_go_to() {
 #[test]
 fn microg_is_offered_where_it_can_be_added() {
     let trial = Trial::new("play-microg-here");
-    assert_eq!(microg_with(&trial.dirs, None, true), MicroG::NotOffered, "an older Teacake");
+    assert_eq!(microg_with(&trial.dirs, None, true, false), MicroG::NotOffered, "an older Teacake");
     state(&trial, "no_droidloom", "null");
     let has = |services: &str| {
         let engine = format!(r#"{{"id":"{ENGINE}","installed":true,"services":{services}}}"#);
         trial.says("engines.says", &format!(r#"{{"ok":true,"data":[{engine}]}}"#));
-        microg_with(&trial.dirs, None, true)
+        microg_with(&trial.dirs, None, true, false)
     };
     assert_eq!(has("null"), MicroG::CanBeAdded);
     assert_eq!(has("\"microg\""), MicroG::Here);
-    assert_eq!(microg_with(&trial.dirs, None, false), MicroG::NotOffered, "apps are not kept apart here");
+    assert_eq!(microg_with(&trial.dirs, None, false, false), MicroG::NotOffered, "apps are not kept apart here");
     for program in DROIDLOOMS_PROGRAMS {
         trial.says(&format!("bin/{program}"), "");
     }
@@ -191,8 +244,29 @@ fn microg_is_offered_where_it_can_be_added() {
         ("needs_new_storage", MicroG::NotOffered),
     ] {
         state(&trial, said, "null");
-        assert_eq!(microg_with(&trial.dirs, None, true), is, "{said}");
+        assert_eq!(microg_with(&trial.dirs, None, true, false), is, "{said}");
+        let on_a_tv = if is == MicroG::CanBeAdded { MicroG::NotOffered } else { is };
+        assert_eq!(microg_with(&trial.dirs, None, true, true), on_a_tv, "no remote reaches the password");
     }
+}
+
+#[test]
+fn a_setup_that_did_not_go_through_says_so() {
+    let trial = Trial::new("play-refused");
+    state(&trial, "no_droidloom", "null");
+    trial.fails("setup", "cancelled", "");
+    assert!(matches!(sets_up(&trial, PLAY), Err(Error::Cancelled)));
+    trial.fails("setup", "needs_new_storage", "no");
+    let said = format!("{:?}", sets_up(&trial, PLAY).unwrap_err());
+    assert!(said.contains("Nothing was changed"), "{said}");
+    // microG is not told of as if it were Google Play.
+    for program in DROIDLOOMS_PROGRAMS {
+        trial.says(&format!("bin/{program}"), "");
+    }
+    state(&trial, "not_added", "\"no_wayland\"");
+    assert_eq!(microg_with(&trial.dirs, None, true, false), MicroG::NotOffered);
+    let said = format!("{:?}", sets_up(&trial, With::MicroG).unwrap_err());
+    assert!(!said.contains("Google Play"), "{said}");
 }
 
 #[test]
@@ -208,4 +282,29 @@ fn an_app_removed_inside_android_is_gone_here_once_it_is_started() {
     assert!(!start_in_droidloom(&trial.dirs, &run).unwrap().unwrap());
     assert!(!run.exists());
     assert!(start_in_droidloom(&trial.dirs, Path::new("/usr/bin/tern")).is_none(), "none of Android's");
+}
+
+/// Only what its makers call a game, and only what Crumpet put in the library.
+#[test]
+fn games_are_told_from_other_apps_by_what_teacake_says() {
+    let trial = Trial::new("play-games");
+    state(&trial, "ready", "null");
+    trial.says("installs-at-once", "");
+    let run = gets(&trial, 5_000).unwrap().unwrap();
+    let library = kept_from_play(&trial.dirs, &Library::default())[0].entry(1);
+    assert_eq!(library.path.as_deref().map(Path::new), Some(run.as_path()));
+    let library = [library];
+    let says = |game: &str| {
+        let app = format!(r#"{{"package":"{PACKAGE}","label":"Mines","engine":"droidloom"{game}}}"#);
+        trial.says("list.says", &format!(r#"{{"ok":true,"data":[{app}]}}"#));
+        games_here(&trial.dirs, &library)
+    };
+    for not_known in ["", r#","game":null"#, r#","game":false,"icon":null"#] {
+        assert!(says(not_known).is_empty(), "{not_known}");
+    }
+    let games = says(r#","game":true,"icon":"/home/x/mines.png""#);
+    assert_eq!((games.len(), games[0].id.to_string().as_str(), games[0].installed), (1, ID, true));
+    assert_eq!(games[0].icon, "/home/x/mines.png");
+    assert_eq!(says(r#","game":true,"icon":"https://example.org/a.png""#)[0].icon, "", "a file here, or none");
+    assert!(games_here(&trial.dirs, &[]).is_empty());
 }

@@ -48,12 +48,16 @@ pub fn googles_terms() -> crate::agreements::Agreement {
 
 /// What to tell the person before Google Play is set up on this device, a paragraph each.
 /// They have to have said yes to it: see `plan::Action::SetUpGooglePlay`.
-pub fn before_google_play(platform: &crate::platform::Platform) -> Vec<&'static str> {
+/// `for_microg`: it takes the place of microG, which the Android here has.
+pub fn before_google_play(platform: &crate::platform::Platform, for_microg: bool) -> Vec<&'static str> {
     let mut said = vec![
         "This app comes from Google Play, which isn't on this computer yet. Crumpet Market can add it now. You only do this once.",
         "It downloads about 1.3 GB, which takes a few minutes, and your system asks for your password.",
     ];
     said.extend(what_the_system_does(platform));
+    if for_microg {
+        said.push("It takes the place of microG, which your Android apps use now.");
+    }
     said.push("Google Play is Google's software, and not open source. It is supplied by the Droidloom project, which runs Android apps here, and not by Google. It connects to Google from then on, also before you sign in. You sign in there yourself: Crumpet Market never sees your account.");
     said
 }
@@ -110,16 +114,16 @@ impl PlayHere {
     pub fn why_not(self, on_a_tv: bool) -> Option<&'static str> {
         Some(match self {
             PlayHere::Unknown | PlayHere::Ready => return None,
-            PlayHere::CanBeSetUp | PlayHere::StartsOver if !SETS_UP_GOOGLE_PLAY => "This app is only on Google Play, which isn't on this computer",
+            PlayHere::CanBeSetUp | PlayHere::StartsOver if !SETS_UP_GOOGLE_PLAY => "This app comes from Google Play, which isn't on this computer",
             // (The system asks for a password in a window of its own, which no remote reaches.)
             PlayHere::CanBeSetUp | PlayHere::StartsOver if on_a_tv => {
-                "This app is only on Google Play. To set that up, plug in a keyboard and mouse once and open Crumpet Market on the desktop"
+                "This app comes from Google Play. To set that up, plug in a keyboard and mouse once and open Crumpet Market on the desktop"
             }
             PlayHere::CanBeSetUp | PlayHere::StartsOver => return None,
-            PlayHere::WrongProcessor => "This app is only on Google Play, which can't run on this computer's processor",
-            PlayHere::NoGraphics => "This app is only on Google Play, which can't run with this computer's graphics",
+            PlayHere::WrongProcessor => "This app comes from Google Play, which can't run on this computer's processor",
+            PlayHere::NoGraphics => "This app comes from Google Play, which can't run with this computer's graphics",
             PlayHere::NoWayland => {
-                "This app is only on Google Play, which doesn't work in this kind of desktop session. Sign out, and choose the one with Wayland in its name where you sign in"
+                "This app comes from Google Play, which doesn't work in this kind of desktop session. Sign out, and choose the one with Wayland in its name where you sign in"
             }
         })
     }

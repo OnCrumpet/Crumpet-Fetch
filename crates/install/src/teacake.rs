@@ -697,6 +697,10 @@ fn install_with(
         let _ = ask(&runner, &["uninstall", &package, "--engine", engine.name()], &mut || true);
         let _ = std::fs::remove_dir_all(&folder);
     }
+    // (Got elsewhere after all: nothing is awaited from Google Play any more.)
+    if placed.is_ok() && is_new {
+        play::not_sent_for(dirs, &package);
+    }
     // (Kept while the app may be there with nothing here that says so.)
     if placed.is_ok() || has_app(&runner, &package, engine) == Some(false) {
         let _ = std::fs::remove_file(coming);
@@ -839,13 +843,14 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
         let _ = std::fs::remove_file(entry);
     }
     std::fs::remove_dir_all(folder)?;
+    play::not_sent_for(dirs, &package);
     Ok(())
 }
 
 mod play;
 pub use play::{
-    before_microg, get_from_play, google_play_here, kept_from_play, microg_here, set_up, start_in_droidloom, Came,
-    MicroG, With,
+    before_microg, droidloom_is_here, games_here, get_from_play, google_play_here, kept_from_play, microg_here,
+    not_from_elsewhere, set_up, start_in_droidloom, Came, MicroG, With,
 };
 
 #[cfg(all(test, target_os = "linux"))]

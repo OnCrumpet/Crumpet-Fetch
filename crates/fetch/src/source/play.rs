@@ -253,7 +253,7 @@ mod tests {
             assert!(!GooglePlay.available_on(&platform));
             let page = page(platform).unwrap();
             assert!(page.release.is_none());
-            assert!(page.unavailable_reason.unwrap().starts_with("This app is only on Google Play"), "{is:?}");
+            assert!(page.unavailable_reason.unwrap().starts_with("This app comes from Google Play"), "{is:?}");
         }
         // Nothing known, or Android apps switched off: it is not spoken of.
         assert!(!GooglePlay.available_on(&linux(Unknown, "linux-x64-arch")));

@@ -185,7 +185,7 @@ impl Trial {
         programs
     }
 
-    fn folder(&self) -> PathBuf {
+    pub(super) fn folder(&self) -> PathBuf {
         root(&self.dirs).join(PACKAGE)
     }
 }

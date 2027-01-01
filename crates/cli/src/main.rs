@@ -879,7 +879,7 @@ fn install_cmd(
     }
     let mut said_yes_to = Vec::new();
     if option.plan.action == crumpet_fetch::plan::Action::SetUpGooglePlay {
-        google_play_accepted(&catalog.platform)?;
+        google_play_accepted(&catalog.platform, dirs)?;
         said_yes_to.push(crumpet_fetch::teacake::googles_terms().key);
     }
     let http = catalog.http();
@@ -925,8 +925,10 @@ fn install_cmd(
 }
 
 /// Google Play is put on this computer once the person has read what that means.
-fn google_play_accepted(platform: &Platform) -> Result<(), String> {
-    for line in crumpet_fetch::teacake::before_google_play(platform) {
+fn google_play_accepted(platform: &Platform, dirs: &Dirs) -> Result<(), String> {
+    use crumpet_fetch_install::teacake::{droidloom_is_here, microg_here, MicroG};
+    let for_microg = droidloom_is_here(dirs) && microg_here(dirs, false) == MicroG::Here;
+    for line in crumpet_fetch::teacake::before_google_play(platform, for_microg) {
         eprintln!("{line}");
     }
     let terms = crumpet_fetch::teacake::googles_terms();
@@ -941,7 +943,7 @@ fn google_play_accepted(platform: &Platform) -> Result<(), String> {
 
 /// Apps that came from Google Play since this program last sent the person there for them.
 fn take_in_from_play(dirs: &Dirs, state_path: &Files) {
-    let came = crumpet_fetch_install::teacake::kept_from_play(dirs);
+    let came = crumpet_fetch_install::teacake::kept_from_play(dirs, &Library::open(&state_path.library).0);
     if came.is_empty() {
         return;
     }
