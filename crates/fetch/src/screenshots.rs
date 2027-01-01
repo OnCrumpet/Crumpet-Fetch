@@ -228,11 +228,11 @@ pub fn fetch(http: &dyn Http, dir: &Path, url: &str) -> Result<Option<PathBuf>> 
 
 /// What every screenshot's key starts with, since 0.9.1: those kept under the
 /// keys before it may hold a game's cover art instead of the screenshot.
-const SHOT: &str = "shot-"; // (not shown)
+pub(crate) const SHOT: &str = "shot-"; // (not shown)
 
 /// The pictures kept under the keys before [`SHOT`] (24 hex digits and an
 /// ending), thrown away, once a run: never read again.
-fn forget_old_keys(dir: &Path) {
+pub(crate) fn forget_old_keys(dir: &Path) {
     static DONE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
     let mut done = DONE.lock().unwrap();
     if done.iter().any(|seen| seen == dir) {

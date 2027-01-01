@@ -130,8 +130,8 @@ pub struct Catalog {
     servers: Option<Arc<crate::source::servers::Servers>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
-    /// The games the person's Amazon account owns, which are all the Amazon source has.
-    amazon_owned: Arc<std::sync::RwLock<Vec<crate::account::AmazonGame>>>,
+    /// What the person has of places that are no source any more (see `source::theirs`).
+    theirs: crate::source::theirs::Kept,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -459,7 +459,7 @@ impl Catalog {
             own: None,
             servers: None,
             epic_owned: Default::default(),
-            amazon_owned: Default::default(),
+            theirs: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -535,7 +535,7 @@ impl Catalog {
             own: None,
             servers: None,
             epic_owned: Default::default(),
-            amazon_owned: Default::default(),
+            theirs: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -595,8 +595,11 @@ impl Catalog {
         // and what a search or a page asks for seldom changes sooner.
         let http = CachedHttp::new(NetHttp::new(github_token), cache_dir.join("http"), Duration::from_secs(60 * 60));
         // (Apart: it looks at every answer kept, some thousands after a while.)
-        let answers = cache_dir.join("http");
-        std::thread::spawn(move || crate::http::forget_older_than(&answers, Duration::from_secs(30 * 24 * 60 * 60)));
+        let cache = cache_dir.clone();
+        std::thread::spawn(move || {
+            crate::http::forget_older_than(&cache.join("http"), Duration::from_secs(30 * 24 * 60 * 60));
+            crate::withdrawn::forget(&cache);
+        });
         let mut catalog = Catalog::new(platform.clone(), Arc::new(http), Index::bundled());
         // The repositories this machine's own package manager is set up for come first:
         // they are maintained, signed and kept up to date by the distribution.
@@ -697,24 +700,19 @@ impl Catalog {
                 .rated_in(country, catalog.ages_matter.clone())
                 .kept_in(cache_dir.join("launchers-kept.json")),
         ));
-        catalog.sources.push(Arc::new(
-            crate::source::xcloud::XboxCloud::new(shared.clone(), &platform)
-                .in_country(country)
-                .kept_in(cache_dir.join("game-pass-names.json")),
-        ));
         let servers = crate::source::servers::Servers::new(shared.clone(), &platform);
         let servers = Arc::new(servers.kept_in(cache_dir.join("servers-kept.json")));
         catalog.sources.push(servers.clone());
         catalog.servers = Some(servers);
-        catalog.sources.push(Arc::new(
-            crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform).in_country(country),
-        ));
         // (After the stores that have the games: see `with_their_games`.)
         catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone()).kept_in(&cache_dir)));
         let extensions = crate::source::extensions::Extensions::new(shared.clone(), &platform, dirs);
         catalog.sources.push(Arc::new(extensions));
-        catalog.sources.push(Arc::new(crate::source::play::GooglePlay::new(shared.clone()).in_country(country)));
+        catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
         catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared, &platform)));
+        catalog.keep_theirs();
+        // (Names kept from Microsoft's lists of games in the cloud, up to 0.14.)
+        let _ = std::fs::remove_file(cache_dir.join("game-pass-names.json"));
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
         let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
@@ -737,6 +735,14 @@ impl Catalog {
     /// menu (`menu`). See `built_in`.
     pub fn look_for_built_in(&mut self, menu: &std::path::Path) {
         self.built_in = crate::built_in::found(&self.platform, menu);
+    }
+
+    /// Go without these sources altogether, as if there were no such thing: for an app that
+    /// has nothing to show for what they find. One the person switched off is another matter
+    /// ([`Catalog::disabled`]): it is known to be there and not to have been asked, so that an
+    /// app nobody else has is not said to be nowhere.
+    pub fn leave_out(&mut self, kinds: &[SourceKind]) {
+        self.sources.retain(|source| !kinds.contains(&source.kind()));
     }
 
     /// Look for the Mac apps that say where their own newer versions are in this folder, and
@@ -785,16 +791,15 @@ impl Catalog {
         catalog
             .sources
             .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
-        catalog.sources.push(Arc::new(crate::source::amazon::Amazon::new(catalog.amazon_owned.clone(), &platform)));
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
-        catalog.sources.push(Arc::new(crate::source::xcloud::XboxCloud::new(shared_github.clone(), &platform)));
         // And a made-up app for a home server.
         let servers = crate::source::servers::Servers::new(shared_github.clone(), &platform).without_bundled();
         let servers = Arc::new(servers);
         catalog.servers = Some(servers.clone());
         catalog.sources.push(servers);
         catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
+        catalog.keep_theirs();
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
             catalog.sources[at] = Arc::new(GitHub::new(shared_github).without_lists());
@@ -802,6 +807,14 @@ impl Catalog {
         // The list of what everyone expects names real apps; this catalog is made up.
         catalog.essentials = false;
         catalog
+    }
+
+    /// Pages for what the person has of places that are no source any more.
+    fn keep_theirs(&mut self) {
+        for kind in SourceKind::ALL.into_iter().filter(|kind| kind.lists_nothing()) {
+            let theirs = crate::source::theirs::Theirs::new(kind, self.theirs.clone(), &self.platform);
+            self.sources.push(Arc::new(theirs));
+        }
     }
 
     /// GitHub's remaining request allowance, once known.
@@ -838,6 +851,7 @@ impl Catalog {
     /// A source that applies to this device and has not been switched off.
     fn uses(&self, source: &dyn Source) -> bool {
         source.available_on(&self.platform)
+            && !source.kind().lists_nothing()
             && !self.disabled.contains(&source.kind())
             && !self.nobody_rates(source.kind())
     }
@@ -869,7 +883,8 @@ impl Catalog {
 
     /// Every source that applies to this device, switched off or not.
     pub fn available_sources(&self) -> Vec<SourceKind> {
-        self.sources.iter().filter(|s| s.available_on(&self.platform)).map(|s| s.kind()).collect()
+        let here = self.sources.iter().filter(|s| s.available_on(&self.platform)).map(|s| s.kind());
+        here.filter(|kind| !kind.lists_nothing()).collect()
     }
 
     /// The same piece of software at the other sources in use. A search puts an app's
@@ -1516,27 +1531,13 @@ impl Catalog {
         *self.epic_owned.write().unwrap() = owned;
     }
 
-    /// The games the person's Amazon account owns (none, signed out), and what is installed:
-    /// a game that is still here keeps its page without the account, which nothing else of
-    /// Amazon's would give it.
-    pub fn set_amazon_owned(
-        &self,
-        mut owned: Vec<crate::account::AmazonGame>,
-        installed: &[crate::library::InstalledApp],
-    ) {
-        for app in installed {
-            let Some(id) = AppId::parse(&app.id).filter(|id| id.source == SourceKind::Amazon) else { continue };
-            if !owned.iter().any(|game| game.key == id.key) {
-                owned.push(crate::account::AmazonGame {
-                    key: id.key,
-                    title: app.name.clone(),
-                    about: app.summary.clone(),
-                    maker: app.author.clone(),
-                    ..Default::default()
-                });
-            }
-        }
-        *self.amazon_owned.write().unwrap() = owned;
+    /// What the library has installed and marked: a game of Amazon's or one in Xbox's cloud
+    /// has its page from that, which nothing else would give it (see `source::theirs`).
+    /// To be told again whenever either changes. One that was among them keeps its page until
+    /// the app is closed: it may be the page it was just removed on.
+    pub fn set_theirs(&self, installed: &[crate::library::InstalledApp], marked: &[crate::library::Favourite]) {
+        let mut theirs = self.theirs.write().unwrap();
+        *theirs = crate::source::theirs::kept(&theirs, installed, marked);
     }
 
     /// From now on, answer as anybody with such a device would be answered: what is
@@ -3086,6 +3087,11 @@ impl Catalog {
         let came = self.came_as(here_as, installed.is_some());
         let (mut releases, (mut release, unavailable_reason)) =
             self.newest_among(source.as_ref(), id, releases, installed, &came).map_err(named)?;
+        // (No fault of the game's makers, and none at all where it is here already.)
+        let unavailable_reason = match id.source {
+            SourceKind::Amazon => (!on_device).then(|| "Crumpet can no longer install this game.".to_string()),
+            _ => unavailable_reason,
+        };
         // A project of several apps, asked for as a whole (a pasted address, or an app
         // installed before each had a page): what is told of it is of the one that is
         // offered. One that is installed is known to be that one, and goes by its own id
@@ -3324,7 +3330,15 @@ impl Catalog {
 
     /// Is there a newer release than `installed_version` with a file for this machine?
     /// One request per app, and a few more where its project publishes several.
+    /// (Not to be asked of what nobody looks after here: see [`SourceKind::lists_nothing`].)
     pub fn check_update(&self, id: &AppId, installed_version: &str) -> UpdateStatus {
+        // Nobody looks, so nobody says that it is up to date.
+        if id.source.lists_nothing() {
+            return UpdateStatus::Unknown(match id.source {
+                SourceKind::Amazon => crate::source::theirs::NO_MORE_UPDATES.to_string(),
+                _ => "nobody looks for updates of a website".to_string(), // (not shown)
+            });
+        }
         let source = match self.source(id.source) {
             Ok(source) => source,
             Err(e) => return UpdateStatus::Unknown(e.to_string()),
@@ -4144,7 +4158,116 @@ mod tests {
         assert_eq!(first(&catalog).id.to_string(), drift);
     }
 
-    /// Signed out of Amazon, a game that is still on this device keeps its page.
+    /// Neither Amazon nor Xbox's cloud is a source any more. What the person has from them
+    /// keeps its page, and nothing is said to be missing or to be had there.
+    #[test]
+    fn what_the_person_has_from_a_place_that_is_no_source_any_more_keeps_its_page() {
+        let mut catalog = demo("linux-tv");
+        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
+            { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest" },
+            { "id": "flathub:org.example.Boats", "name": "Boats", "version": "1" },
+        ]))
+        .unwrap();
+        let marked: Vec<crate::library::Favourite> =
+            serde_json::from_value(serde_json::json!([{ "id": "xcloud:9AAAAAAAAAA1", "name": "Copper Tides" }]))
+                .unwrap();
+        let (tide, copper) = (id("amazon:tide-1"), id("xcloud:9AAAAAAAAAA1"));
+        assert!(catalog.details(&tide).is_err() && catalog.details(&copper).is_err(), "nothing is known of them yet");
+        catalog.set_theirs(&here, &marked);
+
+        let page = catalog.details_for(&tide, Some("latest")).unwrap();
+        assert_eq!((page.summary.name.as_str(), page.release.is_none()), ("Tidewater", true));
+        assert_eq!(page.unavailable_reason, None, "it is here, and is started from its page");
+        // Amazon's own app knows nothing of a game that Crumpet installed.
+        let no_more = "Crumpet no longer updates this game.";
+        assert_eq!(catalog.about(&tide).unwrap().unwrap(), no_more);
+        let facts = crate::safety::of_app(&page.summary, None, catalog.safety(&tide), "Linux");
+        let of = |about| facts.iter().find(|fact| fact.about == about).unwrap();
+        use crate::safety::{About, Mark};
+        assert_eq!((of(About::Updates).mark, of(About::Updates).text.as_str()), (Mark::Note, no_more));
+        assert_eq!((of(About::Download).mark, facts.len()), (Mark::Note, 5), "nobody checks a download here");
+        // Nobody looks, so it is not up to date either.
+        assert!(matches!(catalog.check_update(&tide, "latest"), UpdateStatus::Unknown(why) if why == no_more));
+        assert!(here[0].without_updates() && !here[1].without_updates());
+        assert_eq!((here[0].version_to_show(), here[1].version_to_show()), ("", "1"));
+        // Opened as one that is not here.
+        let not_here = catalog.details(&tide).unwrap().unavailable_reason.unwrap();
+        assert_eq!(not_here, "Crumpet can no longer install this game.");
+
+        let page = catalog.details(&copper).unwrap();
+        assert_eq!(page.summary.homepage, "https://www.xbox.com/play/games/copper-tides/9AAAAAAAAAA1");
+        assert!(page.release.unwrap().options[0].info.tv, "it opens in the TV's own browser");
+        assert_eq!(page.summary.fit_for_tv(), crate::model::Fit::TvWorkable, "most take a controller");
+        assert!(matches!(catalog.check_update(&copper, "web"), UpdateStatus::Unknown(_)));
+
+        // No source to switch off, to search or to browse; its page is there all the same.
+        for kind in [SourceKind::Amazon, SourceKind::XboxCloud] {
+            assert!(!catalog.available_sources().contains(&kind) && !catalog.active_sources().contains(&kind));
+        }
+        catalog.disabled = vec![SourceKind::Amazon, SourceKind::XboxCloud];
+        assert!(catalog.details(&copper).is_ok() && catalog.details_for(&tide, Some("latest")).is_ok());
+        assert!(!catalog.search("copper tides").apps.iter().any(|app| app.id == copper));
+        // Removed a moment ago: the page it was removed on can still be read.
+        catalog.set_theirs(&here, &[]);
+        assert!(catalog.details(&copper).is_ok());
+        // Family mode with an age: what is installed stays, what is only marked does not.
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: Some(12) });
+        assert!(catalog.details_for(&tide, Some("latest")).is_ok() && catalog.details(&copper).is_err());
+        // Nobody updates what is not here.
+        catalog.set_theirs(&[], &[]);
+        assert!(catalog.about(&tide).unwrap().is_none() && catalog.safety(&tide).is_empty());
+    }
+
+    /// The library says that a game is for adults, and its page has nothing else to go by.
+    #[test]
+    fn a_game_for_adults_from_a_place_that_is_no_source_any_more_is_not_opened_in_family_mode() {
+        let mut catalog = demo("linux-x64-arch");
+        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
+            { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest", "adult": true },
+            { "id": "amazon:reef-2", "name": "Reef", "version": "latest" },
+        ]))
+        .unwrap();
+        let marked: Vec<crate::library::Favourite> =
+            serde_json::from_value(serde_json::json!([{ "id": "amazon:tide-1", "name": "Tidewater" }])).unwrap();
+        catalog.set_theirs(&here, &marked);
+        let (tide, reef) = (id("amazon:tide-1"), id("amazon:reef-2"));
+        assert!(catalog.details_for(&tide, Some("latest")).unwrap().summary.adult);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: None });
+        assert!(catalog.details_for(&tide, Some("latest")).is_err());
+        assert!(catalog.details_for(&reef, Some("latest")).is_ok());
+        // Removed, and still marked.
+        catalog.set_theirs(&[], &marked);
+        assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
+    }
+
+    /// The same once the app was closed: only what was saved can say it then.
+    #[test]
+    fn a_marked_game_for_adults_is_still_known_as_one_after_a_restart() {
+        use crate::library::{Favourite, Library};
+        let mut library: Library = serde_json::from_value(serde_json::json!({
+            "library": [
+                { "id": "amazon:tide-1", "name": "Tidewater", "version": "latest", "adult": true },
+                { "id": "amazon:reef-2", "name": "Reef", "version": "latest" },
+            ],
+            // (As an earlier version marked them, and one of them spelt another way.)
+            "favourites": [{ "id": "amazon:TIDE-1", "name": "Tidewater" }, { "id": "amazon:reef-2", "name": "Reef" }],
+        }))
+        .unwrap();
+        library.remove("amazon:tide-1").unwrap();
+        library.remove("amazon:reef-2").unwrap();
+        let saved = serde_json::to_string(&library).unwrap();
+        let library: Library = serde_json::from_str(&saved).unwrap();
+        let (tide, reef) = (id("amazon:tide-1"), id("amazon:reef-2"));
+        let mut catalog = demo("linux-x64-arch");
+        catalog.set_theirs(&library.library, &library.favourites);
+        let page = catalog.details(&tide).unwrap().summary;
+        assert!(page.adult && !catalog.details(&reef).unwrap().summary.adult);
+        // Marked from its page, it says so by itself.
+        assert!(Favourite::of(&page).adult);
+        catalog.set_parental(crate::parental::Policy { family_mode: true, adult_on_home: false, up_to_age: None });
+        assert!(catalog.details(&tide).is_err() && catalog.details(&reef).is_ok());
+    }
+
     /// An Android repository that somebody shared is looked at by the careful road too.
     #[test]
     fn a_shared_repository_is_followed_step_by_step() {
@@ -4184,25 +4307,6 @@ mod tests {
         };
         assert!(look(Some(crate::plugins::Kind::Source)).contains("with care"));
         assert!(look(None).contains("without looking"));
-    }
-
-    #[test]
-    fn an_installed_amazon_game_has_its_page_without_the_account() {
-        use crate::account::AmazonGame;
-        let catalog = demo("linux-x64-debian");
-        let here: Vec<crate::library::InstalledApp> = serde_json::from_value(serde_json::json!([
-            { "id": "amazon:tide-1", "name": "Tidewater Lanterns", "version": "latest" },
-            { "id": "flathub:org.example.Boats", "name": "Boats", "version": "1" },
-        ]))
-        .unwrap();
-        let named = |key: &str| catalog.details(&AppId::new(SourceKind::Amazon, key)).map(|page| page.summary.name);
-        catalog.set_amazon_owned(Vec::new(), &here);
-        assert_eq!(named("tide-1").unwrap(), "Tidewater Lanterns");
-        assert!(named("org.example.Boats").is_err());
-        // Signed in, what the account says of it is what counts.
-        let owned = AmazonGame { key: "tide-1".into(), title: "Tidewater".into(), ..Default::default() };
-        catalog.set_amazon_owned(vec![owned], &here);
-        assert_eq!(named("tide-1").unwrap(), "Tidewater");
     }
 
     /// What a quick source found is shown before a slow one has answered; the last
@@ -4354,6 +4458,10 @@ mod tests {
         catalog.disabled = [SourceKind::Winget].into_iter().collect();
         assert_eq!(catalog.search("davinci resolve").absent, None);
         assert_eq!(catalog.search("waze").absent, None);
+        // Not so of one the app goes without: there is nobody left to hear.
+        catalog.leave_out(&[SourceKind::Winget]);
+        assert_eq!(catalog.available_sources(), [SourceKind::Recipe]);
+        assert!(catalog.search("davinci resolve").absent.is_some());
         // What a store has for another processor is there, if not for this one.
         let arm = |id: &'static str| {
             with(vec![answers(SourceKind::Steam), Arc::new(Slow(SourceKind::Winget, id, std::time::Duration::ZERO))])
@@ -4509,12 +4617,6 @@ mod tests {
         assert_eq!(other, crate::addons::Community { apps: Vec::new(), whole: true, more: false });
     }
 
-    #[test]
-    fn a_game_in_the_cloud_is_not_said_to_be_made_for_a_remote() {
-        let game = demo("linux-tv").details(&AppId::parse("xcloud:9DEMOCLOUD01").unwrap()).unwrap();
-        assert!(game.release.unwrap().options[0].info.tv, "it opens in the TV's own browser");
-        assert_eq!(game.summary.fit_for_tv(), crate::model::Fit::TvWorkable, "most take a controller");
-    }
     fn id(s: &str) -> AppId {
         AppId::parse(s).unwrap()
     }

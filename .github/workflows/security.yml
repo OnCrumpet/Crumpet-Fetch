@@ -53,7 +53,8 @@ jobs:
             exit 0
           fi
           job=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '.jobs[] | select(.name == "advisories") | .id')
-          gh api "repos/$GH_REPO/actions/jobs/$job/logs" > log.txt
+          # Not with `gh api`: it refuses an answer with colours in it, and a log has them.
+          curl -sSfL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GH_REPO/actions/jobs/$job/logs" > log.txt
           ids=$(grep -oE 'ID: RUSTSEC-[0-9]+-[0-9]+' log.txt | cut -d' ' -f2 | sort -u || true)
           # Failed for another reason, such as a list that could not be fetched: the run
           # shows red, and there is nothing to say about a dependency.
