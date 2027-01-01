@@ -254,7 +254,7 @@ pub fn best_here_on(candidates: &[Candidate], lowest_price: bool, image: bool) -
     let free_elsewhere = usable.iter().any(|(_, c)| named(c) && cost(c) == Some(0));
     let unpaid = |c: &Candidate| !(free_elsewhere && cost(c).is_some_and(|cents| cents > 0));
     // A game streamed to a browser, for as long as a membership is paid, comes after one to
-    // have, however much Microsoft reviews (see `merge::Why::ToHave`).
+    // have, however much Microsoft reviews.
     let to_have = |c: &Candidate| c.kind != Some(SourceKind::XboxCloud);
     let best = usable.iter().max_by_key(|(at, c)| {
         let named = named(c);
@@ -455,8 +455,9 @@ pub fn of_source(kind: SourceKind, system: &str) -> Vec<Fact> {
         S::OpenStore => (Good, "Ubuntu Touch updates it, from its System Settings."),
         S::Gog => (Note, "You update it yourself, from GOG."),
         S::Launchers => (Good, "Its launcher keeps it up to date."),
+        // (One that Crumpet itself installed has its own word: see `source::theirs`.)
+        S::Amazon => (Note, "The app that installed it updates it."),
         S::XboxCloud => (Good, "Always current. Microsoft updates the game on its own computers."),
-        S::Amazon => (Note, "You update it yourself, by installing it again."),
         S::Epic => (
             Note,
             "Crumpet Market updates a game it downloaded itself. One that Epic's launcher installed is updated there.",
@@ -666,6 +667,14 @@ pub fn of_app(app: &AppSummary, option: Option<&InstallOption>, own: Vec<Fact>, 
         for slot in [0, 1] {
             if own.first().is_some_and(|said| said.about == IN_ORDER[slot]) {
                 facts[slot] = own.remove(0);
+            }
+        }
+    }
+    // What Crumpet installed from Amazon Games when it still did that.
+    if kind == SourceKind::Amazon {
+        for said in own.drain(..) {
+            if let Some(slot) = IN_ORDER.iter().position(|about| *about == said.about) {
+                facts[slot] = said;
             }
         }
     }
@@ -1336,6 +1345,17 @@ mod tests {
         // Anyone else's copy of it is anyone's.
         for other in ["someone/Crumpet-Browser", "OnCrumpets/Crumpet-Browser"] {
             assert_eq!((page(other).0, page(other).3.as_str()), (Mark::Risk, "Not reviewed"), "{other}");
+        }
+    }
+
+    /// A game played in a browser, on a membership, is on nobody's device.
+    #[test]
+    fn a_game_to_have_is_better_than_the_same_one_streamed() {
+        let steam = Candidate { kind: Some(SourceKind::Steam), price: "$19.99".into(), ..Default::default() };
+        let streamed = Candidate { kind: Some(SourceKind::XboxCloud), ..Default::default() };
+        for lowest_price in [false, true] {
+            let best = best_here_on(&[streamed.clone(), steam.clone()], lowest_price, false).unwrap();
+            assert_eq!(best.0, 1, "{lowest_price}");
         }
     }
 

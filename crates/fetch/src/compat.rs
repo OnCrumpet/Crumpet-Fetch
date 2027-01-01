@@ -407,7 +407,6 @@ pub fn evaluate(info: &AssetInfo, p: &Platform) -> Verdict {
                     | Format::StoreApp
                     | Format::GogGame
                     | Format::EpicGame
-                    | Format::AmazonGame
                     | Format::LauncherGame
                     | Format::AddOn
                     | Format::Extension

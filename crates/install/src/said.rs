@@ -307,30 +307,20 @@ pub fn sign_in_to_epic() -> Error {
         .into()
 }
 
+/// A game whose files are about to be replaced is running, or something has its folder open.
+pub fn close_the_game_first() -> Error {
+    Told::new("Close the game first, then try again.")
+        .detail("Or something else has its folder open.")
+        .action(Action::TryAgain)
+        .into()
+}
+
 /// Epic no longer takes the sign-in that was kept.
 pub fn sign_in_to_epic_again() -> Error {
     use crumpet_fetch::told::Account;
     Told::new("Sign in to Epic again.")
         .detail("Epic no longer knows this sign-in.")
         .action(Action::SignIn(Account::Epic))
-        .into()
-}
-
-/// A game from Amazon can only be fetched by the account that owns it.
-pub fn sign_in_to_amazon() -> Error {
-    use crumpet_fetch::told::Account;
-    Told::new("Sign in to Amazon to install this game.")
-        .detail("Amazon gives the game only to the account that owns it.")
-        .action(Action::SignIn(Account::Amazon))
-        .into()
-}
-
-/// Amazon no longer takes the sign-in that was kept.
-pub fn sign_in_to_amazon_again() -> Error {
-    use crumpet_fetch::told::Account;
-    Told::new("Sign in to Amazon again.")
-        .detail("Amazon no longer knows this sign-in.")
-        .action(Action::SignIn(Account::Amazon))
         .into()
 }
 
@@ -359,18 +349,6 @@ pub fn no_room_for_game() -> Error {
     Told::new(format!("{NAME} could not be installed."))
         .plain("This could not be installed.")
         .detail("There is not enough room left on this device.")
-        .action(Action::FreeRoom)
-        .into()
-}
-
-/// The same, where part of the game is here already, in `folder`: Nile goes on only with
-/// room for all of it.
-pub fn no_room_to_go_on(folder: &str) -> Error {
-    Told::new(format!("{NAME} could not be installed."))
-        .plain("This could not be installed.")
-        .detail(format!(
-            "Going on with this download needs room for the whole game, also for the part that is already here. Free some room, or delete this folder to start again: {folder}"
-        ))
         .action(Action::FreeRoom)
         .into()
 }

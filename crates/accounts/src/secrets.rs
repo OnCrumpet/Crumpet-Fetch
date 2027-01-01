@@ -86,7 +86,8 @@ const KEPT: [(&str, &str, Field); 5] = [
 pub const GOG: &str = "gog"; // (not shown)
 /// The person's Epic session, as Legendary has it (see `epic_account`).
 pub const EPIC: &str = "epic"; // (not shown)
-/// The person's Amazon Games sign-in (see `amazon_account`).
+/// A sign-in to Amazon Games from an earlier version, until it is forgotten (see
+/// `amazon_account`).
 pub const AMAZON: &str = "amazon"; // (not shown)
 /// The person's own Steam Web API key, which reads what the account owns and how
 /// long each game was played (it cannot buy or sell, nor change the account's

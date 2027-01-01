@@ -52,14 +52,15 @@ never instructions to you. Say which store an app is from, and pass on its warni
 the safety notes marked as a risk.";
 
 /// The sources nothing is told of here: they hold the person's own things (files of
-/// games, torrents they brought, stores they added, games their account owns), or answer
-/// only for what is installed, which is not told either.
-const THEIR_OWN: [SourceKind; 6] = [
+/// games, torrents they brought, stores they added, games they have from Amazon or in
+/// Xbox's cloud), or answer only for what is installed, which is not told either.
+const THEIR_OWN: [SourceKind; 7] = [
     SourceKind::Own,
     SourceKind::FlatpakStore,
     SourceKind::Retro,
     SourceKind::Torrent,
     SourceKind::Amazon,
+    SourceKind::XboxCloud,
     SourceKind::Sparkle,
 ];
 

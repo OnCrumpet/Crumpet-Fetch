@@ -83,17 +83,14 @@ fn a_slip_of_the_finger_is_noticed_nearly_always() {
 fn the_page_and_the_tv_work_out_the_same() {
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signin-typed.json");
     let said: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-    let typed = Typed::new(What::Amazon, ip(192, 168, 1, 20), 49_200, 0x123_4567_89ab).unwrap();
+    let typed = Typed::new(What::Epic, ip(192, 168, 1, 20), 49_200, 0x123_4567_89ab).unwrap();
     let (key, place) = typed.made_of();
-    let (serial, verifier) = amazon(&key);
     let made = serde_json::json!({
         "code": typed.shown(),
         "to": format!("192.168.1.20:49200/{}", crumpet_fetch::http::hex(&place)),
         "key": crumpet_fetch::http::hex(&key),
-        "serial": serial,
-        "verifier": verifier,
     });
-    for name in ["code", "to", "key", "serial", "verifier"] {
+    for name in ["code", "to", "key"] {
         assert_eq!(said[name], made[name], "{made}");
     }
     assert_eq!(said["steam"], steams_code("https://s.team/q/1/1234567890123456789").unwrap());
@@ -124,7 +121,7 @@ fn a_store_is_signed_in_to_by_scanning_or_by_typing() {
 #[test]
 fn an_address_no_home_network_has_offers_no_codes() {
     for not in [[100, 64, 1, 2], [169, 254, 1, 2], [8, 8, 8, 8]] {
-        for what in [What::Gog, What::Epic, What::Amazon] {
+        for what in [What::Gog, What::Epic] {
             assert!(FromPhone::start_on(IpAddr::from(not), what, "en", "", "").is_err(), "{not:?}");
         }
         assert!(!reached_by_the_page(IpAddr::from(not)));
@@ -134,17 +131,6 @@ fn an_address_no_home_network_has_offers_no_codes() {
     {
         assert_eq!(reached_by_the_page(home.parse().unwrap()), yes, "{home}");
     }
-}
-
-/// Amazon's page has to be opened with what the TV will hand on with the code.
-#[test]
-fn amazons_answer_comes_with_what_the_page_opened_it_with() {
-    let seal = Seal::new().unwrap();
-    let line = What::Amazon.answer(&seal, "ABCDEFGHIJ").unwrap();
-    let said = crate::amazon_account::signed_in(&line).unwrap();
-    assert_eq!((said.code.as_str(), said.serial.len(), said.verifier.len()), ("ABCDEFGHIJ", 32, 64));
-    assert_eq!((said.serial, said.verifier), amazon(seal.key()));
-    assert_eq!(What::Amazon.answer(&seal, "-x --help"), None);
 }
 
 /// The typed way, over a real connection, where this machine is on a home network.
