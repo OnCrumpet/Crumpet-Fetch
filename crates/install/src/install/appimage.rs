@@ -139,11 +139,13 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
         Ok(false) => own.filter(|path| !anothers(path)).map_or(Ok(false), |path| remove_or_why(dirs, path)),
         models => models,
     };
-    let windows = match AppId::parse(&entry.id) {
-        Some(app) if app.source == SourceKind::Gog => {
-            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key))
-        }
-        _ => crate::winrun::folder_for_app(dirs, &entry.id, None),
+    // (One from GOG can be here for Linux too: see `remove_replaced`.)
+    let (windows, for_linux) = match AppId::parse(&entry.id) {
+        Some(app) if app.source == SourceKind::Gog => (
+            crate::winrun::folder_for(dirs, &format!("gog-game://{}/windows", app.key)),
+            Some(dirs.applications.join("GOG").join(&app.key).join("start.sh")),
+        ),
+        _ => (crate::winrun::folder_for_app(dirs, &entry.id, None), None),
     };
     let left = entry
         .left_behind
@@ -152,9 +154,14 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
         .filter(|left| crate::winrun::is_launcher(left) || super::unpacked::is_launcher(left));
     let mut all = Ok(());
     // (Or what it was unpacked into, where a later version came as something else.)
-    for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]) {
+    for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]).chain(for_linux) {
         // (By its folder: a try that got half way may have taken what starts it.)
-        if left.parent().is_some_and(Path::is_dir) && !anothers(&left) {
+        // (Or that took the game, and not what updates left beside it.)
+        let is_there = match super::gog::folder_of(dirs, &left) {
+            Some(game) => super::gog::is_left(&game),
+            None => left.parent().is_some_and(Path::is_dir),
+        };
+        if is_there && !anothers(&left) {
             all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
@@ -191,6 +198,27 @@ fn whole_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
     Some(folder.unwrap_or_else(|| program.to_path_buf()))
 }
 
+/// What to say, in the question before an app is removed, of what the person loses with it: a
+/// game's folder goes with all that is in it, and many a game saves there. `None` for what is
+/// no game of a store's, or was not put here by Crumpet.
+pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
+    let program = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new)?;
+    let app = AppId::parse(&entry.id)?;
+    let own = match app.source {
+        SourceKind::Gog => super::gog::folder_of(dirs, program),
+        SourceKind::Epic => super::epic::folder_of(dirs, program),
+        SourceKind::Amazon => super::amazon::folder_of(dirs, program),
+        _ => return None,
+    };
+    // (One for Windows has a folder with a whole Windows of its own.)
+    own.or_else(|| crate::winrun::folder_of(dirs, program))?;
+    let said = "Saved games and settings in the game's own folder are removed with it.";
+    // (GOG's for Linux may be here still where its version for Windows is: see `remove_replaced`.
+    // It goes as well.)
+    let more = (app.source == SourceKind::Gog).then(|| super::gog::goes_too(dirs, &app.key, program)).flatten();
+    Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
+}
+
 /// Is this what another app in the library than `id` is started by? Earlier versions
 /// could put two apps in one place.
 pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bool {
@@ -200,11 +228,14 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 
 /// A newer version of the app `id` is in place under another name: remove the file of
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
-/// started by it. Whether it went. Never a game of itch.io's: what started the older version is
-/// in the folder where the newer one is now, or, where that one runs through Proton instead, in
-/// one with what the person saved, which goes when they remove the app.
+/// started by it. Whether it went. Never a game unpacked from GOG's installer for Linux, whose
+/// place its version for Windows takes: what the person saved is in its folder, which goes when
+/// they remove the app. Nor a game of itch.io's: what started the older version is in the folder
+/// where the newer one is now, or, where that one runs through Proton instead, in one with what
+/// the person saved, which goes with the app too.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && super::itch::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
+    let is_games = super::gog::folder_of(dirs, old).is_some() || super::itch::folder_of(dirs, old).is_some();
+    !started_by_another(library, id, old) && !is_games && remove_placed(dirs, old)
 }
 
 /// The same, but never of what `entry`, the app's new one, is started by itself: the old
@@ -274,6 +305,11 @@ fn take_away(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
     if let Some(folder) = super::unpacked::folder_of(dirs, program) {
         let went = super::unpacked::remove(&folder);
         return or_why(went, folder.exists());
+    }
+    // A game unpacked from one of GOG's installers: its folder is the game.
+    if let Some(folder) = super::gog::folder_of(dirs, program) {
+        let went = super::gog::remove(&folder);
+        return or_why(went, super::gog::is_left(&folder));
     }
     // (A Windows program's folder holds its whole Windows; a game's, the game.)
     let went = match whole == program {
