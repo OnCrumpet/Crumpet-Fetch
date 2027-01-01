@@ -146,6 +146,13 @@ impl Own {
         running.as_ref().is_some_and(|running| running.session.get(TorrentIdOrHash::Hash(id)).is_some())
     }
 
+    /// Is it stopped here with some of its files gone (see `is_lost`)?
+    fn has_lost(&self, id: Id20) -> bool {
+        let running = self.session(false).lock().unwrap_or_else(|e| e.into_inner());
+        let torrent = running.as_ref().and_then(|running| running.session.get(TorrentIdOrHash::Hash(id)));
+        torrent.is_some_and(|torrent| is_lost(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner())))
+    }
+
     fn session(&self, share: bool) -> &Mutex<Option<Running>> {
         if share {
             &self.shared
@@ -177,6 +184,10 @@ impl Own {
     /// arrived: taken out of the one it is in, and added to the other over the same
     /// folder, which looks over what is there and goes on.
     fn move_to(&self, key: &str, id: Id20, share: bool) -> Result<()> {
+        // (What was lost would be fetched again there, with nobody having asked for it.)
+        if self.has_lost(id) {
+            return Ok(());
+        }
         let torrent = {
             let from = self.session(!share).lock().unwrap_or_else(|e| e.into_inner());
             let Some(from) = from.as_ref() else { return Ok(()) };
@@ -342,12 +353,7 @@ impl Client for Own {
         self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), link.to_string());
         let share = self.wants_shared(key);
         // What was lost since it arrived is not what it goes on from: stopped, it would stay so.
-        let lost = self.id(key).is_some_and(|id| {
-            let running = self.session(false).lock().unwrap_or_else(|e| e.into_inner());
-            let torrent = running.as_ref().and_then(|running| running.session.get(TorrentIdOrHash::Hash(id)));
-            torrent.is_some_and(|torrent| is_lost(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner())))
-        });
-        if lost {
+        if self.id(key).is_some_and(|id| self.has_lost(id)) {
             self.forget(key);
             self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), link.to_string());
         }
@@ -457,8 +463,7 @@ impl Client for Own {
             })
         });
         match found {
-            Some(torrent) if is_lost(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner())) => None,
-            Some(torrent) => Some(progress_of(&torrent)),
+            Some(torrent) => Some(progress_of(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner()))),
             // Asked for, and its description has yet to arrive from others.
             None => asked.then_some(waiting),
         }
@@ -473,12 +478,11 @@ impl Client for Own {
             let Some(running) = running.as_ref() else { continue };
             all.extend(running.session.with_torrents(|torrents| {
                 torrents
-                    .filter(|(_, torrent)| !is_lost(torrent, &arrived))
                     .map(|(_, torrent)| {
                         // By what the store asked for it as, where that was not its own hash.
                         let own = torrent.info_hash();
                         let key = asked.iter().find(|(_, id)| **id == Some(own)).map(|(key, _)| key.clone());
-                        (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent))
+                        (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent, &arrived))
                         // (not shown)
                     })
                     .collect::<Vec<_>>()
@@ -525,6 +529,12 @@ impl Client for Own {
             if let (Some(id), Some(running)) = (id, running.as_ref()) {
                 let _ = running.runtime.block_on(running.session.delete(TorrentIdOrHash::Hash(id), false));
             }
+        }
+        // (A page that was asking for it at that very moment was told that it is there.)
+        if id.is_some() {
+            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.retain(|_, of| *of != id);
+            keep_pages(&self.notes, &asked);
         }
     }
 
@@ -643,7 +653,7 @@ fn is_lost(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::HashS
 }
 
 /// How far one torrent is, with its figures and its files.
-fn progress_of(torrent: &librqbit::ManagedTorrent) -> Progress {
+fn progress_of(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::HashSet<String>) -> Progress {
     let stats = torrent.stats();
     let name = torrent.name().unwrap_or_default();
     let folder = torrent.output_folder().to_path_buf();
@@ -661,6 +671,7 @@ fn progress_of(torrent: &librqbit::ManagedTorrent) -> Progress {
         })
         .unwrap_or_default();
     let hash = torrent.info_hash().as_string();
+    let lost = is_lost(torrent, arrived);
     Progress {
         size: stats.total_bytes,
         speed,
@@ -673,9 +684,9 @@ fn progress_of(torrent: &librqbit::ManagedTorrent) -> Progress {
         },
         finished: stats.finished,
         path: path.to_string_lossy().into_owned(),
-        trouble: stats.error.is_some(),
+        trouble: stats.error.is_some() || lost,
         checking,
-        waiting: !checking && (stats.total_bytes == 0 || (stats.progress_bytes == 0 && stats.live.is_none())),
+        waiting: !checking && !lost && (stats.total_bytes == 0 || (stats.progress_bytes == 0 && stats.live.is_none())),
         name,
         files,
         hash,
@@ -923,12 +934,21 @@ mod tests {
         again.first_peers = vec![(std::net::Ipv4Addr::LOCALHOST, port).into()];
         again.resume();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while let Some(progress) = again.progress("recipe:harbor") {
-            assert!(!progress.finished, "an empty file is not what arrived");
-            assert!(std::time::Instant::now() < deadline, "never known to be lost: {progress:?}");
+        loop {
+            let now = again.progress("recipe:harbor").expect("it stays on the list");
+            assert!(!now.finished, "an empty file is not what arrived");
+            if now.trouble && !now.waiting {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "never known to be lost: {now:?}");
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(again.all().is_empty());
+        assert!(again.all()[0].1.trouble);
+        // Shared or not, nothing of it is fetched before it is asked for.
+        again.set_sharing("recipe:harbor", true).unwrap();
+        let id = again.id("recipe:harbor").unwrap();
+        assert!(again.found_in(false, id) && !again.found_in(true, id));
+        again.set_sharing("recipe:harbor", false).unwrap();
         again.add("recipe:harbor", &magnet).unwrap();
         let back = (0..100).any(|_| {
             std::thread::sleep(Duration::from_millis(100));
