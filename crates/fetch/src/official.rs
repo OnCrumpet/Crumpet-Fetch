@@ -14,12 +14,17 @@
 //! own hash, which the file must have. Which images then match their makers'
 //! checksums once downloaded is `crate::torrent`'s affair.
 //!
-//! [Run against the five makers' real pages on 2026-12-15: the tests here read
-//! copies of them. The makers' signatures over their checksum lists are not
-//! checked here.]
+//! Debian, Ubuntu and Kali sign their checksum lists, and that is checked against the
+//! keys kept here (`openpgp`). A list that carries such a signature and is not what was
+//! signed is not used. One whose signature cannot be had is, as before, and said to match
+//! the maker's checksum without "signed".
+//!
+//! [Run against the five makers' real pages on 2026-12-15, and the three signatures on
+//! 2027-01-01: the tests here read copies of them. Fedora's and Arch's are not checked.]
 
 use crate::error::{Error, Result};
 use crate::http::Http;
+use crate::openpgp::{self, Key, Said};
 use crate::platform::Arch;
 use crate::torrent::Torrent;
 use serde::Deserialize;
@@ -35,6 +40,9 @@ pub struct Publisher {
     /// Its own page about its torrents, for the person to see where they came from.
     pub page: &'static str,
     pub how: How,
+    /// Where its checksum list's signature is (what its address ends in beside the list's
+    /// own), and the key that made it. None where the list is not signed, or is not checked.
+    pub signed: Option<(&'static str, &'static Key)>,
     /// What names the images most people want, in that order, to list them first
     /// ("Workstation" of Fedora's two dozen): the rest follow as the maker lists them.
     pub first: &'static [&'static str],
@@ -106,6 +114,47 @@ fn fedora_arch(arch: Arch) -> Option<&'static str> {
     }
 }
 
+/// The keys these makers sign their checksum lists with, each taken from a key server and
+/// held against the fingerprint on the maker's own page, 2027-01-01. Fedora's changes with
+/// every release and Arch signs its image and not its list: neither is checked.
+///
+/// <https://www.debian.org/CD/verify>
+pub const DEBIAN_KEY: Key = Key {
+    fingerprint: "DF9B9C49EAA9298432589D76DA87E80D6294BE9B", // (not shown)
+    // (not shown)
+    body: "BE0kXpEBEADotFhQLHYo3KgoGE+Rr9wVEms+iQMIrUiYy0H66iGz8L8nw7D5X4wuvpx9OFG2rhEK1wQQYWpPeG26eYDXKJsGpWh1\
+           +GbQGp7xVb+kPQYZEUf0tCwi4nBE8gfufMaJF9u+p0oaVq0UohaZ5O7/Qj8NfWa+1v7xEq/p+LeO0OVB68SLlr4hrUCeHAYRiE70\
+           7mocjZA7CGCRiY3hFGUVVGfkWYXd7d9J1vnfOJTXgEXbmtR/08NR1sUq+oq45dYea29VcS0Jq8tu8SF4eZvdYfp9Mf5/pB1yyjPc\
+           1M2xraoIWx9lmbrgm7+Ws4bUhf8wQHFzb5MzL45ta59PGtercUmdMgYlouZMSU0DxJ/ochA4/XU2dDYwh7TX1zhkJonBoRW0Jkdu\
+           3SyGoYnsSiEYzYpjzDLwt5HVo4w/RmC9ustZYajRulacvcRLkpOe/QJAlJsjHjtDAcZBkWc9eNiHnqMX8z5YB3VSYB6LSHh8RCb/\
+           NQq2gnIlRZAjPZ5ZeQAADexBKpaMqxVP3YLKR2bQX1uoNa1kfWwXEQzMhHy9gWfTAWzmCWw/UjS80eObjrTZ+mR02yRMqoy1lPcv\
+           iE1gd4qHUQTydESmKNeY/z7DRrJX/Oh6oxeL7rLk+/eCftDDUwI07FIas1FXM43JquRVri7hKStpm5o52pSrvr2IKJqLBwARAQAB",
+};
+/// <https://ubuntu.com/tutorials/how-to-verify-ubuntu>
+pub const UBUNTU_KEY: Key = Key {
+    fingerprint: "843938DF228D22F7B3742BC0D94AA3F0EFE21092", // (not shown)
+    // (not shown)
+    body: "BE+tjmgBEAC7pKK78t89DW7mvMoSgiScLfPNF8/TSF380is0hFRL3dOmcXEfNsX26jtv8bdvvtkElB1fPwOntmqSAsrLOuURVQ6G\
+           SxH7IDU5QFfaTIsudtLR5YTlC3ZuOTOb1HWEK26fDRXuIWjhFDXJH3KLv+rSrq0+x7ZtH++CHq5XJWk7VUh/wWcGxZefs7+1HTiv\
+           ymhjXCOwQvqblzZ5MAec9i4QIXxkqX1HY7ryxGVdjj9lApOnoU5EcSYr08cm7xQEgrdDLAZFQxDYBLDuV6E6jKEfAfwZINSEe4Oc\
+           m82vtCF5K0HiwhFU09ky2yogbMuTTi2f8ibN8SbbhZDJlDPd2ZkkpsKNfIALmOiPhHGvXGmtg6FdzRUOSGirSm8tcakpS+d0/IEl\
+           bD453sksxg6s3cTs7Q+PudaccyQ0BqatMnzmfxCVOotT65kVnmz2P+4Q0gRSQ/Zi9Inz+OrzWxtn6/Tdw+FMUwvBccxW1r88k6uV\
+           Lz23jW/8jOuwnUp4JKmZta/U2UZKTyPyrvTYhp/zK332BEnxiRY4ZfQjA4Iwlw00l4pYBDLLc6TFJtLbDv859UCisXa8MtWYWrlM\
+           3YfGFs9k1WemML8u79g2DK8g3VPkD94Q5anqufEGm74K/keOmss8cQoBX9VPFMpS1mFCT+2UdGP0UvMlADct0aFnAwtb9QARAQAB",
+};
+/// <https://www.kali.org/blog/new-kali-archive-signing-key/>
+pub const KALI_KEY: Key = Key {
+    fingerprint: "827C8569F2518CC677FECA1AED65462EC8D5E4C5", // (not shown)
+    // (not shown)
+    body: "BGgBJJUBEADlMTZVDCjrSXIAuYfL3VZt8OoplUdw3mSPlhIjZQmIo2sdzvAFEMSCQ+vWeD4VqV9tBtiVx6j8VSfyW18YHHAkvajW\
+           DRg5hPLf80wGxrtXYu+vj3Ri5dOMhrl9fHKIifPOoV3pFTtOk0dB9lkcmtNzjWgwOJduLbjjraE1BBKqc0uaXDCaRJnPYkQuJQcZ\
+           xmZVFAo9NP7KSAL1zMvutAd0R3WeMaWpT22nGa3rJj4kj25zV6KnqGnv5kQaY2cTlQHnp6EbiLe5sCE7zIOp5CjwIJhyCyn4zT8K\
+           qGB8Sw8PEi9mYlSYwbGzzfAAbBk7Y8xbmvRrkrHzU74jH0iMK566QVu2yl3Dz0hrlliV6vGn2ZWu7qmhlwXSb+q4u46tDbFjdUjY\
+           JG2upx5vOm5SewD9snLB4YN2e2qDeQgY16AfpkJa51+uPwTeDCbfuQu3irLWcGRZgpOBgsxqCtpZBmF6ED7L8tntoyjZ9WeB8FnT\
+           cv7hx5J1IPCO4K5TvW0SX6ZKp1Jusbkn5hrrFTjOJHhIDVdioM/wYDKkqJ9e25oGAqPkJYRYeuonU1teK+EOLM7ZIbalhukrw0bg\
+           Yl9UJRxQMLEhZzoiiCLLiv3oWHAQGFclP+1EzXgbLBviFAU4+DMXfhA6vy8BmS9oTpleS1p3/EOwf2rX/yt4qF7IW9ZXuQARAQAB",
+};
+
 /// The makers whose torrents are listed. [Others publish torrents too (the
 /// catalogue in the maintainer's notes): these five first, as the maintainer chose,
 /// 2026-12-14.]
@@ -115,6 +164,7 @@ pub const PUBLISHERS: &[Publisher] = &[
         words: &["debian"],
         page: "https://www.debian.org/CD/torrent-cd/",
         how: How::Summed(debian_folders),
+        signed: Some((".sign", &DEBIAN_KEY)),                         // (not shown)
         first: &["debian-1", "-netinst", "-DVD-1", "-gnome", "-kde"], // (not shown)
     },
     Publisher {
@@ -122,13 +172,15 @@ pub const PUBLISHERS: &[Publisher] = &[
         words: &["ubuntu"],
         page: "https://ubuntu.com/download/alternative-downloads",
         how: How::Releases { index: "https://releases.ubuntu.com/", folder: ubuntu_folder },
-        first: &["-desktop-"], // (not shown)
+        signed: Some((".gpg", &UBUNTU_KEY)), // (not shown)
+        first: &["-desktop-"],               // (not shown)
     },
     Publisher {
         name: "Fedora", // (not shown)
         words: &["fedora"],
         page: "https://fedoraproject.org/torrents/",
         how: How::Index("https://torrent.fedoraproject.org/torrents/"),
+        signed: None,
         first: &["-Workstation-", "-KDE-Desktop-", "-Server-", "-Silverblue-", "-Kinoite-"], // (not shown)
     },
     Publisher {
@@ -136,6 +188,7 @@ pub const PUBLISHERS: &[Publisher] = &[
         words: &["arch linux", "archlinux"], // (not shown)
         page: "https://archlinux.org/download/",
         how: How::Json { list: "https://archlinux.org/releng/releases/json/", site: "https://archlinux.org" },
+        signed: None,
         first: &[],
     },
     Publisher {
@@ -143,6 +196,7 @@ pub const PUBLISHERS: &[Publisher] = &[
         words: &["kali", "kali linux"], // (not shown)
         page: "https://www.kali.org/get-kali/",
         how: How::Summed(kali_folders),
+        signed: Some((".gpg", &KALI_KEY)), // (not shown)
         first: &["-installer-amd64", "-installer-arm64", "-live-amd64", "-live-arm64"], // (not shown)
     },
 ];
@@ -182,6 +236,8 @@ pub struct Listed {
     /// one, by the image's name: what the download is checked against once it is
     /// here (see `check`).
     pub image_sums: Vec<(String, String)>,
+    /// The list that gives them is signed by its maker (see `Publisher::signed`).
+    pub signed: bool,
 }
 
 /// The files a web server's index of a folder links to that end in `ending`: the
@@ -245,6 +301,7 @@ pub fn summed(folder: &str, index: &str, list: &str, arch: Option<&str>) -> Vec<
                 size: None,
                 published: None,
                 image_sums: sums.iter().filter(|(listed, _)| *listed == image).cloned().collect(),
+                signed: false,
                 name: image,
             })
         })
@@ -306,6 +363,7 @@ pub fn of_release(folder: &str, index: &str, list: &str) -> Vec<Listed> {
                 size: None,
                 published: None,
                 image_sums: sums.iter().filter(|(listed, _)| *listed == image).cloned().collect(),
+                signed: false,
                 name: image,
             }
         })
@@ -337,6 +395,7 @@ pub fn of_index(base: &str, index: &str, arch: &str) -> Vec<Listed> {
             published: None,
             // (Fedora's checksum list comes inside each torrent: see `check`.)
             image_sums: Vec::new(),
+            signed: false,
         })
         .collect()
 }
@@ -392,11 +451,26 @@ pub fn of_json(site: &str, list: &str) -> Result<Vec<Listed>> {
                     .map(|sum| (torrent.file_name.clone(), sum.to_ascii_lowercase()))
                     .into_iter()
                     .collect(),
+                signed: false,
                 name: torrent.file_name,
             })
         })
         .into_iter()
         .collect())
+}
+
+/// Is a checksum list its maker's, by the signature beside it? `Some(true)` where its key
+/// signed it, `Some(false)` where that is not known (the list is then as good as the server
+/// it came from), and `None` where it carries that maker's signature and is not what was
+/// signed: nothing of it is offered then.
+fn vouched(http: &dyn Http, publisher: &Publisher, address: &str, list: &str) -> Option<bool> {
+    let Some((ending, key)) = publisher.signed else { return Some(false) };
+    let Ok(signature) = http.get(&format!("{address}{ending}")) else { return Some(false) };
+    match openpgp::check(key, list.as_bytes(), &signature) {
+        Said::Signed => Some(true),
+        Said::Nothing => Some(false),
+        Said::Wrong => None,
+    }
 }
 
 /// What a maker lists for this processor, read from its own pages.
@@ -407,7 +481,9 @@ pub fn list(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<Vec<Li
             for folder in folders(arch) {
                 let sums = format!("{folder}SHA256SUMS"); // (not shown)
                 let (Ok(index), Ok(list)) = (http.get(&folder), http.get(&sums)) else { continue };
-                found.extend(summed(&folder, &index, &list, debian_arch(arch)));
+                let Some(signed) = vouched(http, publisher, &sums, &list) else { continue };
+                let listed = summed(&folder, &index, &list, debian_arch(arch));
+                found.extend(listed.into_iter().map(|one| Listed { signed, ..one }));
             }
         }
         How::Releases { index, folder } => {
@@ -416,7 +492,8 @@ pub fn list(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<Vec<Li
                 let Some(folder) = folder(&release, arch) else { continue };
                 let sums = format!("{folder}SHA256SUMS"); // (not shown)
                 let (Ok(index), Ok(list)) = (http.get(&folder), http.get(&sums)) else { continue };
-                found.extend(of_release(&folder, &index, &list));
+                let Some(signed) = vouched(http, publisher, &sums, &list) else { continue };
+                found.extend(of_release(&folder, &index, &list).into_iter().map(|one| Listed { signed, ..one }));
             }
         }
         How::Index(base) => {
@@ -473,7 +550,41 @@ pub fn read(http: &dyn Http, publisher: &Publisher, listed: &Listed, folder: &Pa
     }
     torrent.published = listed.published;
     torrent.sums = listed.image_sums.clone();
+    torrent.signed = listed.signed;
     Ok(torrent)
+}
+
+/// The maker's own torrent with this hash, where a system called `name` ("Fedora
+/// Workstation") was fetched from a page that is not the maker's list (a recipe's): with
+/// what it is to be checked against. None where none of these makers lists it now.
+pub fn known(
+    http: &dyn Http,
+    name: &str,
+    torrent: &Torrent,
+    publishers: &[Publisher],
+    arch: Arch,
+    folder: &Path,
+) -> Option<Torrent> {
+    let base = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
+    for publisher in named_in(name, publishers) {
+        for listed in list(http, publisher, arch).unwrap_or_default() {
+            // (Its file is only read where it can be the one: Fedora lists two dozen.)
+            let named = listed.name == torrent.name
+                || torrent.files.iter().any(|(path, _)| {
+                    let file = base(path);
+                    file == listed.name || listed.image_sums.iter().any(|(image, _)| *image == file)
+                });
+            if !named {
+                continue;
+            }
+            if let Ok(found) = read(http, publisher, &listed, folder) {
+                if found.hash.eq_ignore_ascii_case(&torrent.hash) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// What a maker's own torrent brought, against the checksums its maker published,
@@ -482,7 +593,8 @@ pub fn read(http: &dyn Http, publisher: &Publisher, listed: &Listed, folder: &Pa
 /// where there is nothing to check against or a file is not there to check. Each
 /// sum is the maker's list's (`Torrent::sums`), else the checksum list the torrent
 /// brought beside its image (Fedora's `-CHECKSUM`), which its maker made with it.
-/// [The makers' signatures over those lists are not checked.]
+/// Whether the list itself was signed by its maker is `Torrent::signed`. [Not for the one
+/// a torrent brought.]
 pub fn check(torrent: &Torrent, place: &Path) -> Option<&'static str> {
     use crate::torrent::{DIFFERS, MATCHES};
     let single = place.is_file();

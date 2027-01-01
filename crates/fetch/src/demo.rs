@@ -1223,7 +1223,7 @@ pub struct PretendTorrents {
 
 /// Where a pretend download "arrived" and what it brought, by what the store
 /// knows the torrent by: for a trial of what happens after a download, with real
-/// files a test puts there. Without one, a made-up place is said.
+/// files a test puts there. Without one, or with an empty place, a made-up one is said.
 pub fn pretend_arrival(key: &str, place: &str, files: &[(String, u64)]) {
     ARRIVALS.lock().unwrap().insert(key.to_string(), (place.to_string(), files.to_vec()));
 }
@@ -1231,6 +1231,28 @@ pub fn pretend_arrival(key: &str, place: &str, files: &[(String, u64)]) {
 type Arrival = (String, Vec<(String, u64)>);
 static ARRIVALS: std::sync::Mutex<std::collections::BTreeMap<String, Arrival>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// A download that "arrived" (see `pretend_arrival`), all of it.
+fn arrival(key: &str) -> Option<crate::torrent::Progress> {
+    let (place, files) = ARRIVALS.lock().unwrap().get(key).cloned().filter(|(place, _)| !place.is_empty())?;
+    let of_harbor = HARBOR_IMAGES.iter().find(|(image, _)| files.iter().any(|(file, _)| file == image));
+    Some(crate::torrent::Progress {
+        done: 1.0,
+        finished: true,
+        path: place,
+        name: "A torrent".to_string(),
+        hash: match (key.strip_prefix("torrent:"), of_harbor) {
+            // (not shown)
+            (Some(hash), _) => hash.to_string(),
+            // (Harbor Linux's image comes by the very torrent its maker lists.)
+            (None, Some((image, size))) => crate::torrent::from_file(&harbor_torrent(image, *size)).ok()?.hash,
+            // A made-up one for a torrent an app's page offered.
+            (None, None) => format!("{:040x}", key.bytes().map(u128::from).sum::<u128>()),
+        },
+        files,
+        ..Default::default()
+    })
+}
 
 impl crate::torrent::Client for PretendTorrents {
     fn pretends(&self) -> bool {
@@ -1252,22 +1274,8 @@ impl crate::torrent::Client for PretendTorrents {
         let mut taken = self.taken.lock().unwrap();
         let (_, asked) = taken.iter_mut().find(|(known, _)| known == key)?;
         *asked += 1;
-        if let Some((place, files)) = ARRIVALS.lock().unwrap().get(key).cloned() {
-            let name = "A torrent".to_string();
-            return Some(crate::torrent::Progress {
-                done: 1.0,
-                finished: true,
-                path: place,
-                name,
-                files,
-                // A page's own, or a made-up one for a torrent an app's page offered.
-                hash: match key.strip_prefix("torrent:") {
-                    // (not shown)
-                    Some(hash) => hash.to_string(),
-                    None => format!("{:040x}", key.bytes().map(u128::from).sum::<u128>()),
-                },
-                ..Default::default()
-            });
+        if let Some(arrived) = arrival(key) {
+            return Some(arrived);
         }
         Some(crate::torrent::Progress {
             done: if *asked > 1 { 1.0 } else { 0.5 },
@@ -1294,6 +1302,9 @@ impl crate::torrent::Client for PretendTorrents {
         taken
             .into_iter()
             .map(|(key, asked)| {
+                if let Some(arrived) = arrival(&key).filter(|_| asked > 0) {
+                    return (key, arrived);
+                }
                 let progress = crate::torrent::Progress {
                     done: if asked > 1 { 1.0 } else { 0.5 },
                     finished: asked > 1,
@@ -1334,6 +1345,7 @@ pub const PUBLISHERS: &[crate::official::Publisher] = &[crate::official::Publish
     words: &["harbor linux"],
     page: "https://harbor-linux.example/torrents/",
     how: crate::official::How::Summed(harbor_folders),
+    signed: None,
     first: &["-netinst"], // (not shown)
 }];
 
@@ -1635,6 +1647,14 @@ impl Http for DemoHttp {
                   "homepage": "https://bramble.example/", "hosts": ["bramble.example"],
                   "version": { "page": "https://bramble.example/download", "find": "Bramble ([0-9.]+) for Linux" },
                   "files": [ { "url": "https://dl.bramble.example/bramble_{version}_amd64.deb" } ] },
+                // An operating system given away by its maker, whose torrents are also listed
+                // (see `PUBLISHERS`).
+                { "format": 2, "id": "harbor-desktop", "name": "Harbor Linux Desktop", "author": "Harbor Linux",
+                  "summary": "The Harbor Linux operating system, as an image to install from.",
+                  "category": "Operating systems",
+                  "homepage": "https://harbor-linux.example/", "hosts": ["harbor-linux.example"],
+                  "version": { "page": "https://harbor-linux.example/download", "find": "Harbor Linux ([0-9.]+) is here" },
+                  "files": [ { "url": format!("{HARBOR}amd64/harbor-linux-{{version}}-amd64-desktop.iso.torrent") } ] },
             ] })
             .to_string());
         }
@@ -1656,6 +1676,9 @@ impl Http for DemoHttp {
                 <enclosure url=\"https://dl.larkspur.example/Larkspur-5.0.0.zip\" length=\"52428800\" \
                 sparkle:edSignature=\"c2ln\"/></item>";
             return Ok(one.replacen("<channel>", newer, 1));
+        }
+        if url == "https://harbor-linux.example/download" {
+            return Ok("<h1>Harbor Linux 3.1 is here</h1>".to_string());
         }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());

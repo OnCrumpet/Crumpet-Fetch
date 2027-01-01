@@ -185,12 +185,14 @@ fn a_torrent_is_read_only_where_it_is_what_its_makers_list_says() {
         size: None,
         published: None,
         image_sums: vec![("Demo file".to_string(), "a".repeat(64))],
+        signed: true,
     };
     let torrent = read(&web, &PUBLISHERS[0], &listed, &folder).unwrap();
     assert_eq!((torrent.official.as_str(), torrent.site.as_str()), ("Debian", "Debian"));
     assert_eq!((torrent.file.as_str(), torrent.file_sha256.as_str()), (address, sum.as_str()));
     assert_eq!((torrent.name.as_str(), torrent.size), ("Demo file", 300));
     assert_eq!(torrent.sums, [("Demo file".to_string(), "a".repeat(64))]);
+    assert!(torrent.signed);
     // Another file at that address than the one listed, or another torrent than the
     // hash the list gives, is refused.
     let wrong = Listed { sha256: Some("0".repeat(64)), ..listed.clone() };
@@ -282,5 +284,59 @@ fn what_arrived_is_checked_against_what_its_maker_published() {
     assert_eq!(check(&fedora, &folder.join("Fedora")), Some(MATCHES));
     std::fs::write(folder.join("Fedora/Fedora-45.iso"), b"another").unwrap();
     assert_eq!(check(&fedora, &folder), Some(DIFFERS));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Debian's list beside its signature is its own; changed by one digit it is not used at
+/// all; and without the signature it is as good as its server, and not said to be signed.
+#[test]
+fn a_list_that_is_not_what_its_maker_signed_is_not_used() {
+    const SIGN: &str = include_str!("../../tests/fixtures/official/debian-bt-cd-SHA256SUMS.sign");
+    let folder = "https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/";
+    let pages = |sums: &str, sign: Option<&str>| {
+        let mut pages = vec![
+            (folder.to_string(), DEBIAN_CD.as_bytes().to_vec()),
+            (format!("{folder}SHA256SUMS"), sums.as_bytes().to_vec()),
+        ];
+        pages.extend(sign.map(|sign| (format!("{folder}SHA256SUMS.sign"), sign.as_bytes().to_vec())));
+        list(&Pages(pages), &PUBLISHERS[0], Arch::X86_64).unwrap()
+    };
+    let signed = pages(DEBIAN_CD_SUMS, Some(SIGN));
+    assert!(signed.len() == 3 && signed.iter().all(|one| one.signed));
+    let without = pages(DEBIAN_CD_SUMS, None);
+    assert!(without.len() == 3 && without.iter().all(|one| !one.signed));
+    let changed = DEBIAN_CD_SUMS.replacen("3770", "3771", 1);
+    assert!(pages(&changed, Some(SIGN)).is_empty());
+}
+
+/// A system fetched from its recipe's page is the maker's own torrent where the maker's
+/// list has the very same one, and only then.
+#[test]
+fn a_torrent_from_a_recipe_is_known_by_its_makers_list() {
+    use sha2::{Digest, Sha256};
+    let folder = std::env::temp_dir().join(format!("crumpet-official-known-{}", std::process::id()));
+    let file_sum = crate::http::hex(&Sha256::digest(TORRENT));
+    let (base, image) = ("https://cdimage.kali.org/current/", "kali-linux-2026.3-live-amd64.iso");
+    let web = Pages(vec![
+        (base.to_string(), format!(r#"<a href="{image}.torrent">x</a>"#).into_bytes()),
+        (
+            format!("{base}SHA256SUMS"),
+            format!("{file_sum}  {image}.torrent\n{}  {image}\n", "a".repeat(64)).into_bytes(),
+        ),
+        (format!("{base}{image}.torrent"), TORRENT.to_vec()),
+    ]);
+    let mut mine = Torrent {
+        hash: crate::torrent::from_file(TORRENT).unwrap().hash,
+        name: image.into(),
+        files: vec![(image.into(), 300)],
+        ..Torrent::default()
+    };
+    let ask = |torrent: &Torrent, name: &str| known(&web, name, torrent, PUBLISHERS, Arch::X86_64, &folder);
+    let found = ask(&mine, "Kali Linux").unwrap();
+    assert_eq!((found.official.as_str(), found.signed), ("Kali Linux", false));
+    assert_eq!(found.sums, [(image.to_string(), "a".repeat(64))]);
+    assert!(ask(&mine, "Linux Mint").is_none());
+    mine.hash = "0".repeat(40);
+    assert!(ask(&mine, "Kali Linux").is_none(), "another torrent of the same name");
     let _ = std::fs::remove_dir_all(&folder);
 }

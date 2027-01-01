@@ -62,6 +62,9 @@ pub struct Torrent {
     /// the file's name ("debian-13.8.0-amd64-netinst.iso"), from its list of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sums: Vec<(String, String)>,
+    /// The list those are from was signed by its maker (see `official`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub signed: bool,
     /// What its files were found to be once all of it was here (see
     /// `official::check`): `MATCHES`, `DIFFERS`, or empty where nothing was checked.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -374,6 +377,10 @@ pub fn remember(torrent: Torrent) {
             }
             if old.sums.is_empty() {
                 old.sums = torrent.sums.clone();
+            }
+            // (Only for the very sums that were signed.)
+            if old.sums == torrent.sums {
+                old.signed |= torrent.signed && !torrent.sums.is_empty();
             }
             if old.checked.is_empty() {
                 old.checked = torrent.checked.clone();
