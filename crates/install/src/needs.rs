@@ -231,7 +231,7 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
                 ..First::default()
             })
         }
-        Action::WindowsApp | Action::AmazonGame => python(crate::winrun::lacks_python(dirs)),
+        Action::WindowsApp => python(crate::winrun::lacks_python(dirs)),
         // (Its build for Linux needs none.)
         Action::GogGame if for_windows(&option.asset.url) => python(crate::winrun::lacks_python(dirs)),
         // (Legendary, which fetches it, is a Python program of its own.)
@@ -439,24 +439,23 @@ mod tests {
         let all = |dirs: &Dirs, platform: &Platform| {
             [
                 asked(dirs, platform, Action::WindowsApp, ""),
-                asked(dirs, platform, Action::AmazonGame, ""),
                 asked(dirs, platform, Action::EpicGame, ""),
                 asked(dirs, platform, Action::GogGame, &gog("windows")),
                 asked(dirs, platform, Action::GogGame, &gog("linux")),
             ]
         };
         let python = || Some("apt:python3".to_string());
-        assert_eq!(all(&dirs, &linux), [python(), python(), python(), python(), None]);
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), None]);
         assert!(all(&dirs, &Platform::preset("windows-x64").unwrap()).iter().all(Option::is_none));
         // The store's own copy of what runs them is a Python program too; a system's own is
         // that system's to keep whole, but what fetches Epic's games is not.
         let own = dirs.applications.join("Windows/.runner");
         std::fs::create_dir_all(&own).unwrap();
         crate::test_program::a_program(&own.join("umu-run"), "#!/usr/bin/env python3\n");
-        assert_eq!(all(&dirs, &linux), [python(), python(), python(), python(), None]);
+        assert_eq!(all(&dirs, &linux), [python(), python(), python(), None]);
         std::fs::remove_dir_all(&own).unwrap();
         crate::test_program::a_program(&dirs.programs[0].join("umu-run"), "#!/usr/bin/env python3\n");
-        assert_eq!(all(&dirs, &linux), [None, None, python(), None, None]);
+        assert_eq!(all(&dirs, &linux), [None, python(), None, None]);
         std::fs::write(dirs.programs[0].join("python3"), "").unwrap();
         assert!(all(&dirs, &linux).iter().all(Option::is_none));
         dirs.programs.clear();

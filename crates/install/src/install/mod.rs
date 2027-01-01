@@ -501,9 +501,6 @@ fn execute_step(
     if plan.action == Action::OpenLauncher {
         return launcher::carry_out(dirs, asset);
     }
-    if plan.action == Action::AmazonGame {
-        return amazon::carry_out(http, dirs, asset, progress);
-    }
 
     if plan.action == Action::Torrent {
         // Only ever a magnet link this store wrote out itself (see `torrent`).
@@ -1065,7 +1062,6 @@ fn execute_step(
         | Action::Torrent
         | Action::GogGame
         | Action::EpicGame
-        | Action::AmazonGame
         | Action::OpenLauncher
         | Action::AddOn
         | Action::Extension

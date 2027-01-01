@@ -1,6 +1,7 @@
 # Well-known apps on Google Play beside those of essentials.json: package name, then the app's name.
 # Google Play's own search is closed to programs, so a search there finds only these.
-# Each package's page was opened on 2026-12-24.
+# Each package's page was opened on 2026-12-24. (Audiobookshelf and PocketPal AI: their makers' own pages
+# on GitHub name the package, read on 2026-12-31.)
 com.futuremark.dmandroid.application 3DMark
 com.accuweather.android AccuWeather
 com.adobe.reader Adobe Acrobat Reader
@@ -18,6 +19,7 @@ de.danoeh.antennapod AntennaPod
 com.apple.atve.androidtv.appletv Apple TV
 com.asana.app Asana
 com.audible.application Audible
+com.audiobookshelf.app Audiobookshelf
 com.authy.authy Authy
 com.autodesk.autocadws AutoCAD
 com.avast.android.mobilesecurity Avast
@@ -126,6 +128,7 @@ com.philips.lighting.hue2 Philips Hue
 com.picsart.studio Picsart
 tv.plex.labs.plexamp Plexamp
 au.com.shiftyjelly.pocketcasts Pocket Casts
+com.pocketpalai PocketPal AI
 com.nianticlabs.pokemongo Pokémon GO
 com.privateinternetaccess.android Private Internet Access
 proton.android.pass Proton Pass
