@@ -43,6 +43,18 @@ fn who_keeps_what_an_install_puts_on_the_device() {
     assert_eq!(keeper(&Action::PlaceAppImage), Keeper::Library);
 }
 
+/// The person may close Google Play without installing: nothing is in the library then.
+#[test]
+fn an_app_from_google_play_is_the_librarys_once_it_has_come() {
+    let came = placed("/home/me/Applications/Android/org.example.mines/run.sh");
+    let not_yet = Outcome { file: None, store_managed: false, ..came.clone() };
+    for action in [Action::GooglePlay, Action::SetUpGooglePlay] {
+        assert_eq!(keeper_after(&action, SourceKind::GooglePlay, &came), Keeper::Library);
+        assert_eq!(keeper_after(&action, SourceKind::GooglePlay, &not_yet), Keeper::Nobody);
+    }
+    assert_eq!(keeper_after(&Action::RunCommand, SourceKind::Scoop, &came), Keeper::Library, "as before");
+}
+
 /// It is Jan's own entry that opens it, and there is nothing of the model in the menu.
 #[test]
 fn an_ai_model_gets_no_menu_entry_and_takes_the_place_of_the_one_before() {

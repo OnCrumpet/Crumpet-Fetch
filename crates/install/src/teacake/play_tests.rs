@@ -1,4 +1,4 @@
-use super::play::{get_within, here_with, kept_from_play, set_up_with, With};
+use super::play::{get_within, here_with, kept_from_play, microg_with, set_up_with, MicroG, With};
 use super::tests::*;
 use super::*;
 use crumpet_fetch::teacake::PlayHere;
@@ -81,6 +81,9 @@ fn one_that_comes_later_is_found_later() {
     let came = kept_from_play(&trial.dirs);
     assert_eq!(came.iter().map(|came| came.id.as_str()).collect::<Vec<_>>(), [ID], "only what was asked for here");
     assert!(came[0].run.is_file());
+    let entry = came[0].entry(7);
+    assert_eq!((entry.id.as_str(), entry.name.as_str(), entry.installed_at), (ID, "Mines", 7));
+    assert!(entry.store_managed && is_launcher(Path::new(entry.path.as_ref().unwrap())), "opened and removed here");
 }
 
 /// Nobody was sent for anything: nothing is started to find that out.
@@ -150,4 +153,31 @@ fn microg_goes_into_the_engine_that_new_apps_go_to() {
     state(&trial, "not_added", "null");
     sets_up(&trial, With::MicroG).unwrap();
     assert!(trial.asked_whole().contains(&"--json setup droidloom --with microg --agreed".to_string()));
+}
+
+#[test]
+fn microg_is_offered_where_it_can_be_added() {
+    let trial = Trial::new("play-microg-here");
+    assert_eq!(microg_with(&trial.dirs, None, true), MicroG::NotOffered, "an older Teacake");
+    state(&trial, "no_droidloom", "null");
+    let has = |services: &str| {
+        let engine = format!(r#"{{"id":"{ENGINE}","installed":true,"services":{services}}}"#);
+        trial.says("engines.says", &format!(r#"{{"ok":true,"data":[{engine}]}}"#));
+        microg_with(&trial.dirs, None, true)
+    };
+    assert_eq!(has("null"), MicroG::CanBeAdded);
+    assert_eq!(has("\"microg\""), MicroG::Here);
+    assert_eq!(microg_with(&trial.dirs, None, false), MicroG::NotOffered, "apps are not kept apart here");
+    for program in DROIDLOOMS_PROGRAMS {
+        trial.says(&format!("bin/{program}"), "");
+    }
+    for (said, is) in [
+        ("not_added", MicroG::CanBeAdded),
+        ("microg", MicroG::Here),
+        ("ready", MicroG::NotOffered),
+        ("needs_new_storage", MicroG::NotOffered),
+    ] {
+        state(&trial, said, "null");
+        assert_eq!(microg_with(&trial.dirs, None, true), is, "{said}");
+    }
 }

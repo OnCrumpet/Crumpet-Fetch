@@ -21,6 +21,7 @@ use crate::install::{Dirs, ForApp};
 use crate::side_program;
 use crumpet_fetch::error::{Error, Result};
 use crumpet_fetch::http::Http;
+use crumpet_fetch::library::InstalledApp;
 use crumpet_fetch::platform::Arch;
 use crumpet_fetch::teacake::{PlayHere, Release};
 use crumpet_fetch::told::{Action, Told};
@@ -31,6 +32,9 @@ use std::time::{Duration, Instant};
 /// this one, and a large game takes longer anyway: it is found later (see [`kept_from_play`]).
 const WAITS: Duration = Duration::from_secs(180);
 const LOOKS_EVERY: Duration = Duration::from_secs(2);
+
+/// How the library says such an app was installed: as its page does.
+const HOW: &str = "Installed by its store";
 
 /// The first version of Teacake that knows of Google Play.
 const KNOWS_PLAY: &str = "0.2.0";
@@ -93,6 +97,40 @@ pub enum With {
     /// The open-source stand-in, which has no store. In Droidloom where that is here, else
     /// in Teacake's own engine, which takes it at any time and without a password.
     MicroG,
+}
+
+/// What is known of microG here: whether the Android that new apps go to has it, or could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MicroG {
+    /// Nothing to offer: this Teacake knows nothing of it, or Android here cannot take it in.
+    #[default]
+    NotOffered,
+    CanBeAdded,
+    Here,
+}
+
+/// Costs two starts of Teacake at most, and never starts Android.
+pub fn microg_here(dirs: &Dirs) -> MicroG {
+    microg_with(dirs, release(), crumpet_fetch::teacake::keeps_apart())
+}
+
+pub(super) fn microg_with(dirs: &Dirs, release: Option<Release>, apart: bool) -> MicroG {
+    let play = here_with(dirs, release, true);
+    if play == PlayHere::HasMicroG {
+        return MicroG::Here;
+    }
+    if droidloom_is_here(dirs) {
+        return if play == PlayHere::CanBeSetUp { MicroG::CanBeAdded } else { MicroG::NotOffered };
+    }
+    if play == PlayHere::Unknown || !apart {
+        return MicroG::NotOffered;
+    }
+    let engines = find_runner(dirs).and_then(|runner| ask(&runner, &["engines"], &mut || true).ok()?.ok());
+    let engines = engines.iter().filter_map(|said| said.as_array()).flatten();
+    match engines.filter(|engine| engine["id"] == ENGINE).any(|engine| engine["services"] == "microg") {
+        true => MicroG::Here,
+        false => MicroG::CanBeAdded,
+    }
 }
 
 /// Set Google Play or microG up. **Only after the person was told what comes and said yes:**
@@ -204,8 +242,29 @@ pub struct Came {
     /// The id it goes by here.
     pub id: String,
     pub package: String,
+    /// As Android names it.
+    pub name: String,
     /// What starts it.
     pub run: PathBuf,
+}
+
+impl Came {
+    /// What the library keeps of it, now that it is here. Google Play keeps it up to date, so
+    /// its version is not followed here.
+    pub fn entry(&self, now: u64) -> InstalledApp {
+        let mut entry = InstalledApp {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            version: "latest".to_string(), // (not shown)
+            label: HOW.to_string(),
+            file: "Google Play".to_string(),
+            installed_at: now,
+            store_managed: true,
+            ..Default::default()
+        };
+        entry.path = Some(self.run.display().to_string());
+        entry
+    }
 }
 
 /// Open an app's page in Google Play, and wait a while for the person to install it there.
@@ -294,8 +353,11 @@ fn look(dirs: &Dirs, runner: &Path) -> Result<Vec<Came>> {
             run if run.is_file() => run,
             _ => write_start(dirs, runner, &folder, Engine::Droidloom, &package, "")?,
         };
+        let name = listed.as_array().into_iter().flatten().find(|app| app["package"] == *package);
+        let name = name.and_then(|app| app["label"].as_str()).filter(|name| !name.is_empty());
+        let name = name.unwrap_or(&package).to_string();
         let _ = std::fs::remove_file(file.path());
-        came.push(Came { id, package, run });
+        came.push(Came { id, package, name, run });
     }
     Ok(came)
 }

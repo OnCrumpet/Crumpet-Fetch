@@ -143,7 +143,7 @@ impl Source for GooglePlay {
             downloads: None,
             notes: String::new(),
             assets: vec![Asset {
-                name: "Get it on Google Play".to_string(),
+                name: "Google Play".to_string(),
                 size: 0,
                 url: store_page(key),
                 digest: None,

@@ -49,6 +49,16 @@ pub fn keeper_of(action: &Action, source: crumpet_fetch::model::SourceKind) -> K
     }
 }
 
+/// The same, once it went through. An app from Google Play is the library's as soon as it has
+/// come; until then the person may still be looking at its page there.
+pub fn keeper_after(action: &Action, source: crumpet_fetch::model::SourceKind, outcome: &Outcome) -> Keeper {
+    match action {
+        Action::GooglePlay | Action::SetUpGooglePlay if outcome.file.is_some() => Keeper::Library,
+        Action::GooglePlay | Action::SetUpGooglePlay => Keeper::Nobody,
+        _ => keeper_of(action, source),
+    }
+}
+
 /// Something to do on disk, which needs what only the interface has (the store's own
 /// icon) or is best done where the result is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
