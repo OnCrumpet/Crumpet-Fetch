@@ -371,8 +371,12 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cel
         S::Launchers => cell(Plain, "By its launcher"),
         S::Web | S::XboxCloud => cell(Plain, "Always current"),
         S::Gog => cell(Mind, "You do it yourself"),
-        // (A game from Amazon gets none any more, which its page says.)
-        S::Torrent | S::Retro | S::Amazon => Cell::default(),
+        // (A game from Amazon gets none any more, which its page says. What the free-to-play
+        // list leads to brings its own new versions, each in its way.)
+        S::Torrent | S::Retro | S::Amazon | S::FreeToGame => Cell::default(),
+        // (Bought there and fetched by hand, where only its page can be opened.)
+        S::Itch if option.is_none_or(|option| option.plan.action == Action::OpenStore) => Cell::default(),
+        S::Itch => cell_with(Plain, by_us, "While you are signed in to itch.io"),
         // (Another model is another one to install.)
         S::HuggingFace => Cell::default(),
         _ => cell(Plain, by_us),
@@ -451,7 +455,11 @@ fn mark_versions(ids: &[Option<AppId>], cells: &mut [Cell]) {
         .zip(cells.iter())
         .map(|(id, cell)| {
             let mut app = AppSummary::new(id.clone()?, "");
-            app.version = Some(cell.text.clone()).filter(|version| !version.is_empty());
+            let version = match app.id.source {
+                SourceKind::Itch => crate::version::makers_number(&cell.text).unwrap_or_default(),
+                _ => &cell.text,
+            };
+            app.version = Some(version.to_string()).filter(|version| !version.is_empty());
             app.version.is_some().then_some(app)
         })
         .collect();
@@ -564,6 +572,21 @@ mod tests {
         let mut cells: Vec<Cell> = row("Version", &["2.1.0", "2.1.0-3", "1.9-1", ""]).cells;
         mark_versions(&ids, &mut cells);
         assert_eq!(cells.iter().map(|cell| cell.reads).collect::<Vec<_>>(), [Better, Better, Mind, Plain]);
+        // itch.io's is often a day, or a number of its own, which is newer than nothing.
+        let ids = ["itch:https://fern.itch.io/fern", "github:openfern/fern"].map(AppId::parse).to_vec();
+        for (itch, reads) in [
+            ("2026-02-02", [Plain, Plain]),
+            ("build 12 (2026-02-02)", [Plain, Plain]),
+            ("latest", [Plain, Plain]),
+            ("2026.02.02 (2026-02-03)", [Plain, Plain]),
+            ("v1.2 (2026-02-02)", [Mind, Better]),
+        ] {
+            let mut cells: Vec<Cell> = row("Version", &[itch, "1.4"]).cells;
+            mark_versions(&ids, &mut cells);
+            assert_eq!(cells.iter().map(|cell| cell.reads).collect::<Vec<_>>(), reads, "{itch}");
+        }
+        // One of theirs that is only a page to open is not kept up to date from here.
+        assert_eq!(updates(SourceKind::Itch, None, "By us"), Cell::default());
         // A word is no number, and what is built or packed anew is no newer app.
         let ids = ["github:openfern/fern", "flathub:org.fern.Fern"].map(AppId::parse).to_vec();
         for (versions, reads) in [
@@ -798,5 +821,7 @@ mod tests {
         assert_eq!((of("Version")[0].text.as_str(), of("Version")[0].asking), ("2.0", false));
         assert_eq!(of("Updates")[0].text, "By Crumpet Test");
         assert_eq!((of("Updates")[1].reads, of("Copy protection")[1].reads), (Mind, Better));
+        let list = Side::new(listed("freetogame:5"), Answer::Waiting);
+        assert_eq!(updates(list.summary().id.source, None, "By Crumpet Test"), Cell::default());
     }
 }

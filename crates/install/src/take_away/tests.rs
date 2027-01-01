@@ -6,6 +6,8 @@ use crumpet_fetch::model::AppSummary;
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+const ADD_ON: &str = "addon:github/world-of-warcraft/BigWigsMods/BigWigs";
+
 fn entry(id: &str) -> InstalledApp {
     InstalledApp::new(&AppSummary::new(AppId::parse(id).unwrap(), "Kestrel"), "1.0", "", "", 1)
 }
@@ -26,6 +28,10 @@ fn each_app_is_taken_off_by_what_put_it_there() {
     assert_eq!(by_whom(github, None), None, "nothing says how it came");
     let mut kept = entry(github);
     assert_eq!(by_whom(github, Some(&kept)), Some(By::Files));
+    // (Never the files of the game it is in.)
+    let add_on = AppId::parse(ADD_ON).unwrap();
+    assert_eq!(by_whom(ADD_ON, Some(&entry(ADD_ON))), Some(By::AddOn(add_on.clone())));
+    assert_eq!(by_whom(ADD_ON, None), Some(By::AddOn(add_on)));
     kept.flatpak = "org.example.Kestrel".into();
     assert_eq!(by_whom(github, Some(&kept)), flatpak("org.example.Kestrel", None, true));
     kept.package = "apt:kestrel".into();
@@ -230,10 +236,15 @@ fn nothing_is_taken_off_while_it_is_being_installed() {
         flatpak("flathub:org.example.Kestrel", app, &dirs, &[], &|change| shelf.save(change))
     };
     let busy = "This is being installed, updated or removed right now.";
-    let theirs = ["GitHub:kestrel-sh/kestrel", "flathub:org.example.kestrel"]
+    let by_add_on = || {
+        let platform = crumpet_fetch::platform::Platform::preset("linux-x64-arch").unwrap();
+        add_on(&AppId::parse(ADD_ON).unwrap(), &dirs, &platform, &|change| shelf.save(change))
+    };
+    let theirs = ["GitHub:kestrel-sh/kestrel", "flathub:org.example.kestrel", ADD_ON]
         .map(|id| Turn::now(&crate::carry::place_in_line(&dirs, id)).unwrap());
     assert_eq!(by_files().unwrap_err().told("Kestrel").summary, busy);
     assert_eq!(by_flatpak().unwrap_err().told("Kestrel").summary, busy);
+    assert_eq!(by_add_on().unwrap_err().told("BigWigs").summary, busy);
     assert!(file.exists() && shelf.ids().len() == 2);
     drop(theirs);
     assert_eq!(by_files().unwrap(), Gone::Uninstalled);

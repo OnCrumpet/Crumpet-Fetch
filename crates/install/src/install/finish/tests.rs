@@ -171,6 +171,18 @@ fn what_winget_installed_is_kept_in_the_library_and_a_system_package_is_not() {
     assert_eq!(keeper_of(&Action::OpenStore, SourceKind::Winget), Keeper::Nobody);
 }
 
+/// What itch.io's makers call their versions says no order; the day each was put up does.
+#[test]
+fn an_older_file_of_itchs_leaves_the_newer_one_to_come() {
+    let summary = AppSummary::new(AppId::new(SourceKind::Itch, "tarn/glasswing"), "Glasswing");
+    let outcome = placed("/apps/itch/itch-tarn-glasswing-0a1b/start.sh");
+    let offered = Some(("1.0 (2026-03-03)", "Game".to_string()));
+    let older = finish(Done { version: "build 12 (2026-02-02)", offered: offered.clone(), ..done(&summary, &outcome) });
+    assert!(matches!(older.update, UpdateStatus::Available { .. }));
+    let newest = finish(Done { version: "1.0 (2026-03-03)", offered, ..done(&summary, &outcome) });
+    assert_eq!(newest.update, UpdateStatus::UpToDate);
+}
+
 /// And of a program unpacked from an archive: what it saved is beside it.
 #[test]
 fn neither_a_font_nor_an_unpacked_program_is_handled_as_a_file_of_its_own() {
