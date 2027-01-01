@@ -4,7 +4,7 @@ use crumpet_fetch::model::Asset;
 use std::cell::Cell;
 
 pub(super) const PACKAGE: &str = "org.example.mines";
-const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
+pub(super) const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
 /// Stands in for Teacake: writes down what it was asked, keeps the apps it was given in
@@ -140,7 +140,7 @@ impl Trial {
         self.root.join("has").join(PACKAGE).exists()
     }
 
-    fn install(&self, signer: &str) -> Result<PathBuf> {
+    pub(super) fn install(&self, signer: &str) -> Result<PathBuf> {
         self.install_from(&Nothing, None, signer)
     }
 

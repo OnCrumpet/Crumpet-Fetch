@@ -129,6 +129,14 @@ fn an_app_that_is_here_from_elsewhere_is_removed_first() {
     std::fs::write(trial.folder().join(RUN), "").unwrap();
     let said = gets(&trial, 50).unwrap_err().to_string();
     assert!(said.contains("another version of this app"), "{said}");
+    // Nor where the library has the one from Google Play, as it came from another device.
+    let mut entry = crumpet_fetch::library::InstalledApp { id: ID.into(), ..Default::default() };
+    let asked = |entry: &crumpet_fetch::library::InstalledApp| {
+        not_from_elsewhere(&trial.dirs, Some(ForApp { id: ID, here: Some(entry) }), PACKAGE)
+    };
+    assert!(asked(&entry).is_err());
+    entry.path = Some(trial.folder().join(RUN).display().to_string());
+    assert!(asked(&entry).is_ok(), "installed again over itself");
     assert!(trial.asked_whole().is_empty(), "Google Play was not opened");
 }
 
@@ -282,6 +290,32 @@ fn an_app_removed_inside_android_is_gone_here_once_it_is_started() {
     assert!(!start_in_droidloom(&trial.dirs, &run).unwrap().unwrap());
     assert!(!run.exists());
     assert!(start_in_droidloom(&trial.dirs, Path::new("/usr/bin/tern")).is_none(), "none of Android's");
+}
+
+/// Nothing is asked about for ever: not once the app was had elsewhere, removed, or never came.
+#[test]
+fn what_is_awaited_is_forgotten_in_time() {
+    let trial = Trial::new("play-forgets");
+    state(&trial, "ready", "null");
+    let mark = runner_home(&trial.dirs).join("from-play").join(PACKAGE);
+    let asks = || {
+        assert_eq!(gets(&trial, 50).unwrap(), None);
+        assert!(mark.is_file());
+    };
+    asks();
+    let run = trial.install(SIGNER).unwrap();
+    assert!(!mark.exists(), "had from elsewhere");
+    std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+    std::fs::write(&mark, ID).unwrap();
+    remove(&trial.dirs, &run).unwrap();
+    assert!(!mark.exists(), "removed");
+    asks();
+    kept_from_play(&trial.dirs, &Library::default());
+    assert!(mark.is_file());
+    let long_ago = std::time::SystemTime::now() - Duration::from_secs(31 * 24 * 60 * 60);
+    std::fs::File::options().write(true).open(&mark).unwrap().set_modified(long_ago).unwrap();
+    kept_from_play(&trial.dirs, &Library::default());
+    assert!(!mark.exists(), "never came");
 }
 
 /// Only what its makers call a game, and only what Crumpet put in the library.

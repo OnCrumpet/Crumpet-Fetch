@@ -411,7 +411,10 @@ pub fn start_in_droidloom(dirs: &Dirs, program: &Path) -> Option<Result<bool>> {
 pub fn not_from_elsewhere(dirs: &Dirs, app: Option<ForApp>, package: &str) -> Result<()> {
     // (One that came from there, and has yet to reach the library, is that very app.)
     let came = sent_for(dirs).join(package).exists();
-    if came || app.and_then(|app| app.here).is_some() || !root(dirs).join(package).join(RUN).is_file() {
+    let run = root(dirs).join(package).join(RUN);
+    // (By what starts it: an entry from another device names nothing that is here.)
+    let its_own = app.and_then(|app| app.here?.path.as_deref()).map(Path::new) == Some(&run);
+    if came || its_own || !run.is_file() {
         return Ok(());
     }
     Err(Told::new("You have another version of this app.")
