@@ -440,6 +440,12 @@ pub fn arrived(hash: &str, place: &str, files: &[(String, u64)]) -> bool {
 /// the person's downloads folder (see `install::execute`).
 pub const DOWNLOADED: &str = "bilby-downloaded:"; // (not shown)
 
+/// As if this torrent was never met. For tests, which share what is remembered.
+#[doc(hidden)]
+pub fn forget(hash: &str) {
+    known().lock().unwrap().remove(&hash.to_ascii_lowercase());
+}
+
 pub fn remembered(hash: &str) -> Option<Torrent> {
     known().lock().unwrap().get(&hash.to_ascii_lowercase()).cloned()
 }

@@ -1228,6 +1228,13 @@ pub fn pretend_arrival(key: &str, place: &str, files: &[(String, u64)]) {
     ARRIVALS.lock().unwrap().insert(key.to_string(), (place.to_string(), files.to_vec()));
 }
 
+/// What the torrent of one of the made-up systems' images is known by, for a test.
+#[doc(hidden)]
+pub fn hash_of_image(image: &str) -> String {
+    let (name, size) = HARBOR_IMAGES.iter().chain(&LANTERN_IMAGES).find(|(name, _)| *name == image).expect("an image");
+    crate::torrent::from_file(&system_torrent(name, *size)).expect("a torrent").hash
+}
+
 type Arrival = (String, Vec<(String, u64)>);
 static ARRIVALS: std::sync::Mutex<std::collections::BTreeMap<String, Arrival>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -1235,17 +1242,18 @@ static ARRIVALS: std::sync::Mutex<std::collections::BTreeMap<String, Arrival>> =
 /// A download that "arrived" (see `pretend_arrival`), all of it.
 fn arrival(key: &str) -> Option<crate::torrent::Progress> {
     let (place, files) = ARRIVALS.lock().unwrap().get(key).cloned().filter(|(place, _)| !place.is_empty())?;
-    let of_harbor = HARBOR_IMAGES.iter().find(|(image, _)| files.iter().any(|(file, _)| file == image));
+    let mut images = HARBOR_IMAGES.iter().chain(&LANTERN_IMAGES);
+    let of_a_system = images.find(|(image, _)| files.iter().any(|(file, _)| file == image));
     Some(crate::torrent::Progress {
         done: 1.0,
         finished: true,
         path: place,
         name: "A torrent".to_string(),
-        hash: match (key.strip_prefix("torrent:"), of_harbor) {
+        hash: match (key.strip_prefix("torrent:"), of_a_system) {
             // (not shown)
             (Some(hash), _) => hash.to_string(),
-            // (Harbor Linux's image comes by the very torrent its maker lists.)
-            (None, Some((image, size))) => crate::torrent::from_file(&harbor_torrent(image, *size)).ok()?.hash,
+            // (A system's image comes by the very torrent its maker lists.)
+            (None, Some((image, size))) => crate::torrent::from_file(&system_torrent(image, *size)).ok()?.hash,
             // A made-up one for a torrent an app's page offered.
             (None, None) => format!("{:040x}", key.bytes().map(u128::from).sum::<u128>()),
         },
@@ -1340,16 +1348,29 @@ pub const JACKETT: &str = "http://jackett.example:9117";
 
 /// A made-up maker of a system that publishes its own torrents (see `official`),
 /// in the demo in place of the real ones: "harbor linux" finds them.
-pub const PUBLISHERS: &[crate::official::Publisher] = &[crate::official::Publisher {
-    name: "Harbor Linux", // (not shown)
-    words: &["harbor linux"],
-    page: "https://harbor-linux.example/torrents/",
-    how: crate::official::How::Summed(harbor_folders),
-    signed: None,
-    first: &["-netinst"], // (not shown)
-}];
+pub const PUBLISHERS: &[crate::official::Publisher] = &[
+    crate::official::Publisher {
+        name: "Harbor Linux", // (not shown)
+        words: &["harbor linux"],
+        page: "https://harbor-linux.example/torrents/",
+        how: crate::official::How::Summed(harbor_folders),
+        signed: None,
+        first: &["-netinst"], // (not shown)
+    },
+    crate::official::Publisher {
+        name: "Lantern OS",     // (not shown)
+        words: &["lantern os"], // (not shown)
+        page: "https://lantern-os.example/torrents/",
+        how: crate::official::How::Summed(lantern_folders),
+        signed: None,
+        first: &[],
+    },
+];
 
 const HARBOR: &str = "https://cd.harbor-linux.example/current/";
+
+/// And Lantern OS's, which also has a recipe.
+const LANTERN: &str = "https://cd.lantern-os.example/current/";
 
 fn harbor_folders(arch: crate::platform::Arch) -> Vec<String> {
     match arch {
@@ -1358,11 +1379,26 @@ fn harbor_folders(arch: crate::platform::Arch) -> Vec<String> {
     }
 }
 
+fn lantern_folders(arch: crate::platform::Arch) -> Vec<String> {
+    match arch {
+        crate::platform::Arch::X86_64 => vec![format!("{LANTERN}amd64/")],
+        _ => Vec::new(),
+    }
+}
+
+/// The images in a folder of one of the two, and what of its address is left.
+fn system_folder(url: &str) -> Option<(&'static [(&'static str, u64)], &str)> {
+    let systems: [(&str, &'static [(&'static str, u64)]); 2] = [(HARBOR, &HARBOR_IMAGES), (LANTERN, &LANTERN_IMAGES)];
+    systems.into_iter().find_map(|(at, images)| Some((images, url.strip_prefix(at)?.strip_prefix("amd64/")?)))
+}
+
 /// Harbor Linux's two images, as a real torrent file each: their names and sizes.
 const HARBOR_IMAGES: [(&str, u64); 2] =
     [("harbor-linux-3.1-amd64-netinst.iso", 754_974_720), ("harbor-linux-3.1-amd64-desktop.iso", 3_221_225_472)];
 
-fn harbor_torrent(name: &str, size: u64) -> Vec<u8> {
+const LANTERN_IMAGES: [(&str, u64); 1] = [("lantern-os-3.1-amd64.iso", 1_610_612_736)];
+
+fn system_torrent(name: &str, size: u64) -> Vec<u8> {
     const TRACKER: &str = "https://tracker.harbor-linux.example/announce"; // (not shown)
     format!(
         "d8:announce{}:{TRACKER}4:infod6:lengthi{size}e4:name{}:{name}12:piece lengthi262144e6:pieces20:aaaaaaaaaaaaaaaaaaaaee",
@@ -1574,17 +1610,16 @@ impl Http for DemoHttp {
         if let Some(said) = listen::said(url) {
             return Ok(said);
         }
-        // Harbor Linux's folder of torrents, and its checksum list of them.
-        if let Some(rest) = url.strip_prefix(HARBOR).and_then(|rest| rest.strip_prefix("amd64/")) {
+        // Harbor Linux's folder of torrents, and its checksum list of them; and Lantern OS's.
+        if let Some((images, rest)) = system_folder(url) {
             return Ok(match rest {
-                "" => HARBOR_IMAGES
-                    .iter()
-                    .map(|(name, _)| format!("<a href=\"{name}.torrent\">{name}.torrent</a>\n"))
-                    .collect(),
-                "SHA256SUMS" => HARBOR_IMAGES
+                "" => {
+                    images.iter().map(|(name, _)| format!("<a href=\"{name}.torrent\">{name}.torrent</a>\n")).collect()
+                }
+                "SHA256SUMS" => images
                     .iter()
                     .map(|(name, size)| {
-                        let torrent = hex(&Sha256::digest(harbor_torrent(name, *size)));
+                        let torrent = hex(&Sha256::digest(system_torrent(name, *size)));
                         // (The image's is made up: nothing of it is ever downloaded.)
                         let image = hex(&Sha256::digest(name.as_bytes()));
                         format!("{image}  {name}\n{torrent}  {name}.torrent\n")
@@ -1649,12 +1684,12 @@ impl Http for DemoHttp {
                   "files": [ { "url": "https://dl.bramble.example/bramble_{version}_amd64.deb" } ] },
                 // An operating system given away by its maker, whose torrents are also listed
                 // (see `PUBLISHERS`).
-                { "format": 2, "id": "harbor-desktop", "name": "Harbor Linux Desktop", "author": "Harbor Linux",
-                  "summary": "The Harbor Linux operating system, as an image to install from.",
+                { "format": 2, "id": "lantern-os", "name": "Lantern OS", "author": "The Lantern Project",
+                  "summary": "The Lantern operating system, as an image to install from.",
                   "category": "Operating systems",
-                  "homepage": "https://harbor-linux.example/", "hosts": ["harbor-linux.example"],
-                  "version": { "page": "https://harbor-linux.example/download", "find": "Harbor Linux ([0-9.]+) is here" },
-                  "files": [ { "url": format!("{HARBOR}amd64/harbor-linux-{{version}}-amd64-desktop.iso.torrent") } ] },
+                  "homepage": "https://lantern-os.example/", "hosts": ["lantern-os.example"],
+                  "version": { "page": "https://lantern-os.example/download", "find": "Lantern OS ([0-9.]+) is here" },
+                  "files": [ { "url": format!("{LANTERN}amd64/lantern-os-{{version}}-amd64.iso.torrent") } ] },
             ] })
             .to_string());
         }
@@ -1677,8 +1712,8 @@ impl Http for DemoHttp {
                 sparkle:edSignature=\"c2ln\"/></item>";
             return Ok(one.replacen("<channel>", newer, 1));
         }
-        if url == "https://harbor-linux.example/download" {
-            return Ok("<h1>Harbor Linux 3.1 is here</h1>".to_string());
+        if url == "https://lantern-os.example/download" {
+            return Ok("<h1>Lantern OS 3.1 is here</h1>".to_string());
         }
         if url == "https://larkspur.example/download" {
             return Ok("<h1>Larkspur 4.2.0 for Linux</h1>".to_string());
@@ -2462,14 +2497,12 @@ impl Http for DemoHttp {
             std::fs::write(dest, listen::list()?)?;
             return Ok(String::new());
         }
-        // One of Harbor Linux's torrent files.
-        if let Some(name) = url.strip_prefix(&format!("{HARBOR}amd64/")).and_then(|rest| rest.strip_suffix(".torrent"))
-        {
-            let (name, size) = HARBOR_IMAGES
-                .iter()
-                .find(|(image, _)| *image == name)
-                .ok_or_else(|| Error::NotFound(url.to_string()))?;
-            let bytes = harbor_torrent(name, *size);
+        // One of Harbor Linux's or Lantern OS's torrent files.
+        let of_a_system = system_folder(url).and_then(|(images, rest)| Some((images, rest.strip_suffix(".torrent")?)));
+        if let Some((images, name)) = of_a_system {
+            let (name, size) =
+                images.iter().find(|(image, _)| *image == name).ok_or_else(|| Error::NotFound(url.to_string()))?;
+            let bytes = system_torrent(name, *size);
             if let Some(parent) = dest.parent() {
                 std::fs::create_dir_all(parent)?;
             }

@@ -459,29 +459,64 @@ pub fn of_json(site: &str, list: &str) -> Result<Vec<Listed>> {
         .collect())
 }
 
-/// Is a checksum list its maker's, by the signature beside it? `Some(true)` where its key
-/// signed it, `Some(false)` where that is not known (the list is then as good as the server
-/// it came from), and `None` where it carries that maker's signature and is not what was
-/// signed: nothing of it is offered then.
-fn vouched(http: &dyn Http, publisher: &Publisher, address: &str, list: &str) -> Option<bool> {
-    let Some((ending, key)) = publisher.signed else { return Some(false) };
-    let Ok(signature) = http.get(&format!("{address}{ending}")) else { return Some(false) };
+/// What a checksum list beside its signature turned out to be (see `Publisher::signed`).
+enum Vouched {
+    /// The list, and whether its maker's key signed it. Where that is not known, the list is
+    /// as good as the server it came from.
+    List(String, bool),
+    /// It carries that maker's signature and is not what was signed: nothing of it is used.
+    Altered,
+    /// It did not come.
+    Nothing,
+}
+
+fn vouched(http: &dyn Http, publisher: &Publisher, address: &str) -> Vouched {
+    let Ok(list) = http.get(address) else { return Vouched::Nothing };
+    let Some((ending, key)) = publisher.signed else { return Vouched::List(list, false) };
+    let sign = format!("{address}{ending}");
+    let Ok(signature) = http.get(&sign) else { return Vouched::List(list, false) };
     match openpgp::check(key, list.as_bytes(), &signature) {
-        Said::Signed => Some(true),
-        Said::Nothing => Some(false),
-        Said::Wrong => None,
+        Said::Signed => Vouched::List(list, true),
+        Said::Nothing => Vouched::List(list, false),
+        // (Perhaps one was kept from before a new release and the other is its own: both are
+        // asked for once more, past what is kept.)
+        Said::Wrong => {
+            let now = |address: &str| {
+                let bytes = http.get_only_now(address, &|_| true, 1 << 20).ok()?;
+                String::from_utf8(bytes).ok()
+            };
+            match (now(address), now(&sign)) {
+                (Some(list), Some(signature)) if openpgp::check(key, list.as_bytes(), &signature) == Said::Signed => {
+                    Vouched::List(list, true)
+                }
+                _ => Vouched::Altered,
+            }
+        }
     }
 }
 
 /// What a maker lists for this processor, read from its own pages.
 pub fn list(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<Vec<Listed>> {
+    list_and_altered(http, publisher, arch).map(|(found, _)| found)
+}
+
+/// The same, and whether a list was left out for not being what its maker signed.
+fn list_and_altered(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<(Vec<Listed>, bool)> {
     let mut found = Vec::new();
+    let mut altered = false;
     match publisher.how {
         How::Summed(folders) => {
             for folder in folders(arch) {
                 let sums = format!("{folder}SHA256SUMS"); // (not shown)
-                let (Ok(index), Ok(list)) = (http.get(&folder), http.get(&sums)) else { continue };
-                let Some(signed) = vouched(http, publisher, &sums, &list) else { continue };
+                let Ok(index) = http.get(&folder) else { continue };
+                let (list, signed) = match vouched(http, publisher, &sums) {
+                    Vouched::List(list, signed) => (list, signed),
+                    Vouched::Nothing => continue,
+                    Vouched::Altered => {
+                        altered = true;
+                        continue;
+                    }
+                };
                 let listed = summed(&folder, &index, &list, debian_arch(arch));
                 found.extend(listed.into_iter().map(|one| Listed { signed, ..one }));
             }
@@ -491,8 +526,15 @@ pub fn list(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<Vec<Li
             for release in releases {
                 let Some(folder) = folder(&release, arch) else { continue };
                 let sums = format!("{folder}SHA256SUMS"); // (not shown)
-                let (Ok(index), Ok(list)) = (http.get(&folder), http.get(&sums)) else { continue };
-                let Some(signed) = vouched(http, publisher, &sums, &list) else { continue };
+                let Ok(index) = http.get(&folder) else { continue };
+                let (list, signed) = match vouched(http, publisher, &sums) {
+                    Vouched::List(list, signed) => (list, signed),
+                    Vouched::Nothing => continue,
+                    Vouched::Altered => {
+                        altered = true;
+                        continue;
+                    }
+                };
                 found.extend(of_release(&folder, &index, &list).into_iter().map(|one| Listed { signed, ..one }));
             }
         }
@@ -511,7 +553,7 @@ pub fn list(http: &dyn Http, publisher: &Publisher, arch: Arch) -> Result<Vec<Li
     let rank =
         |listed: &Listed| publisher.first.iter().position(|word| listed.name.contains(word)).unwrap_or(usize::MAX);
     found.sort_by_key(rank);
-    Ok(found)
+    Ok((found, altered))
 }
 
 /// A listed torrent's file, fetched and read, if it is what the maker's list
@@ -554,9 +596,20 @@ pub fn read(http: &dyn Http, publisher: &Publisher, listed: &Listed, folder: &Pa
     Ok(torrent)
 }
 
-/// The maker's own torrent with this hash, where a system called `name` ("Fedora
-/// Workstation") was fetched from a page that is not the maker's list (a recipe's): with
-/// what it is to be checked against. None where none of these makers lists it now.
+/// What a maker's own list says of a torrent that was fetched from elsewhere.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Known {
+    /// It is the maker's own: here it is, with what it is to be checked against.
+    Listed(Box<Torrent>),
+    /// None of these makers lists it now, or its list could not be had: there is nothing to
+    /// check it against.
+    NotListed,
+    /// The maker's list is not what its maker signed: somebody changed it, or it is broken.
+    Altered,
+}
+
+/// Is this torrent of a system called `name` ("Fedora Workstation"), fetched from a page that
+/// is not the maker's list (a recipe's), the maker's own one?
 pub fn known(
     http: &dyn Http,
     name: &str,
@@ -564,10 +617,13 @@ pub fn known(
     publishers: &[Publisher],
     arch: Arch,
     folder: &Path,
-) -> Option<Torrent> {
+) -> Known {
+    let mut altered = false;
     let base = |path: &str| path.rsplit(['/', '\\']).next().unwrap_or(path).to_string();
     for publisher in named_in(name, publishers) {
-        for listed in list(http, publisher, arch).unwrap_or_default() {
+        let (all, left_out) = list_and_altered(http, publisher, arch).unwrap_or_default();
+        altered |= left_out;
+        for listed in all {
             // (Its file is only read where it can be the one: Fedora lists two dozen.)
             let named = listed.name == torrent.name
                 || torrent.files.iter().any(|(path, _)| {
@@ -579,12 +635,15 @@ pub fn known(
             }
             if let Ok(found) = read(http, publisher, &listed, folder) {
                 if found.hash.eq_ignore_ascii_case(&torrent.hash) {
-                    return Some(found);
+                    return Known::Listed(Box::new(found));
                 }
             }
         }
     }
-    None
+    match altered {
+        true => Known::Altered,
+        false => Known::NotListed,
+    }
 }
 
 /// What a maker's own torrent brought, against the checksums its maker published,

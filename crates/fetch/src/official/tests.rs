@@ -332,11 +332,57 @@ fn a_torrent_from_a_recipe_is_known_by_its_makers_list() {
         ..Torrent::default()
     };
     let ask = |torrent: &Torrent, name: &str| known(&web, name, torrent, PUBLISHERS, Arch::X86_64, &folder);
-    let found = ask(&mine, "Kali Linux").unwrap();
+    let Known::Listed(found) = ask(&mine, "Kali Linux") else { panic!("it is listed") };
     assert_eq!((found.official.as_str(), found.signed), ("Kali Linux", false));
     assert_eq!(found.sums, [(image.to_string(), "a".repeat(64))]);
-    assert!(ask(&mine, "Linux Mint").is_none());
+    assert_eq!(ask(&mine, "Linux Mint"), Known::NotListed);
     mine.hash = "0".repeat(40);
-    assert!(ask(&mine, "Kali Linux").is_none(), "another torrent of the same name");
+    assert_eq!(ask(&mine, "Kali Linux"), Known::NotListed, "another torrent of the same name");
+    // A list that is not the one that was signed is told apart from one that lacks it.
+    const SIGNED: &str = include_str!("../../tests/fixtures/official/kali-2026.4-SHA256SUMS.gpg");
+    let mut altered = web.0.clone();
+    altered.push((format!("{base}SHA256SUMS.gpg"), SIGNED.as_bytes().to_vec()));
+    let said = known(&Pages(altered), "Kali Linux", &mine, PUBLISHERS, Arch::X86_64, &folder);
+    assert_eq!(said, Known::Altered);
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Ubuntu's, by its release's folder, is held against its key too; and a list kept from before
+/// beside a signature of today's is asked for again, and is no altered one.
+#[test]
+fn a_list_kept_from_before_is_asked_for_again() {
+    const LIST: &str = include_str!("../../tests/fixtures/official/ubuntu-2604-SHA256SUMS");
+    const SIGN: &str = include_str!("../../tests/fixtures/official/ubuntu-2604-SHA256SUMS.gpg");
+    struct Kept(Pages, &'static str);
+    impl Http for Kept {
+        fn get(&self, url: &str) -> Result<String> {
+            match url.ends_with("/SHA256SUMS") {
+                true => Ok(self.1.to_string()),
+                false => self.0.get(url),
+            }
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            unreachable!("only the list is read")
+        }
+        fn get_only_now(&self, url: &str, _: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+            self.0.get(url).map(String::into_bytes)
+        }
+    }
+    let ubuntu = PUBLISHERS.iter().find(|one| one.name == "Ubuntu").unwrap();
+    let How::Releases { index, folder } = ubuntu.how else { panic!("by its releases") };
+    let at = folder("26.04", Arch::X86_64).unwrap();
+    let links: String = sums(LIST).iter().map(|(name, _)| format!("<a href=\"{name}.torrent\">x</a>")).collect();
+    let pages = |list: &str| {
+        Pages(vec![
+            (index.to_string(), b"<a href=\"26.04/\">26.04/</a>".to_vec()),
+            (at.clone(), links.clone().into_bytes()),
+            (format!("{at}SHA256SUMS"), list.as_bytes().to_vec()),
+            (format!("{at}SHA256SUMS.gpg"), SIGN.as_bytes().to_vec()),
+        ])
+    };
+    let found = list(&Kept(pages(LIST), "an older list"), ubuntu, Arch::X86_64).unwrap();
+    assert!(!found.is_empty() && found.iter().all(|one| one.signed), "{found:?}");
+    // Still not what was signed: none of it.
+    let changed = LIST.replacen(&LIST[..4], "0000", 1);
+    assert!(list(&Kept(pages(&changed), "an older list"), ubuntu, Arch::X86_64).unwrap().is_empty());
 }

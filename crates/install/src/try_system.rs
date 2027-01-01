@@ -150,6 +150,49 @@ pub fn image_in(platform: &Platform, place: &Path, files: &[(String, u64)]) -> O
     [place.join(whole), place.join(within)].into_iter().find(|path| path.is_file())
 }
 
+/// What was found out of an image that arrived, this time Crumpet runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Found {
+    /// Nobody lists it, or what is listed could not be read: nothing to check it against.
+    Unchecked,
+    /// Its maker's list is not what its maker signed.
+    Altered,
+}
+
+/// What is to be done with an image that is all here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// It is its maker's.
+    Open,
+    /// It is opened, and the person is told that it was not checked.
+    OpenUnchecked,
+    /// It is not what its maker published: never opened.
+    Differs,
+    /// What its maker published was tampered with: never opened.
+    Altered,
+    /// Not looked at yet: it is, before anything else.
+    CheckFirst,
+}
+
+/// `checked` is what is kept of it (`Torrent::checked`), `found` what was found out since
+/// Crumpet started.
+pub fn verdict(checked: &str, found: Option<Found>) -> Verdict {
+    match (checked, found) {
+        (crumpet_fetch::torrent::MATCHES, _) => Verdict::Open,
+        (crumpet_fetch::torrent::DIFFERS, _) => Verdict::Differs,
+        (_, Some(Found::Altered)) => Verdict::Altered,
+        (_, Some(Found::Unchecked)) => Verdict::OpenUnchecked,
+        (_, None) => Verdict::CheckFirst,
+    }
+}
+
+/// Is what arrived (`names`: the download's own name and its files') an older release than
+/// the page offers now? `offered` is the name of the file it offers, and `version` its
+/// version. Where that name does not say the version, nothing tells, and it is not.
+pub fn is_older(version: &str, offered: &str, names: &[&str]) -> bool {
+    !version.is_empty() && offered.contains(version) && !names.iter().any(|name| name.contains(version))
+}
+
 /// Boxes, and what it can be had as: from Flathub, with Flatpak put in before it where that
 /// is missing.
 pub fn boxes() -> First {

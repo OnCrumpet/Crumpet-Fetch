@@ -64,6 +64,11 @@ fn what_is_broken_is_no_signature() {
         let armored =
             format!("-----BEGIN PGP SIGNATURE-----\n\n{}\n-----END PGP SIGNATURE-----", crate::b64::encode(&other));
         // (What is not signed may change: which key it also names, the two check bytes.)
-        let _ = check(key, list.as_bytes(), &armored);
+        let said = check(key, list.as_bytes(), &armored);
+        // The signature's own number is its last 512 bytes, for a key of 4096 bits; and
+        // what it is made with and when are among the first.
+        if at + 500 > whole.len() || (3..20).contains(&at) {
+            assert_ne!(said, Said::Signed, "{at}");
+        }
     }
 }

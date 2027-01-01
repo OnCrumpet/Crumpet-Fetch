@@ -105,3 +105,30 @@ fn it_is_for_linux_computers() {
         assert_eq!(is_for(&Platform::preset(preset).unwrap()), is, "{preset}");
     }
 }
+
+/// Opened without a word only where it was checked and matches; and never before it was
+/// looked at.
+#[test]
+fn only_what_was_looked_at_is_opened() {
+    use crumpet_fetch::torrent::{DIFFERS, MATCHES};
+    assert_eq!(verdict("", None), Verdict::CheckFirst);
+    assert_eq!(verdict(MATCHES, None), Verdict::Open);
+    assert_eq!(verdict("", Some(Found::Unchecked)), Verdict::OpenUnchecked);
+    assert_eq!(verdict("", Some(Found::Altered)), Verdict::Altered);
+    for found in [None, Some(Found::Unchecked), Some(Found::Altered)] {
+        assert_eq!(verdict(DIFFERS, found), Verdict::Differs);
+    }
+}
+
+#[test]
+fn an_older_release_is_told_by_its_name() {
+    let offered = "debian-13.9.0-amd64-netinst.iso.torrent";
+    assert!(is_older("13.9.0", offered, &["debian-13.8.0-amd64-netinst.iso"]));
+    assert!(!is_older("13.9.0", offered, &["debian-13.9.0-amd64-netinst.iso"]));
+    // (Fedora's has a folder of its own name.)
+    let fedora = "Fedora-KDE-Desktop-Live-x86_64-45.torrent";
+    assert!(!is_older("45", fedora, &["Fedora-KDE-Desktop-Live-x86_64-45", "Fedora-KDE-Desktop-Live-45-1.9.iso"]));
+    // Nothing that says: left as it is.
+    assert!(!is_older("", offered, &["x.iso"]));
+    assert!(!is_older("3", "system-amd64.iso.torrent", &["system-amd64.iso"]));
+}
