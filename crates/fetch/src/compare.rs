@@ -183,7 +183,8 @@ pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
         row(
             "Also needs",
             answered(&|_, details| match &details.summary.also_needs {
-                Some(needs) => cell(Mind, needs.launcher.as_deref().unwrap_or(&needs.account)),
+                // (A launcher's or a company's own name.)
+                Some(needs) => Cell { name: true, ..cell(Mind, needs.launcher.as_deref().unwrap_or(&needs.account)) },
                 None => Cell::default(),
             }),
         ),
@@ -692,7 +693,12 @@ mod tests {
             release.options[0].asset.size = bytes;
             details
         };
-        let (new, old) = (of("github:openfern/fern", "2.1.0", 5_000_000), of("aur:fern", "1.9-1", 7_000_000));
+        let (mut new, old) = (of("github:openfern/fern", "2.1.0", 5_000_000), of("aur:fern", "1.9-1", 7_000_000));
+        new.summary.also_needs = Some(crate::model::AlsoNeeds {
+            account: "Fern".into(),
+            launcher: Some("Fern Launcher".into()),
+            page: None,
+        });
         let side = |details, price: &str, says: [&str; 3]| Side {
             price: cell(Plain, price),
             rating: says[0].into(),
@@ -716,10 +722,11 @@ mod tests {
         assert_eq!(said("Used by"), plain("900 people", "20 people"));
         assert_eq!(said("Licence"), plain("MIT", "GPL"));
         assert_eq!(said("Updates")[0].0, "By Crumpet Test");
+        assert_eq!(said("Also needs")[0], ("Fern Launcher".into(), Mind));
         assert!(rows.iter().filter(|row| row.price).map(|row| row.name).eq(["Price"]));
         // What somebody gave it as a name is not to be translated.
         let names = rows.iter().filter(|row| row.cells.iter().any(|cell| cell.name)).map(|row| row.name);
-        assert!(names.eq(["Version", "Published by", "Licence"]));
+        assert!(names.eq(["Version", "Published by", "Also needs", "Licence"]));
         // Nothing but a note is something to show.
         let noted = Row { name: "Price", price: true, cells: vec![cell_with(Plain, "", "Not now"), Cell::default()] };
         assert_eq!(worth_showing(vec![noted], false).0.len(), 1);
