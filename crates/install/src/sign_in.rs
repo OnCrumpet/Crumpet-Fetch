@@ -286,6 +286,9 @@ pub struct SignedIn {
     pub account: Account,
     /// The store's key to the account, for where sign-ins are kept and nowhere else.
     key: Option<String>,
+    /// Steam's page in the sign-in window gave it, so the session there is this account's.
+    /// (Of no matter to the other stores, and not said for them.)
+    in_window: bool,
 }
 
 /// (Without the key: what is printed may end in a log.)
@@ -341,24 +344,26 @@ fn asked(shop: Shop, way: Way, with: &dyn Asks) -> Result<Option<SignedIn>> {
     let signed_in = match shop {
         Shop::Steam => {
             let account = steam_account::parse(&line);
-            account.ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?.into()
+            let account = account.ok_or_else(|| Error::Parse("Steam's answer could not be read.".into()))?;
+            // (Crumpet Browser's answer and the Steam app's came back above.)
+            SignedIn { account: Account::Steam(account), key: None, in_window: true }
         }
         Shop::Gog => {
             let (account, key) = gog_account::library(http.as_ref(), &line)?;
-            SignedIn { account: Account::Gog(account), key: Some(key) }
+            SignedIn { account: Account::Gog(account), key: Some(key), in_window: false }
         }
         Shop::Epic => {
             let (key, account) = legendary::sign_in(http.as_ref(), dirs, &line, &mut going)?;
-            SignedIn { account: Account::Epic(account), key: Some(key) }
+            SignedIn { account: Account::Epic(account), key: Some(key), in_window: false }
         }
     };
     Ok(Some(signed_in))
 }
 
-/// (Steam gives no key.)
+/// From the Steam app or Crumpet Browser. (Steam gives no key.)
 impl From<SteamAccount> for SignedIn {
     fn from(account: SteamAccount) -> SignedIn {
-        SignedIn { account: Account::Steam(account), key: None }
+        SignedIn { account: Account::Steam(account), key: None, in_window: false }
     }
 }
 
@@ -558,7 +563,7 @@ pub const KEY_STAYS: &str = "A Steam Web API key Crumpet made may still be on yo
 /// The key goes where sign-ins are kept and what is owned to the library: both, or neither. An
 /// error where that could not be, and nobody is signed in.
 pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Result<Kept> {
-    let SignedIn { account, key } = signed_in;
+    let SignedIn { account, key, in_window } = signed_in;
     let shop = account.shop();
     let mut kept = Kept::default();
     let name = shop.key();
@@ -603,6 +608,9 @@ pub fn keep(signed_in: SignedIn, dirs: &Dirs, keeper: &Keeper, save: Save) -> Re
             Some(Account::Steam(before)) => Some(before.steamid.as_str()),
             _ => None,
         };
+        if !in_window {
+            not_anothers_session(&steamid, before, dirs);
+        }
         kept.key_stays = of_another_account(&steamid, before, dirs, keeper);
         // (A keyring that would not forget that key is told at the next start.)
         let owed = keeper.owed();
@@ -625,10 +633,29 @@ pub fn steams_hours(dirs: &Dirs) -> PathBuf {
     dirs.config.join("steam-played.json") // (not shown)
 }
 
+/// Whoever signed in with the Steam app or in Crumpet Browser may find somebody else's session
+/// in the window: of the account before, or left for a key to be taken away with. It goes, or a
+/// review of theirs would be posted as the one before. (One that is nobody's known here, which
+/// a review was posted with, stays.)
+fn not_anothers_session(steamid: &str, before: Option<&str>, dirs: &Dirs) {
+    let (session, config) = (Shop::Steam.session(dirs), &dirs.config);
+    if !window::session_kept(&session) {
+        return;
+    }
+    let of_another = |whose: &str| !whose.is_empty() && whose != steamid;
+    let theirs = before.is_some_and(of_another)
+        || steam_key::kept(config).is_some_and(|key| of_another(&key.account))
+        || steam_key::owed(config, Some(steamid), true) == steam_key::Owed::Tell;
+    if theirs {
+        let _ = window::must_go(&session);
+        steam_key::no_session_for_it(config);
+    }
+}
+
 /// The Steam Web API key that is kept, where it is for another account than the one that has
 /// just signed in: it is never used for this one, and is forgotten. Says whether a Crumpet app
-/// had Steam make it. (The window is signed in as the new account by now, and cannot take it
-/// away there.)
+/// had Steam make it. (The window is signed in as the new account by now, or as nobody, and
+/// cannot take it away there.)
 fn of_another_account(steamid: &str, before: Option<&str>, dirs: &Dirs, keeper: &Keeper) -> bool {
     let Some(kept) = steam_key::kept(&dirs.config) else { return false };
     // (An old note does not say whose it is: it is that of whoever was signed in.)
@@ -725,6 +752,11 @@ pub fn after_sign_out(signed_out: SignedOut, dirs: &Dirs, window: &SignInWindow)
 /// one that a key is still to be taken away with, are none of its business.)
 pub fn came_to_nothing(shop: Shop, dirs: &Dirs, library: &Path, window: &SignInWindow) -> Result<()> {
     let session = shop.session(dirs);
+    // Crumpet Browser may have answered after nobody waited any more. (Where another sign-in is
+    // under way, the answer is for that one.)
+    if let Some(_turn) = window::signing_in(&session) {
+        forget_hand_back(dirs, shop);
+    }
     // (Epic's is opened for nothing else.)
     let left = window::session_kept(&session) && (shop == Shop::Epic || window::was_begun(&session));
     if !left && (shop != Shop::Epic || !legendary::home(dirs).exists()) {

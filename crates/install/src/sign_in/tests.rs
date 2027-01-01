@@ -235,7 +235,10 @@ fn on_a_tv_crumpet_browser_is_asked_and_the_window_only_where_it_cannot_answer()
 
     // Steam's answer is what is owned itself.
     app.browser = Some(r#"{"steamid":"76561198000000001","owned":[620,440]}"#);
-    assert_eq!(signed_in(ask(Shop::Steam, Way::Browser, &app)).account.owned(), 2);
+    let new = signed_in(ask(Shop::Steam, Way::Browser, &app));
+    assert_eq!((new.account.owned(), new.in_window), (2, false));
+    app.window = app.browser;
+    assert!(signed_in(ask(Shop::Steam, Way::Window, &app)).in_window, "the session there is this account's");
 
     // Closed, it is no error; and stopped, no window opens after it.
     app.window = None;
@@ -478,6 +481,56 @@ fn the_session_kept_for_steams_key_is_not_for_the_next_person() {
     assert!(!session.exists());
 }
 
+/// With the Steam app or in Crumpet Browser the window is not opened, and may hold the session
+/// of the one before: who signed in is not to post a review as them.
+#[test]
+fn the_windows_session_is_never_left_to_another_account() {
+    let Some(dirs) = epics::device("one-others") else { return };
+    let (keeper, session) = (keeper(), Shop::Steam.session(&dirs));
+    let account = |steamid: &str| SteamAccount { steamid: steamid.into(), owned: vec![440], ..Default::default() };
+    // `before` is signed in, the key of `owed` is to be taken away, and "2" signs in.
+    let stays = |before: Option<&str>, owed: Option<&str>, in_window: bool| {
+        let _ = std::fs::remove_dir_all(&session);
+        let _ = std::fs::remove_file(session.with_file_name("steam-session-to-forget"));
+        std::fs::create_dir_all(&session).unwrap();
+        std::fs::write(session.join("cookies"), "somebody's").unwrap();
+        steam_key::settled(&dirs.config);
+        if let Some(owed) = owed {
+            steam_key::keep(&dirs.config, owed, true).unwrap();
+            assert!(steam_key::forget(&dirs.config));
+        }
+        let library = Library { steam: before.map(account), ..Default::default() };
+        let shelf = Shelf(library.into(), true);
+        let new = SignedIn { in_window, ..SignedIn::from(account("2")) };
+        keep(new, &dirs, &keeper, &|change| shelf.save(change)).unwrap();
+        window::session_kept(&session)
+    };
+    assert!(!stays(None, Some("1"), false), "left for the key of the one before");
+    assert!(!stays(Some("1"), None, false), "of the account before");
+    assert!(stays(Some("2"), None, false), "the same account's");
+    assert!(stays(None, None, false), "a review was posted with it");
+    assert!(stays(Some("1"), None, true), "the new account's own");
+}
+
+/// Crumpet Browser stays open after the person gave up here, and may answer then.
+#[test]
+fn an_answer_nobody_waited_for_goes_unless_another_sign_in_waits() {
+    let Some(dirs) = epics::device("one-late") else { return };
+    let file = dirs.config.join("library.json");
+    Library::default().save(&file).unwrap();
+    for shop in [Shop::Steam, Shop::Gog] {
+        let answer = hand_backs(&dirs).join(format!("{}.json", shop.site()));
+        std::fs::create_dir_all(hand_backs(&dirs)).unwrap();
+        std::fs::write(&answer, "a code").unwrap();
+        let turn = window::signing_in(&shop.session(&dirs)).unwrap();
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(answer.exists(), "{shop:?}: another app waits for it");
+        drop(turn);
+        came_to_nothing(shop, &dirs, &file, &SignInWindow::new()).unwrap();
+        assert!(!answer.exists(), "{shop:?}");
+    }
+}
+
 /// Steam, whose code changes once, is scanned, and is approved.
 #[derive(Default)]
 struct Steam(AtomicUsize);
@@ -558,7 +611,7 @@ fn where_no_other_device_can_answer_that_is_said_before_anything_is_waited_for()
 
 #[test]
 fn a_key_is_never_printed_and_epics_word_that_it_ended_is_known() {
-    let new = SignedIn { account: Account::Gog(GogAccount::default()), key: Some("lasting".into()) };
+    let new = SignedIn { account: Account::Gog(GogAccount::default()), key: Some("lasting".into()), in_window: false };
     assert!(!format!("{new:?}").contains("lasting"));
     assert!(sign_in_again(&said::sign_in_to_epic_again()));
 }
