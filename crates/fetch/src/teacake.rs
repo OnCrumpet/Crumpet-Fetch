@@ -49,11 +49,31 @@ pub fn googles_terms() -> crate::agreements::Agreement {
 /// What to tell the person before Google Play is set up on this device, a paragraph each.
 /// They have to have said yes to it: see `plan::Action::SetUpGooglePlay`.
 pub fn before_google_play(platform: &crate::platform::Platform) -> Vec<&'static str> {
-    let linux = platform.linux.as_ref();
     let mut said = vec![
         "This app comes from Google Play, which isn't on this computer yet. Crumpet Market can add it now. You only do this once.",
         "It downloads about 1.3 GB, which takes a few minutes, and your system asks for your password.",
     ];
+    said.extend(what_the_system_does(platform));
+    said.push("Google Play is Google's software, and not open source. It is supplied by the Droidloom project, which runs Android apps here, and not by Google. It connects to Google from then on, also before you sign in. You sign in there yourself: Crumpet Market never sees your account.");
+    said
+}
+
+/// Kept with what the person said yes to for one install alone: that Android may start empty.
+pub const STARTS_OVER: &str = "google-play: start over"; // (not shown)
+
+/// What to tell the person before Android starts empty for Google Play, a paragraph each: a
+/// question of its own, after [`before_google_play`], with No as its first answer.
+pub fn before_a_fresh_android() -> [&'static str; 2] {
+    [
+        "Google Play needs a fresh Android. The Android apps you have in Droidloom now, and what you saved in them, will no longer be there.",
+        "A copy of the old data is kept on this computer, where it takes up room. Crumpet Market can't bring it back for you.",
+    ]
+}
+
+/// What adding something to Droidloom brings with it on this system.
+pub fn what_the_system_does(platform: &crate::platform::Platform) -> Vec<&'static str> {
+    let linux = platform.linux.as_ref();
+    let mut said = Vec::new();
     // (Its packages can only be had together with all the others there.)
     if linux.is_some_and(|linux| linux.family == crate::platform::LinuxFamily::Arch) {
         said.push("On this system, it also installs all waiting system updates.");
@@ -61,7 +81,6 @@ pub fn before_google_play(platform: &crate::platform::Platform) -> Vec<&'static 
     if linux.is_some_and(|linux| linux.image) {
         said.push("You have to restart the computer once afterwards.");
     }
-    said.push("Google Play is Google's software, and not open source. It is supplied by the Droidloom project, which runs Android apps here, and not by Google. You sign in to Google there yourself: Crumpet Market never sees your account.");
     said
 }
 
@@ -77,10 +96,9 @@ pub enum PlayHere {
     Ready,
     /// It is not here, and could be.
     CanBeSetUp,
-    /// The Android here has microG in its place, which has no store.
-    HasMicroG,
-    /// The Android here was started without it, and takes it only when it is emptied.
-    AndroidInUse,
+    /// It could be, in an Android that starts empty: the one here has apps already, and was
+    /// started without it (or with microG). Asked about on its own: see [`before_a_fresh_android`].
+    StartsOver,
     WrongProcessor,
     NoGraphics,
     NoWayland,
@@ -92,18 +110,12 @@ impl PlayHere {
     pub fn why_not(self, on_a_tv: bool) -> Option<&'static str> {
         Some(match self {
             PlayHere::Unknown | PlayHere::Ready => return None,
-            PlayHere::CanBeSetUp if !SETS_UP_GOOGLE_PLAY => "This app is only on Google Play, which isn't on this computer",
+            PlayHere::CanBeSetUp | PlayHere::StartsOver if !SETS_UP_GOOGLE_PLAY => "This app is only on Google Play, which isn't on this computer",
             // (The system asks for a password in a window of its own, which no remote reaches.)
-            PlayHere::CanBeSetUp if on_a_tv => {
+            PlayHere::CanBeSetUp | PlayHere::StartsOver if on_a_tv => {
                 "This app is only on Google Play. To set that up, plug in a keyboard and mouse once and open Crumpet Market on the desktop"
             }
-            PlayHere::CanBeSetUp => return None,
-            PlayHere::HasMicroG => {
-                "This app is only on Google Play. You chose microG for Android apps on this computer, which has no store"
-            }
-            PlayHere::AndroidInUse => {
-                "This app is only on Google Play. Android on this computer was started without it, and adding it now would delete the apps in there"
-            }
+            PlayHere::CanBeSetUp | PlayHere::StartsOver => return None,
             PlayHere::WrongProcessor => "This app is only on Google Play, which can't run on this computer's processor",
             PlayHere::NoGraphics => "This app is only on Google Play, which can't run with this computer's graphics",
             PlayHere::NoWayland => {

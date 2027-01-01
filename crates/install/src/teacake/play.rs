@@ -82,9 +82,12 @@ fn understood(said: &serde_json::Value) -> PlayHere {
         // (A word this Crumpet does not know: no promise is made.)
         (Some(_), _) => PlayHere::Unknown,
         (None, Some("ready")) => PlayHere::Ready,
-        (None, Some("no_droidloom" | "not_added")) => PlayHere::CanBeSetUp,
-        (None, Some("microg")) => PlayHere::HasMicroG,
-        (None, Some("needs_new_storage")) => PlayHere::AndroidInUse,
+        (None, Some("no_droidloom" | "not_added" | "microg" | "needs_new_storage")) => {
+            match said["start_over"] == true {
+                true => PlayHere::StartsOver,
+                false => PlayHere::CanBeSetUp,
+            }
+        }
         (None, _) => PlayHere::Unknown,
     }
 }
@@ -92,8 +95,9 @@ fn understood(said: &serde_json::Value) -> PlayHere {
 /// What apps that use Google's services find here.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum With {
-    /// Google's own, with its store. In Droidloom only.
-    GooglePlay,
+    /// Google's own, with its store. In Droidloom only. With `start_over` where the person
+    /// said yes to an Android that starts empty.
+    GooglePlay { start_over: bool },
     /// The open-source stand-in, which has no store. In Droidloom where that is here, else
     /// in Teacake's own engine, which takes it at any time and without a password.
     MicroG,
@@ -109,19 +113,34 @@ pub enum MicroG {
     Here,
 }
 
+/// What to tell the person before microG is added, where that is more than a press of a button:
+/// it then goes into Droidloom, by way of the system. Empty where there is nothing to ask.
+pub fn before_microg(dirs: &Dirs, platform: &crumpet_fetch::platform::Platform) -> Vec<&'static str> {
+    if !droidloom_is_here(dirs) {
+        return Vec::new();
+    }
+    let mut said =
+        vec!["microG goes into Droidloom, the Android on this computer. Your system asks for your password."];
+    said.extend(crumpet_fetch::teacake::what_the_system_does(platform));
+    said
+}
+
 /// Costs two starts of Teacake at most, and never starts Android.
 pub fn microg_here(dirs: &Dirs) -> MicroG {
     microg_with(dirs, release(), crumpet_fetch::teacake::keeps_apart())
 }
 
 pub(super) fn microg_with(dirs: &Dirs, release: Option<Release>, apart: bool) -> MicroG {
-    let play = here_with(dirs, release, true);
-    if play == PlayHere::HasMicroG {
-        return MicroG::Here;
-    }
     if droidloom_is_here(dirs) {
-        return if play == PlayHere::CanBeSetUp { MicroG::CanBeAdded } else { MicroG::NotOffered };
+        let said = find_runner(dirs).and_then(|runner| ask(&runner, &["google-play"], &mut || true).ok()?.ok());
+        return match said.as_ref().and_then(|said| said["state"].as_str()) {
+            Some("microg") => MicroG::Here,
+            // (Never by emptying Android.)
+            Some("not_added") if said.as_ref().is_some_and(|said| said["start_over"] != true) => MicroG::CanBeAdded,
+            _ => MicroG::NotOffered,
+        };
     }
+    let play = here_with(dirs, release, true);
     if play == PlayHere::Unknown || !apart {
         return MicroG::NotOffered;
     }
@@ -152,13 +171,14 @@ pub(super) fn set_up_with(
     release: Option<Release>,
     progress: side_program::Progress,
 ) -> Result<bool> {
-    if with == With::GooglePlay && !crumpet_fetch::teacake::SETS_UP_GOOGLE_PLAY {
+    let for_play = matches!(with, With::GooglePlay { .. });
+    if for_play && !crumpet_fetch::teacake::SETS_UP_GOOGLE_PLAY {
         return Err(not_set_up(with, "This version of Crumpet doesn't set it up."));
     }
     let runner = runner_to_install_with(http, dirs, release, progress)?;
     stage::on(Stage::GettingReady);
     let name = with.name();
-    let in_droidloom = with == With::GooglePlay || droidloom_is_here(dirs);
+    let in_droidloom = for_play || droidloom_is_here(dirs);
     if !in_droidloom {
         if !place.apart {
             return Err(not_set_up(with, format!("{}.", crumpet_fetch::compat::NOT_KEPT_APART)));
@@ -169,26 +189,29 @@ pub(super) fn set_up_with(
         return Ok(false);
     }
     let is = ask(&runner, &["google-play"], &mut || progress(0, None))?;
-    let is = is.map_or(PlayHere::Unknown, |said| understood(&said));
-    match (with, is) {
-        (With::GooglePlay, PlayHere::Ready) | (With::MicroG, PlayHere::HasMicroG) => return Ok(false),
-        (_, PlayHere::CanBeSetUp) => {}
-        (_, PlayHere::Unknown) => return Err(not_set_up(with, "It needs a newer Teacake.")),
-        (With::MicroG, PlayHere::Ready) => {
+    let said = is.map_err(|_| not_set_up(with, "It needs a newer Teacake."))?;
+    match (with, understood(&said), said["state"].as_str()) {
+        (With::GooglePlay { .. }, PlayHere::Ready, _) | (With::MicroG, _, Some("microg")) => return Ok(false),
+        (With::MicroG, PlayHere::Ready, _) => {
             return Err(not_set_up(
                 with,
                 "Android on this computer has Google Play already, and can only have one of the two.",
             ))
         }
-        (_, PlayHere::AndroidInUse) => return Err(android_in_use(with)),
-        (_, why) => return Err(not_set_up(with, format!("{}.", why.why_not(false).unwrap_or_default()))),
+        (_, PlayHere::CanBeSetUp, _) | (With::GooglePlay { start_over: true }, PlayHere::StartsOver, _) => {}
+        (_, PlayHere::StartsOver, _) => return Err(android_in_use(with)),
+        (_, PlayHere::Unknown, _) => return Err(not_set_up(with, "It needs a newer Teacake.")),
+        (_, why, _) => return Err(not_set_up(with, format!("{}.", why.why_not(false).unwrap_or_default()))),
     }
     if !progress(0, None) {
         return Err(Error::Cancelled);
     }
-    stage::on(Stage::Installing);
+    stage::on(if for_play { Stage::AddingGooglePlay } else { Stage::Installing });
     // (Not stopped once it has begun, whatever the person presses.)
-    let words = ["setup", DROIDLOOM, "--with", name, "--agreed"]; // (not shown)
+    let mut words = vec!["setup", DROIDLOOM, "--with", name, "--agreed"]; // (not shown)
+    if with == (With::GooglePlay { start_over: true }) && understood(&said) == PlayHere::StartsOver {
+        words.push("--start-over"); // (not shown)
+    }
     match ask(&runner, &words, &mut || true)? {
         Ok(done) => Ok(done["restart"] == true),
         Err((code, _)) if code == "cancelled" => Err(Error::Cancelled),
@@ -201,7 +224,7 @@ impl With {
     /// As Teacake calls it.
     fn name(self) -> &'static str {
         match self {
-            With::GooglePlay => "google-play",
+            With::GooglePlay { .. } => "google-play",
             With::MicroG => "microg",
         }
     }
@@ -213,7 +236,7 @@ fn droidloom_is_here(dirs: &Dirs) -> bool {
 
 fn not_set_up(with: With, why: impl Into<String>) -> Error {
     Told::new(match with {
-        With::GooglePlay => "Google Play could not be set up.",
+        With::GooglePlay { .. } => "Google Play could not be set up.",
         With::MicroG => "microG could not be set up.",
     })
     .detail(why)
@@ -228,7 +251,7 @@ fn refused(with: With, said: &str) -> Error {
 fn android_in_use(with: With) -> Error {
     not_set_up(
         with,
-        "Android on this computer was already started without it. Adding it now would delete the apps in Android and what you saved in them, so Crumpet Market leaves it as it is. Nothing was changed.",
+        "Android on this computer already has apps, and was started without it. Adding it now would empty Android. Nothing was changed.",
     )
 }
 
@@ -323,6 +346,26 @@ pub(super) fn get_within(
             return Ok(None);
         }
     }
+}
+
+/// Start an app that is in Droidloom, whole Android and all, which can take a minute. `None`:
+/// this is none of Droidloom's. `Some(Ok(false))`: the person removed it there, and what
+/// started it here is gone now too.
+pub fn start_in_droidloom(dirs: &Dirs, program: &Path) -> Option<Result<bool>> {
+    let folder = super::folder_of(dirs, program).filter(|folder| Engine::of(folder) == Engine::Droidloom)?;
+    let (package, runner) = (super::package_of(&folder)?, find_runner(dirs)?);
+    Some(match ask(&runner, &["launch", &package, "--engine", DROIDLOOM], &mut || true) {
+        Ok(Ok(_)) => Ok(true),
+        Ok(Err((code, _))) if code == "not_installed" => {
+            let _ = std::fs::remove_dir_all(&folder);
+            Ok(false)
+        }
+        Ok(Err((_, said))) => Err(Told::new("{name} did not start.")
+            .plain("This app did not start.")
+            .detail(format!("Teacake said: {said}"))
+            .into()),
+        Err(e) => Err(e),
+    })
 }
 
 /// The apps that have come from Google Play since the person was sent there for them, for a

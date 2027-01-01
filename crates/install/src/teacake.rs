@@ -843,7 +843,10 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
 }
 
 mod play;
-pub use play::{get_from_play, google_play_here, kept_from_play, microg_here, set_up, Came, MicroG, With};
+pub use play::{
+    before_microg, get_from_play, google_play_here, kept_from_play, microg_here, set_up, start_in_droidloom, Came,
+    MicroG, With,
+};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

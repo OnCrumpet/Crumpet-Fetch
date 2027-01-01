@@ -236,14 +236,19 @@ mod tests {
             catalog.sources.push(std::sync::Arc::new(GooglePlay));
             catalog.details(&id)
         };
-        for (is, action) in [(PlayHere::Ready, Action::GooglePlay), (PlayHere::CanBeSetUp, Action::SetUpGooglePlay)] {
+        let sets_up = Action::SetUpGooglePlay;
+        for (is, action) in [
+            (PlayHere::Ready, Action::GooglePlay),
+            (PlayHere::CanBeSetUp, sets_up.clone()),
+            (PlayHere::StartsOver, sets_up),
+        ] {
             let platform = linux(is, "linux-x64-arch");
             assert!(GooglePlay.available_on(&platform));
             let plan = page(platform).unwrap().release.unwrap().options.remove(0).plan;
             assert_eq!((plan.action, plan.verb.as_str()), (action, "Install"), "as at every other source");
         }
         use PlayHere::*;
-        for is in [HasMicroG, AndroidInUse, WrongProcessor, NoGraphics, NoWayland] {
+        for is in [WrongProcessor, NoGraphics, NoWayland] {
             let platform = linux(is, "linux-x64-arch");
             assert!(!GooglePlay.available_on(&platform));
             let page = page(platform).unwrap();

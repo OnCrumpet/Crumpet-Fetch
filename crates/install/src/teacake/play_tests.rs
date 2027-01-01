@@ -4,10 +4,15 @@ use super::*;
 use crumpet_fetch::teacake::PlayHere;
 use std::time::Duration;
 
+const PLAY: With = With::GooglePlay { start_over: false };
 const ID: &str = "play:org.example.mines";
 
 fn state(trial: &Trial, state: &str, problem: &str) {
     trial.says("play.state", &format!(r#"{{"state":"{state}","problem":{problem},"running":false}}"#));
+}
+
+fn has_apps(trial: &Trial, state: &str) {
+    trial.says("play.state", &format!(r#"{{"state":"{state}","problem":null,"running":false,"start_over":true}}"#));
 }
 
 fn newer() -> Option<Release> {
@@ -34,8 +39,10 @@ fn what_teacake_says_of_google_play_is_understood() {
     assert_eq!(here("ready", "null"), PlayHere::Ready);
     assert_eq!(here("no_droidloom", "null"), PlayHere::CanBeSetUp);
     assert_eq!(here("not_added", "null"), PlayHere::CanBeSetUp);
-    assert_eq!(here("microg", "null"), PlayHere::HasMicroG);
-    assert_eq!(here("needs_new_storage", "null"), PlayHere::AndroidInUse);
+    assert_eq!(here("microg", "null"), PlayHere::CanBeSetUp, "in its place");
+    assert_eq!(here("needs_new_storage", "null"), PlayHere::CanBeSetUp, "nothing is in that Android");
+    has_apps(&trial, "needs_new_storage");
+    assert_eq!(here_with(&trial.dirs, None, true), PlayHere::StartsOver);
     assert_eq!(here("no_droidloom", "\"processor\""), PlayHere::WrongProcessor);
     assert_eq!(here("ready", "\"no_wayland\""), PlayHere::NoWayland, "there, and cannot open");
     assert_eq!(here("ready", "\"something_new\""), PlayHere::Unknown, "no promise");
@@ -109,14 +116,20 @@ fn google_play_that_does_not_open_says_why() {
 fn google_play_is_set_up_only_where_android_can_take_it_in() {
     let trial = Trial::new("play-setup");
     let began = |trial: &Trial| trial.asked_whole().iter().any(|line| line.contains("setup"));
-    state(&trial, "needs_new_storage", "null");
-    assert!(sets_up(&trial, With::GooglePlay).is_err() && !began(&trial), "what is in Android is never touched");
-    state(&trial, "microg", "null");
-    assert!(sets_up(&trial, With::GooglePlay).is_err() && !began(&trial));
+    for is in ["needs_new_storage", "microg"] {
+        has_apps(&trial, is);
+        assert!(sets_up(&trial, PLAY).is_err() && !began(&trial), "nobody said that Android may be emptied");
+    }
+    let agreed = With::GooglePlay { start_over: true };
+    sets_up(&trial, agreed).unwrap();
+    assert!(trial
+        .asked_whole()
+        .contains(&"--json setup droidloom --with google-play --agreed --start-over".to_string()));
     state(&trial, "ready", "null");
-    assert!(!sets_up(&trial, With::GooglePlay).unwrap() && !began(&trial), "there already");
+    assert!(!sets_up(&trial, PLAY).unwrap() && !began(&trial), "there already");
     state(&trial, "no_droidloom", "null");
-    assert!(sets_up(&trial, With::GooglePlay).unwrap(), "a restart is needed");
+    assert!(sets_up(&trial, agreed).unwrap(), "a restart is needed");
+    // (Agreed to, and not needed: nothing is emptied.)
     assert!(trial.asked_whole().contains(&"--json setup droidloom --with google-play --agreed".to_string()));
 }
 
@@ -127,7 +140,7 @@ fn a_setup_is_stopped_only_before_it_begins() {
     state(&trial, "no_droidloom", "null");
     let place = Place { home: None, apart: true };
     let mut asked = 0;
-    let stopped = set_up_with(&Nothing, &trial.dirs, place, With::GooglePlay, None, &mut |_, _| false);
+    let stopped = set_up_with(&Nothing, &trial.dirs, place, PLAY, None, &mut |_, _| false);
     assert!(matches!(stopped, Err(Error::Cancelled)));
     assert!(!trial.asked_whole().iter().any(|line| line.contains("setup")));
     // Stopped while it is at it: it goes on to its end.
@@ -137,7 +150,7 @@ fn a_setup_is_stopped_only_before_it_begins() {
         asked += 1;
         !std::fs::read_to_string(root.join("asked")).unwrap_or_default().contains("setup")
     };
-    let done = set_up_with(&Nothing, &trial.dirs, place, With::GooglePlay, None, &mut going);
+    let done = set_up_with(&Nothing, &trial.dirs, place, PLAY, None, &mut going);
     assert!(done.unwrap() && asked > 0);
 }
 
@@ -180,4 +193,19 @@ fn microg_is_offered_where_it_can_be_added() {
         state(&trial, said, "null");
         assert_eq!(microg_with(&trial.dirs, None, true), is, "{said}");
     }
+}
+
+#[test]
+fn an_app_removed_inside_android_is_gone_here_once_it_is_started() {
+    let trial = Trial::new("play-gone");
+    state(&trial, "ready", "null");
+    trial.says("installs-at-once", "");
+    let run = gets(&trial, 5_000).unwrap().unwrap();
+    assert!(start_in_droidloom(&trial.dirs, &run).unwrap().unwrap());
+    trial.fails("launch", "launch", "the app closed right after its start");
+    assert!(start_in_droidloom(&trial.dirs, &run).unwrap().is_err() && run.is_file(), "still there");
+    trial.fails("launch", "not_installed", "no engine has the app");
+    assert!(!start_in_droidloom(&trial.dirs, &run).unwrap().unwrap());
+    assert!(!run.exists());
+    assert!(start_in_droidloom(&trial.dirs, Path::new("/usr/bin/tern")).is_none(), "none of Android's");
 }

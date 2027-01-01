@@ -24,7 +24,7 @@ case "$*" in *"--engine droidloom"*) ends="--engine droidloom"; has="$here/droid
 engine="$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64"
 case "$json $*" in
     "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list") ;;
-    "yes engines" | "yes google-play" | "yes google-play org."* | "yes list --no-start" | "yes setup apk-starter --with microg" | "yes setup droidloom --with "*" --agreed") ;;
+    "yes engines" | "yes launch "*" --engine droidloom" | "yes google-play" | "yes google-play org."* | "yes list --no-start" | "yes setup apk-starter --with microg" | "yes setup droidloom --with "*" --agreed"*) ;;
     "no launch "*" $ends") [ -e "$has/$2" ]; exit ;;
     *) echo "usage" >&2; exit 2 ;;
 esac

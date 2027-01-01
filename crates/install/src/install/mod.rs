@@ -533,7 +533,8 @@ fn execute_step(
                 .detail("Crumpet Market shows what that means, and sets it up once you agree.")
                 .into());
         }
-        if crate::teacake::set_up(http, dirs, crate::teacake::With::GooglePlay, progress)? {
+        let start_over = accepted.iter().any(|key| key == crumpet_fetch::teacake::STARTS_OVER);
+        if crate::teacake::set_up(http, dirs, crate::teacake::With::GooglePlay { start_over }, progress)? {
             return Err(crumpet_fetch::told::Told::new("Restart this computer, then install {name}.")
                 .plain("Restart this computer, then install this app.")
                 .detail("Google Play is set up. It starts working after a restart.")
