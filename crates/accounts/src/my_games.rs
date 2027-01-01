@@ -210,7 +210,7 @@ mod tests {
             steam_played: &root.join("steam-played.json"),
             cache: &root.join("cache"),
         };
-        steam_played::keep(places.steam_played, &[(620, 90, 1_000)]).unwrap();
+        steam_played::keep(places.steam_played, &[(620, 90, 1_600_000_000)]).unwrap();
         let stores = Stores::default();
         // Before anything is asked: what the device itself knows.
         let at_once = joined(copies(&places, &stores, &|| false));
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(games.len(), 1, "the program is no game, and both stores' copies are one: {games:?}");
         assert_eq!((games[0].copies.len(), games[0].first().id.to_string().as_str()), (2, "steam:620"));
         assert!(games[0].players().together && games[0].installed());
-        assert_eq!((games[0].played(), games[0].last()), (90 * 60, 1_000));
+        assert_eq!((games[0].played(), games[0].last()), (90 * 60, 1_600_000_000));
         // Known from then on without asking.
         let asked = stores.0.load(Ordering::SeqCst);
         assert_eq!(joined(copies(&places, &stores, &|| true)).len(), 1);

@@ -1920,7 +1920,7 @@ mod launch_tests {
         let broken = script("broken", "echo 'AppImages require FUSE to run.' >&2; exit 127");
         assert!(launch_watched(&broken, &[], watch).unwrap_err().to_string().contains("FUSE"));
         // One that stays up, and one that finishes cleanly, both count as started.
-        assert!(launch_watched(&script("stays", "sleep 3"), &[], std::time::Duration::from_millis(300)).is_ok());
+        assert!(launch_watched(&script("stays", "sleep 5"), &[], std::time::Duration::from_millis(300)).is_ok());
         assert!(launch_watched(&script("done", "exit 0"), &[], watch).is_ok());
         // Timed: one that is still running after its first moments says, when it
         // ends, how long it ran; one that ended at once says nothing.
@@ -1943,6 +1943,84 @@ mod launch_tests {
         assert!((3..=15).contains(&seconds), "{seconds}");
         assert!(told.recv_timeout(std::time::Duration::from_millis(1200)).is_err(), "told twice, or by the quick one");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The script GOG's Linux games are started by ends well though the game lacked a
+    /// library; and a game can close a moment after the watching is over.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_came_to_nothing_is_said_to_have() {
+        use std::os::unix::fs::PermissionsExt;
+        let _one_at_a_time = super::SCRIPTS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("crumpet-launch-nothing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = |name: &str, body: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let lacks =
+            "echo './game: error while loading shared libraries: libjpeg.so.8: cannot open shared object file' >&2";
+        let watch = std::time::Duration::from_millis(1500);
+        let said = launch_watched(&script("lacks", lacks), &[], watch).unwrap_err().to_string();
+        assert!(said.contains("libjpeg.so.8"), "{said}");
+        // One that found another way after that, and says so, did start.
+        let other = script("other", &format!("{lacks}; echo 'using our own' >&2"));
+        assert!(launch_watched(&other, &[], watch).is_ok());
+        // Nor is it one that left a game running, whatever a helper lacked.
+        assert!(launch_watched(&script("helper", &format!("{lacks}; sleep 2 &")), &[], watch).is_ok());
+
+        // Past its first moments: why, then that it ended, with no time played.
+        let ends = |name: &str, body: &str| {
+            let (tell, told) = std::sync::mpsc::channel::<String>();
+            let why = tell.clone();
+            let played = Box::new(move |seconds: u64, ended: bool| tell.send(format!("{seconds} {ended}")).unwrap());
+            let soon: ClosedSoon = Box::new(move |error| why.send(error.to_string()).unwrap());
+            assert!(launch_told(&script(name, body), &[], played, Some(soon)).unwrap());
+            told.into_iter().collect::<Vec<String>>()
+        };
+        let broke = std::thread::scope(|scope| {
+            let broke = scope.spawn(|| ends("broke", "sleep 5; exit 3"));
+            let well = scope.spawn(|| ends("well", "sleep 3"));
+            let untold = scope.spawn(|| {
+                let (tell, told) = std::sync::mpsc::channel::<(u64, bool)>();
+                let played = Box::new(move |seconds: u64, ended: bool| tell.send((seconds, ended)).unwrap());
+                assert!(launch_timed_with(&script("untold", "sleep 5; exit 3"), &[], played).unwrap());
+                told.into_iter().collect::<Vec<_>>()
+            });
+            let told = scope.spawn(|| ends("told", "sleep 5; kill -TERM $$"));
+            for quiet in [well, told] {
+                let quiet = quiet.join().unwrap();
+                assert!(quiet.len() == 1 && quiet[0].ends_with("true") && !quiet[0].starts_with('0'), "{quiet:?}");
+            }
+            // (Where nobody asked to be told, its time counts.)
+            let untold = untold.join().unwrap();
+            assert!(untold.len() == 1 && untold[0].0 > 0 && untold[0].1, "{untold:?}");
+            broke.join().unwrap()
+        });
+        assert_eq!(broke, ["It closed soon after it started, with an error.", "0 true"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_a_program_is_not_its_error_and_neither_is_one_after_a_while() {
+        use super::launch::came_to_nothing;
+        use std::os::unix::process::ExitStatusExt;
+        let ended = |raw| std::process::ExitStatus::from_raw(raw);
+        let (soon, later) = (std::time::Duration::from_secs(20), std::time::Duration::from_secs(70));
+        for told in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGKILL] {
+            // By the signal itself, and as a shell passes it on.
+            assert!(
+                !came_to_nothing(soon, &ended(told)) && !came_to_nothing(soon, &ended((128 + told) << 8)),
+                "{told}"
+            );
+        }
+        for broke in [libc::SIGSEGV, libc::SIGABRT, (128 + libc::SIGSEGV) << 8, 1 << 8] {
+            assert!(came_to_nothing(soon, &ended(broke)) && !came_to_nothing(later, &ended(broke)), "{broke}");
+        }
+        assert!(!came_to_nothing(soon, &ended(0)));
     }
 }
 
