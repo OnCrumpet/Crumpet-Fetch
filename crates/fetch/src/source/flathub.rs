@@ -745,6 +745,7 @@ impl Flathub {
             released: None,
             to_come: false,
             adds_to: None,
+            owned: false,
             id: AppId::new(SourceKind::Flathub, id),
         }
     }

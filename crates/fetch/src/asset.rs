@@ -54,6 +54,9 @@ pub enum Format {
     /// A game from the person's own Epic library: Legendary downloads it with their
     /// sign-in (see `install::epic`).
     EpicGame,
+    /// A game's own files from itch.io, zipped or as one program, for a person who is
+    /// signed in there: put into a folder of its own (see `install::itch`).
+    ItchGame,
     /// A game its maker's own launcher installs and runs: the launcher is opened on it
     /// (see `launchers`).
     LauncherGame,
@@ -113,6 +116,7 @@ impl Format {
             Format::Torrent => "Torrent",
             Format::GogGame => "GOG installer",
             Format::EpicGame => "Epic download",
+            Format::ItchGame => "itch.io download",
             Format::LauncherGame => "Opens in its launcher",
             Format::AddOn => "Game add-on",
             Format::Extension => "App add-on",
@@ -152,6 +156,7 @@ impl Format {
             | Format::Torrent
             | Format::GogGame
             | Format::EpicGame
+            | Format::ItchGame
             | Format::LauncherGame
             | Format::AddOn
             | Format::Extension

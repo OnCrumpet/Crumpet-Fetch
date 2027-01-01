@@ -59,6 +59,9 @@ pub enum Action {
     GogGame,
     /// Have Legendary download a game the person owns at Epic.
     EpicGame,
+    /// Fetch a game's files from itch.io with the person's sign-in, and put them in a
+    /// folder of their own (see `itch`).
+    ItchGame,
     /// Open the launcher of the game's maker on it, which installs and runs it.
     OpenLauncher,
     /// Put a community add-on into the game it is for. Which files go where is said by
@@ -433,6 +436,38 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 command: None,
             };
         }
+        // A list of games, not a store: what is behind its page is the makers' own.
+        Format::StoreApp if crate::source::freetogame::page_ok(&asset.url) => {
+            return InstallPlan {
+                action: Action::OpenStore,
+                verb: "See it on FreeToGame".to_string(),
+                steps: vec![
+                    "Crumpet Market opens the game's page at FreeToGame, a website that lists free-to-play games"
+                        .to_string(),
+                    "From there you go on to the game's own site, to play it or to install it".to_string(),
+                    "Crumpet Market downloads nothing itself".to_string(),
+                ],
+                command: None,
+            };
+        }
+        Format::ItchGame => {
+            let made_for = crate::account::ItchDownload::read(&asset.url).map(|download| download.os);
+            let last = match (made_for, p.os) {
+                (Some(crate::platform::Os::Windows), crate::platform::Os::Linux) => {
+                    "It is set up to run on Linux through Proton, in a folder of its own"
+                }
+                _ => "It is put into a folder of its own in your Applications folder",
+            };
+            return InstallPlan {
+                action: Action::ItchGame,
+                verb: "Install".to_string(),
+                steps: vec![
+                    format!("Crumpet Market fetches {file} from itch.io, with your sign-in there"),
+                    last.to_string(),
+                ],
+                command: None,
+            };
+        }
         Format::EpicGame => {
             let last = match p.os {
                 crate::platform::Os::Linux => "It is set up to run on Linux through Proton, in a folder of its own",
@@ -509,6 +544,7 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 "https" if asset.url.starts_with("https://store.epicgames.com/") => {
                     ("Epic's website", "Get it on Epic")
                 }
+                "https" if crate::source::itch::key_of(&asset.url).is_some() => ("itch.io", "Get it on itch.io"),
                 "https" if asset.url.starts_with("https://play.google.com/") => {
                     ("Google Play", "Get it on Google Play")
                 }
@@ -704,6 +740,8 @@ pub fn store_link_ok(url: &str) -> bool {
         // GOG's pages go by a name in small letters, and so do Epic's.
         || url.strip_prefix("https://www.gog.com/en/game/").is_some_and(crate::source::gog::slug_ok)
         || url.strip_prefix("https://store.epicgames.com/en-US/p/").is_some_and(crate::source::epic::slug_ok)
+        // itch.io's have the maker in the place's own name.
+        || crate::source::itch::key_of(url).and_then(|key| crate::source::itch::page(&key)).as_deref() == Some(url)
         || url.strip_prefix("https://www.xbox.com/play/games/").and_then(|rest| rest.split_once('/')).is_some_and(
             |(name, id)| {
                 let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
@@ -714,6 +752,7 @@ pub fn store_link_ok(url: &str) -> bool {
         || url
             .strip_prefix("https://play.google.com/store/apps/details?id=")
             .is_some_and(|name| crate::model::valid_key(crate::model::SourceKind::GooglePlay, name))
+        || crate::source::freetogame::page_ok(url)
         || crate::source::live::buying_page(url).is_some()
         || crate::source::huggingface::pocketpal_link_ok(url)
 }

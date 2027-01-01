@@ -109,6 +109,7 @@ fn wants_terminal(dirs: &Dirs, id: &str, appimage: &Path) -> bool {
     if !is_appimage
         || crate::winrun::folder_of(dirs, appimage).is_some()
         || super::gog::folder_of(dirs, appimage).is_some()
+        || super::itch::folder_of(dirs, appimage).is_some()
         || super::unpacked::folder_of(dirs, appimage).is_some()
     {
         return false;
@@ -203,6 +204,10 @@ pub(super) fn appimage_icon(dirs: &Dirs, id: &str, appimage: &Path) -> Option<Pa
         let to = kept.join(format!("{slug}.png"));
         std::fs::copy(&icon, &to).ok()?;
         return Some(to);
+    }
+    // Nor is what starts a game from itch.io, which names no picture of its own.
+    if super::itch::folder_of(dirs, appimage).is_some() {
+        return None;
     }
     use std::process::{Command, Stdio};
     if !cfg!(target_os = "linux") {
