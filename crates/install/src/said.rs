@@ -361,6 +361,19 @@ pub fn already_downloading() -> Error {
         .into()
 }
 
+/// The same app is being installed by another of Crumpet's apps.
+pub fn already_installing() -> Error {
+    Told::new("This is already being installed.").detail("Try again when it is done.").action(Action::TryAgain).into()
+}
+
+/// It is to be taken off, and a Crumpet app is at it: what that puts in would be in no library.
+pub fn busy_with_it() -> Error {
+    Told::new("This is being installed, updated or removed right now.")
+        .detail("Try again when it is done.")
+        .action(Action::TryAgain)
+        .into()
+}
+
 /// Extra content, and the game it goes into is not on the device. `game` is that game,
 /// where it is known which: a client puts it in and goes on.
 pub fn needs_game(game: Option<(crumpet_fetch::model::AppId, &str)>) -> Error {
@@ -458,6 +471,16 @@ pub fn not_the_real_source(name: &str, remote: &str, address: &str) -> Error {
 /// The tool that takes an app off ended well, and the app is still there.
 pub fn still_there() -> Error {
     Told::new(format!("{NAME} is still on this device")).into()
+}
+
+/// Some of an app's files could not be taken off the disk: it is in the library still, to be
+/// tried again.
+pub fn files_stay() -> Error {
+    Told::new(format!("{NAME} could not be uninstalled."))
+        .plain("This could not be uninstalled.")
+        .detail("Some of its files could not be removed. If it is open, close it and try again.")
+        .action(Action::TryAgain)
+        .into()
 }
 
 /// Its own tool has nothing to take off, and Windows still lists it as installed.
