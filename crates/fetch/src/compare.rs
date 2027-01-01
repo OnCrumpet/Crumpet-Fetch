@@ -74,6 +74,8 @@ pub struct Side<'a> {
     pub price: Cell,
     /// It has nothing of the app that installs on this device, nor is any of it here.
     pub nothing_here: bool,
+    /// Made for Android and run here by an engine of its own, as F-Droid's are on a Linux.
+    pub from_android: bool,
     /// What keeps a game's anti-cheat from running here.
     pub blocked: Option<Blocked>,
     /// As the app shows them beside a source.
@@ -90,6 +92,7 @@ impl<'a> Side<'a> {
             version: String::new(),
             price: Cell::default(),
             nothing_here: false,
+            from_android: false,
             blocked: None,
             rating: String::new(),
             used: String::new(),
@@ -165,7 +168,15 @@ pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
         row("Version", named(versions)),
         row("Last update", answered(&|_, details| last_update(details, now))),
         row("Checked", of_each(&|side| reviewed(side.summary(), side.option(), side.own(), system))),
-        row("Sandbox", of_each(&|side| sandbox(side.summary(), side.option(), side.own(), system))),
+        row(
+            "Sandbox",
+            of_each(&|side| match side.option().is_none() && side.from_android {
+                // (Android would keep it apart, and is not here: what does instead is known
+                // once there is a file.)
+                true => Cell { asking: matches!(side.answer, Answer::Waiting), ..Cell::default() },
+                false => sandbox(side.summary(), side.option(), side.own(), system),
+            }),
+        ),
         row("Published by", named(answered(&|side, _| publisher(side.summary(), system)))),
         row("Updates", of_each(&|side| updates(side.summary().id.source, side.option(), by_us))),
         row("Copy protection", of_each(&|side| copy_protection(side.summary().id.source))),
@@ -358,8 +369,9 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cel
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Snap => cell(Plain, "By its store"),
         S::Launchers => cell(Plain, "By its launcher"),
         S::Web | S::XboxCloud => cell(Plain, "Always current"),
-        S::Gog | S::Amazon => cell(Mind, "You do it yourself"),
-        S::Torrent | S::Retro => Cell::default(),
+        S::Gog => cell(Mind, "You do it yourself"),
+        // (A game from Amazon gets none any more, which its page says.)
+        S::Torrent | S::Retro | S::Amazon => Cell::default(),
         // (Another model is another one to install.)
         S::HuggingFace => Cell::default(),
         _ => cell(Plain, by_us),
@@ -711,6 +723,23 @@ mod tests {
         // Nothing but a note is something to show.
         let noted = Row { name: "Price", price: true, cells: vec![cell_with(Plain, "", "Not now"), Cell::default()] };
         assert_eq!(worth_showing(vec![noted], false).0.len(), 1);
+    }
+
+    /// Android keeps what F-Droid has apart, and is not there on a Linux: nothing is said of a
+    /// sandbox until there is a file, and what runs it.
+    #[test]
+    fn an_android_app_on_a_linux_is_not_said_to_be_sandboxed() {
+        let listed = AppSummary::new(AppId::parse("fdroid:org.fern").unwrap(), "Fern");
+        let said = |from_android: bool, answer: Answer| {
+            let side = Side { from_android, ..Side::new(listed.clone(), answer) };
+            let rows = rows(&[side], "By Crumpet Test", "Arch Linux", 0);
+            let cell = rows.iter().find(|row| row.name == "Sandbox").unwrap().cells[0].clone();
+            (cell.text, cell.asking)
+        };
+        assert_eq!(said(false, Answer::Waiting), ("Sandboxed".into(), false), "on an Android");
+        assert_eq!(said(true, Answer::Waiting), ("".into(), true));
+        assert_eq!(said(true, Answer::Silent), ("".into(), false));
+        assert_eq!(updates(SourceKind::Amazon, None, "By Crumpet Test"), Cell::default());
     }
 
     /// What is to be minded is never ticked, nor the other way round: whether it runs here, who
