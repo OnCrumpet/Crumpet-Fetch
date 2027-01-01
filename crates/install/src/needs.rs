@@ -248,11 +248,12 @@ pub fn first(platform: &Platform, dirs: &Dirs, option: &InstallOption) -> Option
 }
 
 /// Does this app bring a source of apps with it (Flatpak, snapd)? A client asks for the PIN
-/// before one, where one is set, and looks anew at what this device has after it.
+/// before one, where one is set, and looks anew at what this device has after it. (Arch has
+/// snapd in the AUR only.)
 pub fn brings_a_source(app: &AppId) -> Option<Helper> {
     let own = matches!(
         app.source,
-        SourceKind::Pacman | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk
+        SourceKind::Pacman | SourceKind::Aur | SourceKind::Apt | SourceKind::Dnf | SourceKind::Zypper | SourceKind::Apk
     );
     match app.key.to_lowercase().as_str() {
         "flatpak" if own => Some(Helper::Flatpak),

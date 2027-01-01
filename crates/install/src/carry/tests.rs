@@ -57,6 +57,8 @@ struct Person {
     host: FakeHost,
     signed_in: bool,
     going: Cell<bool>,
+    /// What the library has of the app.
+    here: Option<InstalledApp>,
     instead: Instead,
     /// Packages that were looked up.
     looked_up: RefCell<Vec<String>>,
@@ -80,6 +82,7 @@ impl Person {
             host: FakeHost::default(),
             signed_in: true,
             going: Cell::new(true),
+            here: None,
             instead: Box::new(instead),
             looked_up: RefCell::default(),
             http: Arc::new(Nothing),
@@ -136,7 +139,7 @@ impl Carrier for Person {
         Ok(())
     }
     fn installed(&self, _: &str) -> Option<InstalledApp> {
-        None
+        self.here.clone()
     }
     fn details(&self, id: &AppId) -> Result<AppDetails> {
         self.looked_up.borrow_mut().push(id.to_string());
@@ -419,6 +422,16 @@ fn a_windows_program_goes_in_with_the_licences_that_were_accepted() {
     std::fs::write(&own, recipe.replace("wide", "narrow")).unwrap();
     person.installs(&wanted).0.result.unwrap();
     assert_eq!(written(), "narrow");
+    // One that an earlier version gave a folder by another name is updated there, where what it
+    // saved is, and gets no second Windows.
+    let older = folder.with_file_name("kestrel");
+    std::fs::rename(&folder, &older).unwrap();
+    let mut here = InstalledApp::new(&wanted.app, "2.0", "", "", 1);
+    here.store_managed = true;
+    here.path = Some(older.join("run").display().to_string());
+    person.here = Some(here);
+    let file = person.installs(&wanted).0.result.unwrap().file.unwrap();
+    assert!(file.starts_with(&older) && !folder.exists(), "{}", file.display());
     // What runs Windows programs is fetched on the way: how much of that is in is not said to
     // be the program's. (Here it is not what it should be, and nothing goes in.)
     std::fs::rename(person.root.join("bin/umu-run"), person.root.join("bin/python3")).unwrap();
@@ -634,6 +647,15 @@ fn what_comes_through_flatpak_has_flatpak_before_it() {
         let any = needs.map(|needs| needs.any.iter().map(AppId::to_string).collect::<Vec<_>>());
         assert_eq!(any, (!flatpak).then(|| vec!["apt:flatpak".to_string()]));
     }
+    // Nor is an age limit got round by there being no Flatpak yet.
+    let http = Arc::new(crumpet_fetch::demo::DemoHttp);
+    let mut catalog = Catalog::new(platform(false), http, Default::default());
+    catalog.set_parental(crumpet_fetch::parental::Policy {
+        family_mode: true,
+        up_to_age: Some(3),
+        ..Default::default()
+    });
+    assert!(look_up(&first, &catalog, &[], &|_, _, _| Vec::new()).is_err());
     // The person switched Flathub off: it is not brought in by another door.
     let http = Arc::new(crumpet_fetch::demo::DemoHttp);
     let mut catalog = Catalog::new(platform(false), http, Default::default());
@@ -647,6 +669,9 @@ fn what_comes_through_flatpak_has_flatpak_before_it() {
     assert_eq!(once(Helper::Python, &with_python), None);
     assert_eq!(once(Helper::Steam, &without), None);
     let brings = |id: &str| needs::brings_a_source(&AppId::parse(id).unwrap());
-    assert_eq!((brings("apt:flatpak"), brings("apt:snapd")), (Some(Helper::Flatpak), Some(Helper::Snapd)));
+    for own in ["pacman", "aur", "apt", "dnf", "zypper", "apk"] {
+        let [flatpak, snapd] = ["flatpak", "snapd"].map(|name| brings(&format!("{own}:{name}")));
+        assert_eq!((flatpak, snapd), (Some(Helper::Flatpak), Some(Helper::Snapd)), "{own}");
+    }
     assert_eq!((brings("apt:steam"), brings("github:flatpak/flatpak")), (None, None));
 }

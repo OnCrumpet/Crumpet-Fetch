@@ -303,8 +303,8 @@ fn steps(wanted: &Wanted, with: &dyn Carrier, tell: &Rc<dyn Fn(News)>, restart: 
     Ok(outcome)
 }
 
-/// What is locked while this app is being installed, in the settings every Crumpet app shares.
-fn place_in_line(dirs: &Dirs, id: &str) -> PathBuf {
+/// What is locked while this app is being installed or taken off, in the settings every Crumpet app shares.
+pub(crate) fn place_in_line(dirs: &Dirs, id: &str) -> PathBuf {
     let folder = dirs.config.join("installing"); // (not shown)
     let _ = std::fs::create_dir_all(&folder);
     folder.join(crumpet_fetch::plan::safe_file_name(&id.to_ascii_lowercase()))

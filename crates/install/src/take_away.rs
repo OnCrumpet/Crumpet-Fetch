@@ -7,6 +7,7 @@ use crumpet_fetch::library::{InstalledApp, Library};
 use crumpet_fetch::model::{AppId, SourceKind};
 use crumpet_fetch::source::linuxbrew::FORMULA;
 use crumpet_fetch::source::{flathub, flatpaks};
+use crumpet_fetch::turn::Turn;
 use std::path::Path;
 
 /// Who takes an app off.
@@ -78,6 +79,12 @@ pub enum Gone {
     OutOfTheLibrary,
 }
 
+/// This app's turn, which an install or update of it holds too, in whichever Crumpet app: taken
+/// off in the middle of one it would be back a moment later, or in the library without files.
+fn turn_at(id: &str, dirs: &Dirs) -> Result<Turn> {
+    Turn::now(&crate::carry::place_in_line(dirs, id)).ok_or_else(crate::said::busy_with_it)
+}
+
 /// Take off what is Flatpak's, or in the store's own folder, and then out of the library.
 /// `added` are the Flatpak stores the person added. Waits until it is done, so not on the
 /// window's thread. What Flatpak did not take off (a password not given, say) stays in the
@@ -89,6 +96,7 @@ pub fn flatpak(
     added: &[flatpaks::Added],
     save: crate::carry::Save,
 ) -> Result<Gone> {
+    let _turn = turn_at(id, dirs)?;
     // From a file or an added store it is the person's own copy: the last of the folders.
     let roots = match from_file || store.is_some() {
         true => dirs.flatpak_roots.last().map_or(&[][..], std::slice::from_ref),
@@ -114,21 +122,39 @@ pub fn flatpak(
     Ok(Gone::Uninstalled)
 }
 
-/// The same for what is in the store's own folder. Out of the library first, so that what
-/// is half gone is not offered to be opened; with a game goes the extra content put into it.
-/// Where that could not be written down, or files stay, it is in the library again, to be
-/// tried another time, and the error says so.
+/// The same for what is in the store's own folder; with a game goes the extra content put into
+/// it. Its files first, and then out of the library: stopped half way (the power went, say) it
+/// is there still, to be tried another time. So it is where files stay, or where that it went
+/// could not be written down, and the error says so.
 pub fn files(id: &str, dirs: &Dirs, save: crate::carry::Save) -> Result<Gone> {
-    let mut removed = None;
-    let (mut before, mut left) = (Vec::new(), Library::default());
-    let written = save(&mut |library| {
-        before = library.library.clone();
-        removed = library.remove(id);
+    let _turn = turn_at(id, dirs)?;
+    // What the library will be without it. (Nothing changes yet, but it is written down: where
+    // that cannot be done, no file goes either.)
+    let (mut entry, mut left) = (None, Library::default());
+    save(&mut |library| {
         left = library.clone();
+        entry = left.remove(id);
+    })?;
+    let Some(entry) = entry else { return Ok(Gone::OutOfTheLibrary) };
+    let what = match entry.inside.is_empty() {
+        false => Gone::StaysInTheGame,
+        true => {
+            let gone = install::take_off(dirs, &left, &entry)?;
+            // (Nothing there any more is as gone as was asked.)
+            let path = entry.path.as_deref().filter(|_| entry.store_managed);
+            match gone || path.is_some_and(|path| !Path::new(path).exists()) {
+                true => Gone::Uninstalled,
+                false => Gone::OutOfTheLibrary,
+            }
+        }
+    };
+    let mut went = Vec::new();
+    let written = save(&mut |library| {
+        let before = library.library.clone();
+        library.remove(id);
+        went = before.into_iter().filter(|app| library.installed(&app.id).is_none()).collect();
     });
-    let put_back = || {
-        let went = before.iter().filter(|app| left.installed(&app.id).is_none());
-        let went: Vec<InstalledApp> = went.cloned().collect();
+    if let Err(why) = written {
         // (In the app's own copy at least, which is what it shows.)
         let _ = save(&mut |library| {
             for app in &went {
@@ -137,20 +163,12 @@ pub fn files(id: &str, dirs: &Dirs, save: crate::carry::Save) -> Result<Gone> {
                 }
             }
         });
-    };
-    if let Err(why) = written {
-        put_back();
         return Err(why);
     }
-    let Some(entry) = removed else { return Ok(Gone::OutOfTheLibrary) };
-    if !entry.inside.is_empty() {
-        return Ok(Gone::StaysInTheGame);
+    if entry.inside.is_empty() {
+        install::remove_menu_entry(dirs, id);
     }
-    let gone = install::take_off(dirs, &left, &entry).inspect_err(|_| put_back())?;
-    install::remove_menu_entry(dirs, id);
-    // (Nothing there any more is as gone as was asked.)
-    let nothing_there = entry.store_managed && entry.path.as_deref().is_some_and(|path| !Path::new(path).exists());
-    Ok(if gone || nothing_there { Gone::Uninstalled } else { Gone::OutOfTheLibrary })
+    Ok(what)
 }
 
 #[cfg(test)]
