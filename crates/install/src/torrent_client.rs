@@ -341,6 +341,16 @@ impl Client for Own {
         let remote = ["magnet:", "http://", "https://"].iter().any(|start| link.starts_with(start)); // (not shown)
         self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), link.to_string());
         let share = self.wants_shared(key);
+        // What was lost since it arrived is not what it goes on from: stopped, it would stay so.
+        let lost = self.id(key).is_some_and(|id| {
+            let running = self.session(false).lock().unwrap_or_else(|e| e.into_inner());
+            let torrent = running.as_ref().and_then(|running| running.session.get(TorrentIdOrHash::Hash(id)));
+            torrent.is_some_and(|torrent| is_lost(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner())))
+        });
+        if lost {
+            self.forget(key);
+            self.links.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), link.to_string());
+        }
         // A file on this computer is read now, so that one that cannot be says so.
         let file = match remote {
             true => None,
@@ -447,7 +457,8 @@ impl Client for Own {
             })
         });
         match found {
-            Some(torrent) => Some(progress_of(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner()))),
+            Some(torrent) if is_lost(&torrent, &self.arrived.lock().unwrap_or_else(|e| e.into_inner())) => None,
+            Some(torrent) => Some(progress_of(&torrent)),
             // Asked for, and its description has yet to arrive from others.
             None => asked.then_some(waiting),
         }
@@ -462,11 +473,12 @@ impl Client for Own {
             let Some(running) = running.as_ref() else { continue };
             all.extend(running.session.with_torrents(|torrents| {
                 torrents
+                    .filter(|(_, torrent)| !is_lost(torrent, &arrived))
                     .map(|(_, torrent)| {
                         // By what the store asked for it as, where that was not its own hash.
                         let own = torrent.info_hash();
                         let key = asked.iter().find(|(_, id)| **id == Some(own)).map(|(key, _)| key.clone());
-                        (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent, &arrived))
+                        (key.unwrap_or_else(|| format!("torrent:{}", own.as_string())), progress_of(torrent))
                         // (not shown)
                     })
                     .collect::<Vec<_>>()
@@ -490,7 +502,11 @@ impl Client for Own {
                 one.given_up.notify_one();
             }
             let id = self.id(key);
-            self.asked.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+            // (Another page that asked for the same torrent has it no more either: kept, it
+            // would wait for it for good.)
+            let mut asked = self.asked.lock().unwrap_or_else(|e| e.into_inner());
+            asked.retain(|page, of| page != key && (of.is_none() || *of != id));
+            drop(asked);
             id
         };
         if let Some(id) = &id {
@@ -615,8 +631,19 @@ fn keep_pages(notes: &Path, asked: &std::collections::HashMap<String, Option<Id2
     }
 }
 
+/// All of this torrent arrived once, and was stopped from sharing; looked over when the app
+/// started, it is not all there any more: its files were deleted, moved or changed. (The
+/// library puts empty ones in their place, as long as the real ones.)
+fn is_lost(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::HashSet<String>) -> bool {
+    if !torrent.is_paused() || !arrived.contains(&torrent.info_hash().as_string()) {
+        return false;
+    }
+    let stats = torrent.stats();
+    stats.state.to_string() == "paused" && !stats.finished // (not shown)
+}
+
 /// How far one torrent is, with its figures and its files.
-fn progress_of(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::HashSet<String>) -> Progress {
+fn progress_of(torrent: &librqbit::ManagedTorrent) -> Progress {
     let stats = torrent.stats();
     let name = torrent.name().unwrap_or_default();
     let folder = torrent.output_folder().to_path_buf();
@@ -634,18 +661,6 @@ fn progress_of(torrent: &librqbit::ManagedTorrent, arrived: &std::collections::H
         })
         .unwrap_or_default();
     let hash = torrent.info_hash().as_string();
-    // All of it arrived before, it was stopped from sharing, and it is still there.
-    if !stats.finished && torrent.is_paused() && arrived.contains(&hash) && path.exists() {
-        return Progress {
-            done: 1.0,
-            finished: true,
-            path: path.to_string_lossy().into_owned(),
-            name,
-            files,
-            hash,
-            ..Progress::default()
-        };
-    }
     Progress {
         size: stats.total_bytes,
         speed,
@@ -762,6 +777,15 @@ mod tests {
         // By now it would have arrived there too.
         assert!(gone.all().is_empty() && !gone.found_in(false, id));
         assert!(!root.join("gone").join("recipe-harbor").exists());
+        // Asked for by a second page, and let go of by one: neither waits for it.
+        again.add("recipe:pinecone", &magnet).unwrap();
+        let both = (0..200).any(|_| {
+            std::thread::sleep(Duration::from_millis(20));
+            again.progress("recipe:pinecone").is_some_and(|progress| progress.finished)
+        });
+        assert!(both && again.progress("recipe:harbor").is_some_and(|progress| progress.finished));
+        again.forget("recipe:pinecone");
+        assert_eq!((again.progress("recipe:harbor"), again.progress("recipe:pinecone")), (None, None));
         // Changed back before it was all looked over, or after: in one place only.
         moved.set_sharing("recipe:harbor", false).unwrap();
         assert!(moved.found_in(false, id) && !moved.found_in(true, id));
@@ -889,6 +913,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(after.is_some_and(|progress| progress.finished && !progress.waiting), "still all here after a restart");
+        // Deleted while the app was closed: it is not here any more, and comes again when it
+        // is asked for.
+        let image = again.progress("recipe:harbor").unwrap().path;
+        drop(again);
+        std::fs::remove_file(&image).unwrap();
+        let mut again = Own::new(&root.join("fetched"), &root.join("taker-notes"));
+        again.alone = true;
+        again.first_peers = vec![(std::net::Ipv4Addr::LOCALHOST, port).into()];
+        again.resume();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while let Some(progress) = again.progress("recipe:harbor") {
+            assert!(!progress.finished, "an empty file is not what arrived");
+            assert!(std::time::Instant::now() < deadline, "never known to be lost: {progress:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(again.all().is_empty());
+        again.add("recipe:harbor", &magnet).unwrap();
+        let back = (0..100).any(|_| {
+            std::thread::sleep(Duration::from_millis(100));
+            again.progress("recipe:harbor").is_some_and(|progress| progress.finished)
+        });
+        assert!(back, "{:?}", again.progress("recipe:harbor"));
+        assert!(std::fs::read(&image).unwrap() == contents, "the real one");
         let taker = again;
         let hash = "recipe:harbor".to_string();
         // Let go, it is no longer known, and what arrived stays.

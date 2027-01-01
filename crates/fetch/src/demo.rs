@@ -930,6 +930,9 @@ thread_local! {
     /// How often the made-up server was asked for videos, on this thread: for tests, of
     /// what must not be asked before somebody agreed to it.
     pub static VIDEOS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// What Lantern OS's list of checksums is signed with, on this thread: for tests, of a
+    /// list that is not the one its maker signed. Usually there is no signature.
+    pub static LANTERN_SIGNATURE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
 }
 
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
@@ -1362,7 +1365,8 @@ pub const PUBLISHERS: &[crate::official::Publisher] = &[
         words: &["lantern os"], // (not shown)
         page: "https://lantern-os.example/torrents/",
         how: crate::official::How::Summed(lantern_folders),
-        signed: None,
+        // (A real key, which signed nothing of this: see `LANTERN_SIGNATURE`.)
+        signed: Some((".sign", &crate::official::DEBIAN_KEY)), // (not shown)
         first: &[],
     },
 ];
@@ -1625,6 +1629,9 @@ impl Http for DemoHttp {
                         format!("{image}  {name}\n{torrent}  {name}.torrent\n")
                     })
                     .collect(),
+                "SHA256SUMS.sign" if url.starts_with(LANTERN) => {
+                    LANTERN_SIGNATURE.get().ok_or_else(|| Error::NotFound(url.to_string()))?.to_string()
+                }
                 _ => return Err(Error::NotFound(url.to_string())),
             });
         }

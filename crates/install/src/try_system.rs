@@ -142,7 +142,7 @@ pub fn image_in(platform: &Platform, place: &Path, files: &[(String, u64)]) -> O
     // (Never out of the folder, whatever the torrent calls its files. A client may count
     // the torrent's own folder in a file's path, or not.)
     let parts: Vec<&str> = image.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
-    if parts.iter().any(|part| *part == "..") {
+    if parts.contains(&"..") {
         return None;
     }
     let whole: PathBuf = parts.iter().collect();
@@ -190,7 +190,8 @@ pub fn verdict(checked: &str, found: Option<Found>) -> Verdict {
 /// the page offers now? `offered` is the name of the file it offers, and `version` its
 /// version. Where that name does not say the version, nothing tells, and it is not.
 pub fn is_older(version: &str, offered: &str, names: &[&str]) -> bool {
-    !version.is_empty() && offered.contains(version) && !names.iter().any(|name| name.contains(version))
+    let named = names.iter().any(|name| !name.is_empty());
+    named && !version.is_empty() && offered.contains(version) && !names.iter().any(|name| name.contains(version))
 }
 
 /// Boxes, and what it can be had as: from Flathub, with Flatpak put in before it where that

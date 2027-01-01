@@ -129,6 +129,8 @@ fn an_older_release_is_told_by_its_name() {
     let fedora = "Fedora-KDE-Desktop-Live-x86_64-45.torrent";
     assert!(!is_older("45", fedora, &["Fedora-KDE-Desktop-Live-x86_64-45", "Fedora-KDE-Desktop-Live-45-1.9.iso"]));
     // Nothing that says: left as it is.
+    // (Its description has yet to come.)
+    assert!(!is_older("13.9.0", offered, &[""]));
     assert!(!is_older("", offered, &["x.iso"]));
     assert!(!is_older("3", "system-amd64.iso.torrent", &["system-amd64.iso"]));
 }
