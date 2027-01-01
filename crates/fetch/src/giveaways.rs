@@ -46,10 +46,34 @@ impl Giveaway {
     }
 }
 
+/// The longest until the stores are asked again: Epic changes its free games at an hour of
+/// its own, and an app may show them for days.
+const AGAIN: u64 = 60 * 60;
+
+/// In how many seconds what is said of these is no longer so: an hour at most, and sooner
+/// where one of them (`ends`) ends or has a whole hour less. ("Ends in 1 hour" is not said of
+/// minutes.) Never sooner than in a minute: with several of them, the page would be drawn
+/// again and again.
+pub fn next_look(now: u64, ends: impl Iterator<Item = u64>) -> u64 {
+    ends.filter(|until| *until > now).map(|until| (until - now) % 3600 + 2).min().unwrap_or(AGAIN).clamp(60, AGAIN)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{AppId, SourceKind};
+
+    #[test]
+    fn they_are_looked_at_again_before_too_much_is_said_of_them() {
+        let now = 1_800_000_000;
+        // With an hour and a minute left it says one hour: true for a minute more.
+        for (left, wait) in [(3_660, 62), (90, 92), (5 * 86_400 + 600, 602), (3_599, AGAIN), (3_600, 60)] {
+            assert_eq!(next_look(now, [now + left].into_iter()), wait, "{left}");
+        }
+        // The first of them counts, one that is over does not, and some have no end.
+        assert_eq!(next_look(now, [now + 7_300, now + 3_660, now - 5].into_iter()), 62);
+        assert_eq!(next_look(now, std::iter::empty()), AGAIN);
+    }
 
     #[test]
     fn what_is_left_is_never_said_to_be_more_than_it_is() {

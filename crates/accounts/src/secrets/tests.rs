@@ -883,3 +883,18 @@ fn a_key_neither_the_keyring_nor_the_private_file_takes_is_an_error() {
     assert_eq!(keeper.take(EPIC), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_store_signed_out_of_with_the_keyring_locked_is_forgotten_once_it_opens() {
+    for store in [GOG, EPIC, AMAZON, ITCH, ADDED_STORES] {
+        let keyring = Arc::new(Pretend::default());
+        let keeper = started(&keyring, &mut SignIns::default());
+        keeper.put(store, "a key").unwrap();
+        *keyring.locked.lock().unwrap() = true;
+        keeper.forget(store);
+        let mut read = keeper.stow(&SignIns::default());
+        *keyring.locked.lock().unwrap() = false;
+        started(&keyring, &mut read);
+        assert_eq!(keyring.has(store), None, "{store}");
+    }
+}

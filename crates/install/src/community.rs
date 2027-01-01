@@ -57,6 +57,21 @@ pub fn add(
     game.put_in(package, take_over, progress)
 }
 
+/// The same for one that a page of its own offers ([`crate::carry::Wanted`]), for a client's
+/// `Carrier::instead`. None where it is no add-on. A yes to a `told::Action::TakeOver` is among
+/// what was `accepted` for it.
+pub fn instead(
+    catalog: &Catalog,
+    dirs: &Dirs,
+    platform: &Platform,
+    wanted: &crate::carry::Wanted,
+    progress: &mut dyn FnMut(u64, Option<u64>) -> bool,
+) -> Option<Result<Outcome>> {
+    let version = Some(wanted.version.as_str()).filter(|version| !version.is_empty());
+    let take_over = wanted.accepted.first().map(String::as_str);
+    is_one(&wanted.app.id).then(|| add(catalog, dirs, platform, &wanted.app.id, version, take_over, progress))
+}
+
 /// The game to put it into, of those on this device: where it is already, else the first
 /// that was found.
 fn chosen<'a>(dirs: &Dirs, id: &AppId, games: &'a [addons::GameFolder]) -> Result<Option<&'a addons::GameFolder>> {

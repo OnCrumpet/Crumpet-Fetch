@@ -3,6 +3,8 @@
 //! screenshots run with no network, while exercising the real parsing and filtering
 //! code. None of these projects exist.
 
+pub mod games;
+
 use crate::error::{Error, Result};
 use crate::http::{hex, Http};
 use crate::index::{Index, IndexEntry};
@@ -839,6 +841,19 @@ const FLATPAKS: &[DemoFlatpak] = &[
         installs: 96_500,
         stars: [40, 35, 90, 300, 520],
     },
+    // What one of the made-up shelf's console games is missing (see `games::start`).
+    DemoFlatpak {
+        id: games::PLAYER.0,
+        name: games::PLAYER.1,
+        summary: "Play the games of one old console that you have as files.",
+        developer: "Glassbox contributors",
+        license: "GPL-2.0-or-later",
+        version: "7.1.0",
+        date_unix: 1_792_100_000,
+        size: 61_000_000,
+        installs: 2_900,
+        stars: [2, 3, 9, 41, 88],
+    },
 ];
 
 /// Two that are real: they are known by their ids, and each page shows the other one. Not
@@ -892,6 +907,7 @@ fn flatpak_hit(a: &DemoFlatpak) -> Value {
 fn flatpak_kinds(id: &str) -> [&'static str; 2] {
     match id {
         "org.reelstudio.Reel" => ["AudioVideo", "HomeVideo"],
+        "org.example.Glassbox" => ["Game", "Emulator"],
         _ => ["Office", "Organiser"],
     }
 }
@@ -1611,8 +1627,8 @@ fn videos(channel: &str) -> Option<Value> {
 
 impl Http for DemoHttp {
     fn get(&self, url: &str) -> Result<String> {
-        if let Some(said) = listen::said(url) {
-            return Ok(said);
+        if let Some(answer) = games::get(url).or_else(|| listen::said(url)) {
+            return Ok(answer);
         }
         // Harbor Linux's folder of torrents, and its checksum list of them; and Lantern OS's.
         if let Some((images, rest)) = system_folder(url) {
@@ -2289,7 +2305,10 @@ impl Http for DemoHttp {
         Err(Error::NotFound("that address".to_string()))
     }
 
-    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, max: u64) -> Result<Vec<u8>> {
+    fn get_only_now(&self, url: &str, fits: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+        if let Some(picture) = drawn(url).filter(|_| fits(url)) {
+            return Ok(picture);
+        }
         if let Some(seed) = url.strip_prefix(BOXES).and_then(|name| name.strip_suffix(".png")?.parse().ok()) {
             return Ok(mock_screenshot(seed, 0));
         }
@@ -2303,11 +2322,7 @@ impl Http for DemoHttp {
                 game => Ok(copies(game, currency).to_string().into_bytes()),
             };
         }
-        let _ = max;
-        match drawn(url).filter(|_| fits(url)) {
-            Some(picture) => Ok(picture),
-            None => Ok(self.get_only(url, fits)?.0.into_bytes()),
-        }
+        Ok(self.get_only(url, fits)?.0.into_bytes())
     }
 
     fn get_private(&self, url: &str) -> Result<String> {

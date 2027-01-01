@@ -47,7 +47,7 @@ tungstenite = { version = "0.30", default-features = false, features = ["handsha
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
 # GOG says what each of its downloads should add up to as an MD5, and nothing stronger.
 md-5 = "0.11"
-getrandom = "0.3"
+getrandom = "0.4"
 # Unpacking Cisco's OpenH264, which Cisco publishes as .bz2, and programs that come as
 # .tar.bz2. All in Rust.
 bzip2 = "0.6.1"

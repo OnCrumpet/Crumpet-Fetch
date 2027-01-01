@@ -268,7 +268,9 @@ pub(crate) fn can_be_taken_at_its_name(app: &AppSummary) -> bool {
         SourceKind::OpenStore => app.downloads.is_some_and(|count| count >= 1_000),
         SourceKind::Torrent => app.verified,
         // (Many an add-on is called by an everyday word: Cell, Details, Quartz.)
-        SourceKind::Own | SourceKind::Retro | SourceKind::AddOns | SourceKind::Extensions => false,
+        SourceKind::Own | SourceKind::Retro | SourceKind::AddOns | SourceKind::Extensions | SourceKind::Elsewhere => {
+            false
+        }
         SourceKind::HuggingFace => used_by(10_000),
         // Anyone's app of any name, with no word of who uses it; and fonts have the
         // names of everything there is.
@@ -462,14 +464,16 @@ fn liked(app: &AppSummary) -> f32 {
         SourceKind::Torrent => 2_000.0,
         // Downloads from Hugging Face in the last month.
         SourceKind::HuggingFace => 1_000_000.0,
-        // Epic, makers' launchers and distribution repositories publish no such number, and
-        // Google Play's are not read.
+        // Epic, itch.io, makers' launchers, FreeToGame and distribution repositories publish no
+        // such number, and Google Play's are not read.
         SourceKind::Epic
         | SourceKind::GooglePlay
         | SourceKind::XboxCloud
         | SourceKind::Amazon
         | SourceKind::Launchers
+        | SourceKind::Itch
         | SourceKind::Extensions
+        | SourceKind::FreeToGame
         | SourceKind::Server
         | SourceKind::Pacman
         | SourceKind::Apt
@@ -484,6 +488,7 @@ fn liked(app: &AppSummary) -> f32 {
         | SourceKind::Own
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::Elsewhere
         | SourceKind::FlatpakStore
         | SourceKind::Scoop
         | SourceKind::AppImageHub
@@ -666,6 +671,7 @@ mod tests {
             released: None,
             to_come: false,
             adds_to: None,
+            owned: false,
         }
     }
 
