@@ -2003,6 +2003,7 @@ mod launch_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn closing_a_program_is_not_its_error_and_neither_is_one_after_a_while() {
         use super::launch::came_to_nothing;

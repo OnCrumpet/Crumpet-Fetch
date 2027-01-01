@@ -148,8 +148,9 @@ impl GogKeys {
     /// go meanwhile, for the others and for the other app. One that was refused is not asked
     /// for again: the person may just have closed the keyring's own question.
     fn look(&self, keeper: &Keeper, no_older_than: Duration) -> (Held<'_>, u64, Option<Option<String>>) {
+        let turn = || (self.asking.lock().unwrap_or_else(|e| e.into_inner()), Turn::wait(&self.shared));
         let look = || {
-            let held = (self.asking.lock().unwrap_or_else(|e| e.into_inner()), Turn::wait(&self.shared));
+            let held = turn();
             let sign_in = self.sign_in();
             (held, sign_in, keeper.look(GOG))
         };
@@ -166,6 +167,10 @@ impl GogKeys {
                 *self.in_vain.lock().unwrap() = Some(Instant::now());
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        // (A refusal that came late is one too, for all who waited.)
+        if !keeper.owes_an_answer() && keeper.was_refused() {
+            return (turn(), self.sign_in(), None);
         }
         look()
     }
@@ -373,13 +378,13 @@ mod tests {
 
     fn late(first: Duration, refuses: bool) -> (Arc<Late>, Keeper) {
         let vault = Arc::new(Late { first, refuses, asked: Mutex::new(0) });
-        (vault.clone(), Keeper::with_patience(vault, Duration::from_millis(50)))
+        (vault.clone(), Keeper::with_patience(vault, Duration::from_millis(300)))
     }
 
     #[test]
     fn a_keyring_that_is_slow_to_answer_is_not_somebody_signed_out() {
         let folder = Folder::new("late");
-        let slow = Duration::from_millis(700);
+        let slow = Duration::from_millis(1200);
         let keys = GogKeys::new(&folder.0);
         let key = keys.with_lasting(&late(slow, false).1, |lasting| Ok(lasting.to_string())).unwrap();
         assert_eq!(key.as_deref(), Some("lasting-0"));
@@ -411,6 +416,15 @@ mod tests {
         let folder = Folder::new("refuses");
         let (vault, keeper) = late(Duration::ZERO, true);
         assert!(GogKeys::new(&folder.0).with_lasting(&keeper, |_| Ok(())).is_err());
+        assert_eq!(*vault.asked.lock().unwrap(), 1);
+        // Nor where the person took their time over it, for any of those who waited.
+        let (vault, keeper) = late(Duration::from_millis(1200), true);
+        let keys = GogKeys::new(&folder.0);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(keys.with_lasting(&keeper, |_| Ok(())).is_err()));
+            }
+        });
         assert_eq!(*vault.asked.lock().unwrap(), 1);
     }
 }
