@@ -648,11 +648,13 @@ impl Moving<'_> {
     /// around the one its program is in now, or where it was in one of those around it before.
     fn other_places(&self, here: &Path, to: &Path) -> Vec<PathBuf> {
         let name = here.file_name().unwrap_or_default();
-        let beside_the_program = self.pairs.iter().any(|(from, _)| here.parent() == Some(from));
-        // (Only where the game itself brought it there before, and so moved it: what it made
+        let pair = self.pairs.iter().find(|(from, _)| here.parent() == Some(from));
+        // Where it would be had the program not gone deeper.
+        let stays = pair.map(|(from, to)| to.components().take(from.components().count()).collect::<PathBuf>());
+        // Further up only where the game itself brought it there before, and so moved it: what it made
         // beside its program is looked for there again, whatever lies further up. Nor is it
-        // another one that was further up before.)
-        let moved_it = beside_the_program && self.was.brought.has_in(here);
+        // another one that was further up before.
+        let moved_it = pair.is_some() && self.was.brought.has_in(here);
         let was_there = |place: &Path| {
             let mut before = self.pairs.iter().filter_map(|(from, to)| Some(from.join(place.strip_prefix(to).ok()?)));
             before.any(|before| before != here && is_there(&self.was.folder.join(before)))
@@ -660,7 +662,7 @@ impl Moving<'_> {
         let around = to.ancestors().skip(2).filter(|_| moved_it).map(|folder| folder.join(name));
         let around = around.filter(|place| !was_there(place));
         let before = self.pairs.iter().filter_map(|(from, to)| Some(to.join(here.strip_prefix(from).ok()?)));
-        around.chain(before).collect()
+        stays.map(|folder| folder.join(name)).into_iter().chain(around).chain(before).collect()
     }
 
     /// What is `here` in the old version, and goes `to` there in the new one, or stays where the

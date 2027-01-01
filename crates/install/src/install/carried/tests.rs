@@ -1609,6 +1609,25 @@ fn what_was_saved_goes_where_the_program_went() {
             &["G-2/play", "G-2/bin/saves/one"],
             &["G-2/bin/saves/one (came with the game)=new", "G-2/bin/saves/one=theirs", "G-2/play=new"],
         ),
+        // What the game made itself before, and the new version brings where it was.
+        (
+            "first-brought",
+            &["play", "*saves/two"],
+            &["bin/play", "saves/one"],
+            &["bin/play=new", "saves/one=new", "saves/two=theirs"],
+        ),
+        (
+            "first-brought-2",
+            &["bin/play", "*saves/two"],
+            &["G-2/bin/play", "saves/one"],
+            &["G-2/bin/play=new", "saves/one=new", "saves/two=theirs"],
+        ),
+        (
+            "first-brought-3",
+            &["G-1/play", "*G-1/saves/two"],
+            &["G-2/bin/play", "G-2/saves/one"],
+            &["G-2/bin/play=new", "G-2/saves/one=new", "G-2/saves/two=theirs"],
+        ),
         // What the person has beside the program stays beside it, whatever has its name further up.
         (
             "own-beside",
