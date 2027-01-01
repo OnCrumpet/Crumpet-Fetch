@@ -106,20 +106,31 @@ pub fn unpack_appimage(appimage: &Path) -> Result<PathBuf> {
 /// made for this system leaves that Windows behind too, which goes with it, as does the
 /// Android app that one was before.
 pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool {
+    take_off(dirs, library, entry).unwrap_or(false)
+}
+
+/// The same, with why some of it is on the disk still. `false` where there was nothing the
+/// store placed for it.
+pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet_fetch::Result<bool> {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
     // (An Android app first, which only Teacake can remove: where it did not, all of it
     // stays, for the person to try again. See `teacake::is_still_here`.)
     // (One outside this Applications folder is none that it could remove.)
     for left in entry.left_behind.iter().map(Path::new).filter(|left| crate::teacake::folder_of(dirs, left).is_some()) {
-        if left.is_file() && !anothers(left) && !remove_placed(dirs, left) {
-            return false;
+        if left.is_file() && !anothers(left) {
+            remove_or_why(dirs, left)?;
         }
     }
     let own = entry.path.as_deref().filter(|_| entry.store_managed).map(Path::new);
     // (An AI model may be in more than one place: see `ai_models::placed_for`.)
-    let models = crate::ai_models::placed_for(dirs, entry).into_iter().filter(|path| !anothers(path));
-    let models = models.filter(|path| remove_placed(dirs, path)).count();
-    let gone = models > 0 || own.is_some_and(|path| !anothers(path) && remove_placed(dirs, path));
+    let mut models = Ok(false);
+    for path in crate::ai_models::placed_for(dirs, entry).into_iter().filter(|path| !anothers(path)) {
+        models = models.and_then(|some| Ok(remove_or_why(dirs, &path)? || some));
+    }
+    let gone = match models {
+        Ok(false) => own.filter(|path| !anothers(path)).map_or(Ok(false), |path| remove_or_why(dirs, path)),
+        models => models,
+    };
     // (One from GOG can be here for Linux too: see `remove_replaced`.)
     let (windows, for_linux) = match AppId::parse(&entry.id) {
         Some(app) if app.source == SourceKind::Gog => (
@@ -133,14 +144,39 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
         .iter()
         .map(PathBuf::from)
         .filter(|left| crate::winrun::is_launcher(left) || super::unpacked::is_launcher(left));
+    let mut all = Ok(());
     // (Or what it was unpacked into, where a later version came as something else.)
     for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]).chain(for_linux) {
-        if left.is_file() && !anothers(&left) {
-            remove_placed(dirs, &left);
+        // (By its folder: a try that got half way may have taken what starts it.)
+        // (Or that took the game, and not what updates left beside it.)
+        let is_there = match super::gog::folder_of(dirs, &left) {
+            Some(game) => super::gog::is_left(&game),
+            None => left.parent().is_some_and(Path::is_dir),
+        };
+        if is_there && !anothers(&left) {
+            all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
-    crate::nile::game_removed(dirs, library, &entry.id);
+    let gone = all.and(gone);
+    if gone.is_ok() {
+        crate::nile::game_removed(dirs, library, &entry.id);
+    }
     gone
+}
+
+/// All that goes with a program the store placed: its folder, where it has one of its own,
+/// or the file. None where the store did not put it there.
+fn whole_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
+    if !program.starts_with(&dirs.applications) {
+        return None;
+    }
+    let folder = crate::winrun::folder_of(dirs, program)
+        .or_else(|| crate::teacake::folder_of(dirs, program))
+        .or_else(|| super::gog::folder_of(dirs, program))
+        .or_else(|| super::epic::folder_of(dirs, program))
+        .or_else(|| super::amazon::folder_of(dirs, program))
+        .or_else(|| unpacked_folder(program));
+    Some(folder.unwrap_or_else(|| program.to_path_buf()))
 }
 
 /// What to say, in the question before an app is removed, of what the person loses with it: a
@@ -205,21 +241,23 @@ pub fn replace_old(dirs: &Dirs, library: &Library, entry: &mut InstalledApp, old
 /// that was unpacked. Only ever inside the store's own Applications folder, and its own
 /// among the person's fonts, but for an AI model the store put in Jan's (see `ai_models`).
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
+    remove_or_why(dirs, program).unwrap_or(false)
+}
+
+/// Whether it went, `false` where there was nothing of the store's; and where it, or some of
+/// it, is there still, why.
+fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
+    let or_why = |went: bool, stays: bool| if stays { Err(crate::said::files_stay()) } else { Ok(went) };
     // An AI model: among those of the app that runs it, not in the Applications folder.
     if crate::ai_models::is_model(program) {
-        return crate::ai_models::remove(program);
+        let went = crate::ai_models::remove(program);
+        return or_why(went, crate::ai_models::is_ours(program));
     }
-    if let Some(gone) = super::fonts::remove(dirs, program) {
-        return gone;
+    if let Some(went) = super::fonts::remove(dirs, program) {
+        // (Files a program holds go later: it is no font of ours any more by then.)
+        return or_why(went, !went && program.exists());
     }
-    if !program.starts_with(&dirs.applications) {
-        return false;
-    }
-    // A Windows program: its folder holds its whole Windows, and goes with it.
-    if let Some(folder) = crate::winrun::folder_of(dirs, program) {
-        let _ = std::fs::remove_file(folder.join("prefix.log"));
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
+    let Some(whole) = whole_of(dirs, program) else { return Ok(false) };
     // An Android app: Teacake has it, and is asked to remove it. (Where it could not, the
     // app is still there: see `teacake::remove`.)
     if crate::teacake::folder_of(dirs, program).is_some() {
@@ -227,26 +265,22 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
         if let Err(e) = &removed {
             super::journal::note(format!("Not removed: {e}")); // (not shown)
         }
-        return removed.is_ok();
+        return removed.map(|()| true);
     }
     // A program its maker publishes as an archive: its folder is the program.
     if let Some(folder) = super::unpacked::folder_of(dirs, program) {
-        return super::unpacked::remove(&folder);
+        let went = super::unpacked::remove(&folder);
+        return or_why(went, folder.exists());
     }
     // A game unpacked from one of GOG's installers: its folder is the game.
     if let Some(folder) = super::gog::folder_of(dirs, program) {
-        return super::gog::remove(&folder);
+        let went = super::gog::remove(&folder);
+        return or_why(went, super::gog::is_left(&folder));
     }
-    // A game Legendary put into a folder of its own.
-    if let Some(folder) = super::epic::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
-    // Or Nile.
-    if let Some(folder) = super::amazon::folder_of(dirs, program) {
-        return std::fs::remove_dir_all(folder).is_ok();
-    }
-    match unpacked_folder(program) {
-        Some(folder) => std::fs::remove_dir_all(folder).is_ok(),
-        None => std::fs::remove_file(program).is_ok(),
-    }
+    // (A Windows program's folder holds its whole Windows; a game's, the game.)
+    let went = match whole == program {
+        true => std::fs::remove_file(program).is_ok(),
+        false => std::fs::remove_dir_all(&whole).is_ok(),
+    };
+    or_why(went, std::fs::symlink_metadata(&whole).is_ok())
 }

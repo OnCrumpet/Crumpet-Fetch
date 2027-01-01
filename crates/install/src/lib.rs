@@ -6,6 +6,7 @@
 
 pub mod addons;
 pub mod ai_models;
+pub mod carry;
 pub mod community;
 pub mod extensions;
 pub mod first;
@@ -26,10 +27,12 @@ pub mod servers;
 mod side_program;
 pub mod sign_in;
 pub mod storage;
+pub mod take_away;
 pub mod teacake;
 #[cfg(all(test, unix))]
 mod test_program;
 #[cfg(feature = "torrents")]
 pub mod torrent_client;
+pub mod turns;
 pub mod umu;
 pub mod winrun;

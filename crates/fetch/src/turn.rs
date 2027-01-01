@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 ///
 /// Where the lock cannot be had (a folder that keeps no locks, or cannot be written),
 /// the turn is given all the same: the app then works as it would alone.
+#[derive(Debug)]
 pub struct Turn(Option<std::fs::File>);
 
 impl Turn {
