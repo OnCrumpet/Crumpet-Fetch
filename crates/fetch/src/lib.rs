@@ -123,6 +123,7 @@ pub mod stores;
 pub mod switches;
 pub mod tagged;
 pub mod tags;
+pub mod taste;
 pub mod teacake;
 pub mod tested;
 pub mod themes;

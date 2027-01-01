@@ -80,7 +80,16 @@ fn each_place_has_its_own_rule_and_says_which() {
     let (catalog, dir) = (catalog(false), Folder::new("rules"));
     let (rows, lists) = (catalog.featured(), lists());
     let have = have(&[("flathub:org.gimp.GIMP", "GIMP")]);
-    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &have, day: 20_000, how_many: 5 };
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &have,
+        taste: None,
+        day: 20_000,
+        how_many: 5,
+    };
     let picks = catalog.picks_of_the_day(Some(&dir.0), from);
     let whys: Vec<&Why> = picks.iter().map(|pick| &pick.why).collect();
     let rising = Why::Rising("Flathub".to_string());
@@ -95,7 +104,7 @@ fn each_place_has_its_own_rule_and_says_which() {
         assert_eq!(picks.iter().filter(|other| other.app.id == pick.app.id).count(), 1);
     }
     // With nothing for the other rules, all are among the most used.
-    let bare = From { lists: &[], have: &[], day: 20_100, ..from };
+    let bare = From { lists: &[], have: &[], taste: None, day: 20_100, ..from };
     let picks = catalog.picks_of_the_day(Some(&dir.0), bare);
     assert!(picks.len() == 5 && picks.iter().all(|pick| pick.why == Why::Popular), "{:?}", said(&picks));
 }
@@ -105,8 +114,16 @@ fn the_days_picks_stay_and_do_not_come_back_for_two_weeks() {
     let dir = Folder::new("days");
     let rows = catalog(false).featured();
     let lists = lists();
-    let from =
-        |day: u64| From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day, how_many: 5 };
+    let from = |day: u64| From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: None,
+        day,
+        how_many: 5,
+    };
     let ids = |picks: &[Pick]| -> Vec<String> { picks.iter().map(|pick| pick.app.id.to_string()).collect() };
     let mut seen: Vec<(u64, String)> = Vec::new();
     for day in 0..6 {
@@ -132,7 +149,16 @@ fn a_device_with_little_to_choose_from_never_runs_out() {
     let few = ["youtube.com", "netflix.com", "twitch.tv", "spotify.com", "lichess.org", "poki.com", "hulu.com"];
     let sites = few.map(crate::source::web::summary_of);
     let rows = [section("Most popular", sites.to_vec())];
-    let from = |day: u64| From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], day, how_many: 5 };
+    let from = |day: u64| From {
+        rows: &rows,
+        lists: &[],
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: None,
+        day,
+        how_many: 5,
+    };
     let mut before: Vec<Pick> = Vec::new();
     for day in 0..40 {
         let picks = tv.picks_of_the_day(Some(&dir.0), from(day));
@@ -148,7 +174,8 @@ fn a_device_with_little_to_choose_from_never_runs_out() {
 fn what_was_installed_since_makes_room_and_is_not_shown_again() {
     let (catalog, dir) = (catalog(false), Folder::new("installed"));
     let (rows, lists) = (catalog.featured(), lists());
-    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day: 9, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], taste: None, day: 9, how_many: 5 };
     let first = catalog.picks_of_the_day(Some(&dir.0), from);
     let now_here = [(first[0].app.id.clone(), first[0].app.name.clone())];
     let next = catalog.picks_of_the_day(Some(&dir.0), From { have: &now_here, ..from });
@@ -170,7 +197,8 @@ fn what_was_installed_since_makes_room_and_is_not_shown_again() {
 fn until_the_lists_have_come_yesterdays_stand() {
     let (catalog, dir) = (catalog(false), Folder::new("waiting"));
     let (rows, lists) = (catalog.featured(), lists());
-    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day: 9, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], taste: None, day: 9, how_many: 5 };
     // A first start: what can be chosen so far, and nothing settled by it.
     let early = catalog.picks_of_the_day(Some(&dir.0), From { all_in: false, lists: &[], ..from });
     assert!(early.len() == 5 && !dir.0.join(KEPT_AS).exists());
@@ -195,8 +223,16 @@ fn nothing_is_picked_that_does_not_suit_the_device_or_whoever_uses_it() {
     (old.min_age, old.game_kind) = (Some(18), Some("horror"));
     let desk = app("flathub:org.example.Sheet", "Sheet", "office", "");
     let trending = [section("Trending on Flathub", vec![adult, desk, old])];
-    let from =
-        |day: u64| From { rows: &rows, lists: &trending, all_in: true, all_here: true, have: &[], day, how_many: 5 };
+    let from = |day: u64| From {
+        rows: &rows,
+        lists: &trending,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: None,
+        day,
+        how_many: 5,
+    };
     let picks = tv.picks_of_the_day(Some(&dir.0), from(1));
     assert!(!picks.is_empty() && picks.iter().all(|pick| pick.app.suits_tv()));
     assert!(picks.iter().any(|pick| pick.app.name == "Eighteen"));
@@ -230,7 +266,8 @@ fn nothing_is_picked_that_does_not_suit_the_device_or_whoever_uses_it() {
     let mut without = catalog(false);
     without.disabled = vec![SourceKind::Web];
     let rows = catalog(false).featured();
-    let from = From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], day: 40, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], taste: None, day: 40, how_many: 5 };
     assert!(without.picks_of_the_day(Some(&dir.0), from).iter().all(|pick| pick.app.id.source != SourceKind::Web));
     // Nor what saves videos from other people's sites.
     for (name, summary) in [("ytDownloader", "Get files."), ("Parabolic", "Download web video and audio.")] {
@@ -259,7 +296,8 @@ fn something_for_adults_on_the_device_is_not_named_as_a_reason() {
     let because = |adult: bool| {
         let lists = [section("New on Flathub", vec![one(adult), other.clone()])];
         let day = 50 + u64::from(adult) * 50;
-        let from = From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, day, how_many: 5 };
+        let from =
+            From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, taste: None, day, how_many: 5 };
         let picks = catalog.picks_of_the_day(Some(&dir.0), from);
         picks.iter().any(|pick| pick.why == Why::Because("Mine".to_string()))
     };
@@ -282,7 +320,8 @@ fn family_mode_holds_for_what_only_an_apps_own_page_tells() {
     };
     let lists = lists();
     let have = have(&[("flathub:org.gimp.GIMP", "GIMP")]);
-    let from = From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, day: 1, how_many: 5 };
+    let from =
+        From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, taste: None, day: 1, how_many: 5 };
     let open = catalog(false).picks_of_the_day(Some(&dir.0), from);
     let riser = AppId::parse("flathub:org.example.Riser").unwrap();
     assert!(open.iter().any(|pick| pick.app.id == riser));
@@ -315,7 +354,8 @@ fn a_change_of_family_mode_chooses_anew() {
         [section("New on Steam", vec![game])]
     };
     let (unasked, asked) = (game(None), game(Some(18)));
-    let from = From { rows: &[], lists: &unasked, all_in: true, all_here: true, have: &[], day: 1, how_many: 5 };
+    let from =
+        From { rows: &[], lists: &unasked, all_in: true, all_here: true, have: &[], taste: None, day: 1, how_many: 5 };
     assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 1);
     catalog.set_parental(crate::parental::Policy { family_mode: true, up_to_age: Some(12), ..Default::default() });
     assert_eq!(catalog.picks_of_the_day(Some(&dir.0), From { lists: &asked, ..from }), []);
@@ -338,7 +378,8 @@ fn a_list_that_knows_less_of_an_app_does_not_take_it_out() {
     let mut more = less.clone();
     more.controls.touch = true;
     let (rows, lists) = ([section("Utilities", vec![less])], [section("Trending on Flathub", vec![more])]);
-    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day: 1, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], taste: None, day: 1, how_many: 5 };
     for look in 1..=3 {
         assert_eq!(catalog.picks_of_the_day(Some(&dir.0), from).len(), 1, "look {look}");
     }
@@ -353,7 +394,8 @@ fn in_family_mode_nothing_off_the_lists_stands_in_for_an_app() {
     let mut catalog = Catalog::new(platform.clone(), http.clone(), Index::default());
     catalog.sources.push(Arc::new(crate::source::homebrew::Homebrew::new(http, &platform)));
     let (have, dir) = (have(&[("brew:gimp", "GIMP")]), Folder::new("off-the-lists"));
-    let from = From { rows: &[], lists: &[], all_in: true, all_here: true, have: &have, day: 1, how_many: 5 };
+    let from =
+        From { rows: &[], lists: &[], all_in: true, all_here: true, have: &have, taste: None, day: 1, how_many: 5 };
     let because = |catalog: &Catalog| {
         let picks = catalog.picks_of_the_day(Some(&dir.0), from);
         picks.iter().filter(|pick| pick.why == Why::Because("GIMP".to_string())).count()
@@ -376,7 +418,16 @@ fn on_a_linux_that_runs_android_apps_none_is_a_pick() {
         let mut catalog = Catalog::demo(platform);
         catalog.essentials = false;
         assert!(catalog.active_sources().contains(&SourceKind::FDroid));
-        let from = From { rows: &[], lists: &lists, all_in: true, all_here: true, have: &have, day: 1, how_many: 5 };
+        let from = From {
+            rows: &[],
+            lists: &lists,
+            all_in: true,
+            all_here: true,
+            have: &have,
+            taste: None,
+            day: 1,
+            how_many: 5,
+        };
         let picks = catalog.picks_of_the_day(Some(&dir.0), from);
         let of_f_droid = picks.iter().filter(|pick| pick.app.id.source == SourceKind::FDroid).count();
         assert_eq!(of_f_droid, how_many, "{:?}", said(&picks));
@@ -389,8 +440,16 @@ fn switched_off_nothing_is_picked_for_being_much_used() {
     let dir = Folder::new("off");
     let (mut catalog, lists) = (catalog(false), lists());
     let rows = catalog.featured();
-    let from =
-        |day: u64| From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &[], day, how_many: 5 };
+    let from = |day: u64| From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: None,
+        day,
+        how_many: 5,
+    };
     let popular = |picks: &[Pick]| picks.iter().filter(|pick| pick.why == Why::Popular).count();
     let on = catalog.picks_of_the_day(Some(&dir.0), from(1));
     assert!(popular(&on) >= 2, "{:?}", said(&on));
@@ -413,7 +472,16 @@ fn a_reason_goes_with_what_it_was_and_is_not_kept_on_record() {
     let (mut catalog, dir, lists) = (catalog(false), Folder::new("reason"), lists());
     let rows = catalog.featured();
     let gimp = have(&[("flathub:org.gimp.GIMP", "GIMP")]);
-    let from = From { rows: &rows, lists: &lists, all_in: true, all_here: true, have: &gimp, day: 1, how_many: 5 };
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &gimp,
+        taste: None,
+        day: 1,
+        how_many: 5,
+    };
     let because = |picks: &[Pick]| picks.iter().any(|pick| matches!(pick.why, Why::Because(_)));
     assert!(because(&catalog.picks_of_the_day(Some(&dir.0), from)));
     // At a start the device has not been looked through yet: it stands till then.
@@ -427,7 +495,7 @@ fn a_reason_goes_with_what_it_was_and_is_not_kept_on_record() {
     let other = Folder::new("record");
     catalog.picks_kept = Default::default();
     assert!(because(&catalog.picks_of_the_day(Some(&other.0), from)));
-    catalog.picks_of_the_day(Some(&other.0), From { have: &[], day: 2, ..from });
+    catalog.picks_of_the_day(Some(&other.0), From { have: &[], taste: None, day: 2, ..from });
     assert!(!std::fs::read_to_string(other.0.join(KEPT_AS)).unwrap().contains("GIMP"));
     // A store switched off is not named as the one that counts.
     let rising = |picks: &[Pick]| picks.iter().any(|pick| matches!(pick.why, Why::Rising(_)));
@@ -444,7 +512,8 @@ fn a_reason_goes_with_what_it_was_and_is_not_kept_on_record() {
 fn a_day_chosen_without_any_list_is_chosen_again_when_they_come() {
     let (catalog, dir, lists) = (catalog(false), Folder::new("bare"), lists());
     let rows = catalog.featured();
-    let from = From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], day: 1, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], taste: None, day: 1, how_many: 5 };
     let bare = catalog.picks_of_the_day(Some(&dir.0), from);
     assert!(bare.iter().all(|pick| pick.why == Why::Popular));
     assert_eq!(said(&catalog.picks_of_the_day(Some(&dir.0), from)), said(&bare));
@@ -472,8 +541,164 @@ fn the_more_used_come_up_the_more_often() {
 fn where_nobody_counts_there_are_picks_all_the_same() {
     let demo = Catalog::demo(Platform::preset("linux-x64-debian").unwrap());
     let rows = demo.featured();
-    let from = From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], day: 0, how_many: 5 };
+    let from =
+        From { rows: &rows, lists: &[], all_in: true, all_here: true, have: &[], taste: None, day: 0, how_many: 5 };
     let picks = demo.picks_of_the_day(None, from);
     assert!(picks.len() == 5 && picks.iter().all(|pick| pick.why == Why::Any), "{:?}", said(&picks));
     assert_eq!(said(&demo.picks_of_the_day(None, from)), said(&picks));
+}
+
+/// Two racing games and a drawing app, beside the other lists.
+fn races() -> Vec<Section> {
+    let game = |id: &str, name: &str, kind: &'static str| {
+        let mut game = app(id, name, "games", "");
+        game.game_kind = Some(kind);
+        rated(game, 4.5, 300)
+    };
+    let mut lists = lists();
+    lists.push(section(
+        "New on Steam",
+        vec![
+            game("flathub:org.example.Game101", "Dust Rally", "racing"),
+            game("flathub:org.example.Game102", "Night Circuit", "racing"),
+            game("flathub:org.example.Game103", "Blockfall", "puzzle"),
+        ],
+    ));
+    lists
+}
+
+fn liking(id: &str, name: &str, kind: &'static str) -> crate::taste::Taste {
+    let mut liked = app(id, name, "games", "");
+    liked.game_kind = Some(kind);
+    let mut taste = crate::taste::Taste::default();
+    taste.like(&liked, 1);
+    taste
+}
+
+const NOW: u64 = 20_000 * 24 * 60 * 60;
+
+fn signs(taste: &crate::taste::Taste, on: bool) -> Signs {
+    taste.signs(on, &crate::library::Library::default(), &[], NOW)
+}
+
+#[test]
+fn what_the_person_liked_comes_first_with_its_reason() {
+    let (catalog, dir, lists) = (catalog(false), Folder::new("liked"), races());
+    let rows = catalog.featured();
+    let taste = liking("flathub:org.example.Game100", "Hill Racer", "racing");
+    let signs = signs(&taste, true);
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: Some(&signs),
+        day: 20_000,
+        how_many: 5,
+    };
+    let picks = catalog.picks_of_the_day(Some(&dir.0), from);
+    assert_eq!(picks[0].why, Why::Liked("Hill Racer".to_string()), "{:?}", said(&picks));
+    assert!(["Dust Rally", "Night Circuit"].contains(&picks[0].app.name.as_str()) && picks[0].strong);
+    assert_eq!(picks.len(), 5);
+    assert_eq!(picks.iter().filter(|pick| pick.why.is_personal()).count(), 1, "one reason makes one pick");
+    assert!(picks[1..].iter().all(|pick| !pick.strong));
+
+    // Kept over a restart, with the mark for the banner.
+    let again = Catalog::new(catalog.platform.clone(), Arc::new(crate::demo::DemoHttp), Index::default());
+    let kept = &again.picks_of_the_day(Some(&dir.0), from)[0];
+    assert_eq!((&kept.app.id, &kept.why, kept.strong), (&picks[0].app.id, &picks[0].why, true));
+}
+
+#[test]
+fn always_something_that_does_not_go_by_the_person() {
+    let (catalog, lists) = (catalog(false), races());
+    let rows = catalog.featured();
+    let mut taste = liking("flathub:org.example.Game100", "Hill Racer", "racing");
+    for (id, name) in [("flathub:org.gimp.GIMP", "GIMP"), ("flathub:org.videolan.VLC", "VLC")] {
+        taste.like(&app(id, name, "graphics", ""), 1);
+    }
+    for (id, name) in [("flathub:org.mozilla.firefox", "Firefox"), ("flathub:org.libreoffice.LibreOffice", "Libre")] {
+        taste.like(&app(id, name, "office", ""), 1);
+    }
+    let signs = signs(&taste, true);
+    for day in 20_000..20_010 {
+        let from = From {
+            rows: &rows,
+            lists: &lists,
+            all_in: true,
+            all_here: true,
+            have: &[],
+            taste: Some(&signs),
+            day,
+            how_many: 5,
+        };
+        let picks = catalog.picks_of_the_day(None, from);
+        let personal = picks.iter().filter(|pick| pick.why.is_personal()).count();
+        assert!((1..=3).contains(&personal) && picks.len() == 5, "{:?}", said(&picks));
+    }
+}
+
+#[test]
+fn what_is_hidden_or_of_a_kind_not_wanted_is_gone_at_once() {
+    let (catalog, dir, lists) = (catalog(false), Folder::new("hidden"), races());
+    let rows = catalog.featured();
+    let mut taste = liking("flathub:org.example.Game100", "Hill Racer", "racing");
+    let on = signs(&taste, true);
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &[],
+        taste: Some(&on),
+        day: 20_000,
+        how_many: 5,
+    };
+    let first = catalog.picks_of_the_day(Some(&dir.0), from)[0].app.clone();
+    taste.hide(&first, 2);
+    let hidden = signs(&taste, true);
+    let picks = catalog.picks_of_the_day(Some(&dir.0), From { taste: Some(&hidden), ..from });
+    assert!(picks.len() == 5 && picks.iter().all(|pick| pick.app.id != first.id), "{:?}", said(&picks));
+    // Hidden stays hidden with the rest switched off.
+    let off = signs(&taste, false);
+    for day in 20_001..20_030 {
+        let picks = catalog.picks_of_the_day(None, From { taste: Some(&off), day, ..from });
+        assert!(picks.iter().all(|pick| pick.app.id != first.id));
+    }
+    taste.lean("games", crate::taste::Leaning::Never);
+    let never = signs(&taste, true);
+    let picks = catalog.picks_of_the_day(Some(&dir.0), From { taste: Some(&never), ..from });
+    assert!(picks.iter().all(|pick| kind(&pick.app) != "games"), "{:?}", said(&picks));
+}
+
+#[test]
+fn switched_off_or_forgotten_no_reason_of_the_persons_is_left_in_the_file() {
+    let (catalog, dir, lists) = (catalog(false), Folder::new("swept"), races());
+    let rows = catalog.featured();
+    let taste = liking("flathub:org.example.Game100", "Hill Racer", "racing");
+    let (on, off) = (signs(&taste, true), signs(&taste, false));
+    let forgotten = signs(&crate::taste::Taste::default(), true);
+    let have = have(&[("flathub:org.gimp.GIMP", "GIMP")]);
+    let from = From {
+        rows: &rows,
+        lists: &lists,
+        all_in: true,
+        all_here: true,
+        have: &have,
+        taste: Some(&on),
+        day: 20_000,
+        how_many: 5,
+    };
+    let kept = || std::fs::read_to_string(dir.0.join(KEPT_AS)).unwrap();
+    for (then, all_in) in [(&off, true), (&off, false), (&forgotten, true), (&forgotten, false)] {
+        catalog.picks_of_the_day(Some(&dir.0), from);
+        assert!(kept().contains("Hill Racer"));
+        let picks = catalog.picks_of_the_day(Some(&dir.0), From { taste: Some(then), all_in, ..from });
+        assert!(picks.iter().all(|pick| !pick.why.is_personal() && !pick.strong), "{:?}", said(&picks));
+        assert!(!kept().contains("Hill Racer"), "{}", kept());
+        // (Chosen anew for the next round.)
+        catalog.picks_kept.lock().unwrap().take();
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
 }
