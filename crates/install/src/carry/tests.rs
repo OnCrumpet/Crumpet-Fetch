@@ -519,9 +519,10 @@ fn what_went_through_is_in_the_library_and_the_version_before_it_goes() {
     let shelf = Shelf(library.into(), true);
     let Put::InTheLibrary(put) = shelf.put(&person, &wanted, &placed(&new)).unwrap() else { panic!("not kept") };
     assert!(!old.exists() && new.exists());
-    // It stands in the app menu, and is said to only where it does.
+    // It stands in the app menu. (An AppImage is offered on Linux alone; the entry is written
+    // wherever it is put in place, as here on the other systems.)
     let in_menu = |person: &Person| std::fs::read_dir(person.root.join("menu")).is_ok_and(|menu| menu.count() > 0);
-    assert_eq!(in_menu(&person), cfg!(target_os = "linux"));
+    assert!(in_menu(&person));
     let library = shelf.0.borrow();
     let entry = library.installed("github:kestrel-sh/kestrel").unwrap();
     assert_eq!((entry.name.as_str(), entry.version.as_str()), ("Kestrel", "2.1.0"));
