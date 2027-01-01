@@ -3,20 +3,33 @@
 
 use crumpet_fetch::error::{Error, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-static WAITING: AtomicBool = AtomicBool::new(false);
+/// The Steams that are waited for, each by the folders of its signs.
+static WAITING: Mutex<Vec<Vec<PathBuf>>> = Mutex::new(Vec::new());
+
+fn waited_for() -> std::sync::MutexGuard<'static, Vec<Vec<PathBuf>>> {
+    WAITING.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// Is Steam being waited for, to hand it an address once it is ready?
 pub fn waiting() -> bool {
-    WAITING.load(Ordering::SeqCst)
+    !waited_for().is_empty()
 }
 
-/// Where Steam keeps its signs: its own folder, and the Flatpak's.
+/// Where Steam keeps its signs: its own folder, the Flatpak's, and the Snap's.
 pub fn homes() -> Vec<PathBuf> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else { return Vec::new() };
-    vec![home.join(".steam"), home.join(".var/app/com.valvesoftware.Steam/.steam")]
+    homes_in(&home)
+}
+
+/// (The Snap gives Steam a home of its own. Its process numbers are the system's, as those of
+/// Steam's own program are, but not the Flatpak's.) [The Snap's is by where it keeps its games
+/// (`source::steam::roots`); it was not run.]
+fn homes_in(home: &Path) -> Vec<PathBuf> {
+    ["", ".var/app/com.valvesoftware.Steam", "snap/steam/common"].map(|own| home.join(own).join(".steam")).to_vec()
+    // (not shown)
 }
 
 /// Is Steam running and ready to be handed an address, by its signs in one of
@@ -222,24 +235,62 @@ pub fn wait_ready(homes: &[PathBuf], since: Option<std::time::SystemTime>, step:
 /// address, wait for it to be ready (a minute and a half at most), and hand it over
 /// again, without keeping the caller waiting.
 pub fn hand_over(address: &str, open: &(dyn Fn(&Path) -> Result<()> + Sync)) -> Result<()> {
-    let homes = homes();
+    let again = address.to_string();
+    ask_and_ask_again(homes(), &|| open(Path::new(address)), move || open_in_steam(Path::new(&again)))
+}
+
+/// The same for the Steam from Flathub asked by its own name, where another Steam is here
+/// that would get the address otherwise (`crumpet_fetch::elsewhere::start`). `homes` are
+/// the folders of that one's signs: that the other is running says nothing.
+pub(super) fn hand_to_flatpak(homes: Vec<PathBuf>, program: &Path, args: &[String]) -> Result<()> {
+    let (program, args) = (program.to_path_buf(), args.to_vec());
+    let ask = move || start(&program, &args, Duration::from_millis(2500));
+    ask_and_ask_again(homes, &ask.clone(), ask)
+}
+
+/// Is this the Steam from Flathub, asked by its name for an address?
+pub(super) fn asks_flatpak(args: &[String]) -> bool {
+    matches!(args, [run, id, address] if run == "run" && id == FLATPAK_ID && address.starts_with("steam://"))
+}
+
+/// Where the Steam from Flathub keeps its signs.
+pub(super) fn flatpak_home() -> Vec<PathBuf> {
+    homes().into_iter().filter(|home| home.to_string_lossy().contains("/.var/app/")).collect()
+}
+
+/// How often a Steam that is starting is looked at, and how long after its signs came it is
+/// asked again: its window is up a moment after its pipe. (Tests do not wait so long.)
+const PAUSES: (Duration, Duration) = match cfg!(test) {
+    true => (Duration::from_millis(10), Duration::from_millis(10)),
+    false => (Duration::from_secs(1), Duration::from_secs(3)),
+};
+
+/// What [`hand_over`] does: ask, and where that Steam was not running, ask again once it is.
+fn ask_and_ask_again(
+    homes: Vec<PathBuf>,
+    ask: &dyn Fn() -> Result<()>,
+    again: impl Fn() -> Result<()> + Send + 'static,
+) -> Result<()> {
     let unknown = homes.iter().all(|home| !home.exists());
     if !cfg!(target_os = "linux") || unknown || ready_in(&homes, None) {
-        return open(Path::new(address));
+        return ask();
     }
     let since = std::time::SystemTime::now();
-    open(Path::new(address))?;
-    if WAITING.swap(true, Ordering::SeqCst) {
-        return Ok(());
-    }
-    let address = address.to_string();
-    std::thread::spawn(move || {
-        if wait_ready(&homes, Some(since), Duration::from_secs(1), Duration::from_secs(90)) {
-            // Its window is up a moment after its pipe: a little more, then again.
-            std::thread::sleep(Duration::from_secs(3));
-            let _ = open_in_steam(Path::new(&address));
+    ask()?;
+    // (Another Steam that is starting is no reason not to wait for this one.)
+    {
+        let mut waited_for = waited_for();
+        if waited_for.contains(&homes) {
+            return Ok(());
         }
-        WAITING.store(false, Ordering::SeqCst);
+        waited_for.push(homes.clone());
+    }
+    std::thread::spawn(move || {
+        if wait_ready(&homes, Some(since), PAUSES.0, Duration::from_secs(90)) {
+            std::thread::sleep(PAUSES.1);
+            let _ = again();
+        }
+        waited_for().retain(|others| *others != homes);
     });
     Ok(())
 }
@@ -283,6 +334,21 @@ mod tests {
         assert_eq!(ended.action, crumpet_fetch::told::Action::TryAgain);
         let missing = start(Path::new("/nowhere/steam"), &[], watch).unwrap_err().to_string();
         assert_eq!(missing, "Steam didn't start.");
+    }
+
+    /// Without them a Steam from Snap that is starting was not waited for, nor asked again.
+    #[test]
+    fn the_signs_of_a_steam_from_snap_are_known() {
+        let root = std::env::temp_dir().join(format!("crumpet-snap-signs-{}", std::process::id()));
+        let snap = root.join("snap/steam/common/.steam");
+        std::fs::create_dir_all(&snap).unwrap();
+        let homes = homes_in(&root);
+        assert_eq!(homes[0], root.join(".steam"));
+        assert!(!ready_in(&homes, None), "still starting");
+        std::fs::write(snap.join("steam.pid"), std::process::id().to_string()).unwrap();
+        std::fs::write(snap.join("steam.pipe"), "").unwrap();
+        assert!(ready_in(&homes, None));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

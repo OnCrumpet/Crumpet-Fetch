@@ -2,16 +2,23 @@ use super::retroarch::{Places, RetroArch};
 use super::*;
 
 /// A folder of its own for a test, gone after it.
-struct Folder(PathBuf);
+pub(super) struct Folder(pub(super) PathBuf);
 impl Folder {
-    fn new(name: &str) -> Folder {
+    pub(super) fn new(name: &str) -> Folder {
         let path = std::env::temp_dir().join(format!("crumpet-retro-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
+        // (A Mac's folder for such things is behind a link.)
+        #[cfg(unix)]
+        let path = path.canonicalize().unwrap();
         Folder(path)
     }
-    fn put(&self, file: &str, holds: &[u8]) -> PathBuf {
-        let path = self.0.join(file);
+    pub(super) fn at(&self, file: &str) -> PathBuf {
+        file.split('/').fold(self.0.clone(), |path, part| path.join(part))
+    }
+    pub(super) fn put(&self, file: &str, holds: &[u8]) -> PathBuf {
+        // (Part by part, as a folder that is read gives it: Windows writes another line between.)
+        let path = self.at(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, holds).unwrap();
         path
@@ -58,15 +65,15 @@ fn no_folder_and_no_ending_is_claimed_by_two_systems() {
     let mut endings = HashSet::new();
     let mut folders = HashSet::new();
     let mut keys = HashSet::new();
-    for system in SYSTEMS {
+    for system in SYSTEMS.iter().chain(MORE) {
         assert!(keys.insert(system.key));
         assert!(system.endings.iter().all(|ending| endings.insert(*ending)), "{}", system.name);
         let named: HashSet<String> =
             [system.name, system.database].into_iter().chain(system.folders.iter().copied()).map(plain).collect();
         assert!(named.into_iter().all(|name| folders.insert(name)), "{}", system.name);
-        assert!(!system.cores.is_empty());
     }
-    for system in SYSTEMS {
+    assert!(SYSTEMS.iter().all(|system| !system.cores.is_empty()));
+    for system in SYSTEMS.iter().chain(MORE) {
         assert!(system.shared.iter().all(|ending| !system.endings.contains(ending)), "{}", system.name);
     }
 }
@@ -203,9 +210,10 @@ fn find(folder: &Folder) -> Option<RetroArch> {
     })
 }
 
-// (RetroArch is looked for on Linux only.)
+// (These lay out a Linux device; `On` says which of the others is meant where one is.)
 #[cfg(target_os = "linux")]
 mod started {
+    use super::super::retroarch::On;
     use super::*;
 
     #[test]
@@ -238,8 +246,84 @@ mod started {
         games.put("Tidewater.sfc", b"");
         let folder = Folder::new("none");
         let why = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&game(&games), false).unwrap_err();
-        assert_eq!((why.system.key, why.get.as_str()), ("snes", "Nintendo - SNES / SFC (Snes9x)"));
-        assert!(why.in_retroarch);
+        assert_eq!(
+            (why.system.key, why.get.as_str()),
+            ("snes", "Nintendo - SNES / SFC (bsnes)"),
+            "not Snes9x, whose licence is not free"
+        );
+        assert!(why.in_retroarch && why.core == "bsnes");
+        let fetch = why.fetch.unwrap();
+        assert!(
+            fetch.from.starts_with("https://buildbot.libretro.com/nightly/linux/") && fetch.from.ends_with("/latest/")
+        );
+        assert_eq!(fetch.file, "bsnes_libretro.so");
+        assert!(fetch.into.ends_with("home/cores"), "where its settings say: {fetch:?}");
+    }
+
+    fn found_on(on: On, folder: &Folder) -> Option<RetroArch> {
+        let [home, config, root] = ["home", "roaming", "root"].map(|name| folder.0.join(name));
+        let programs = [folder.0.join("bin")];
+        let flatpak = Path::new("flatpak");
+        let places =
+            Places { home: &home, config: &config, flatpak_roots: &[], flatpak, programs: &programs, root: &root };
+        RetroArch::find_on(on, &places)
+    }
+
+    #[test]
+    fn a_core_is_not_fetched_for_a_retroarch_that_could_not_load_it() {
+        let games = Folder::new("bits-games");
+        games.put("Tidewater.sfc", b"");
+        let fetches = |bits: &[u8], cores: &str| {
+            let folder = Folder::new("bits");
+            let mut program = vec![0; 0x40];
+            program[0x3c] = 0x40;
+            program.extend([b"PE\0\0", bits].concat());
+            folder.put("root/RetroArch/retroarch.exe", &program);
+            folder.put("root/RetroArch/retroarch.cfg", format!("libretro_directory = \"{cores}\"\n").as_bytes());
+            let found = found_on(On::Windows, &folder).unwrap();
+            found.start(&game(&games), false).unwrap_err().fetch.is_some()
+        };
+        assert!(fetches(b"\x64\x86", ":\\cores") && !fetches(b"\x4c\x01", ":\\cores"));
+        assert!(!fetches(b"\x64\x86", "cores"), "nor into a folder that nobody can tell");
+    }
+
+    #[test]
+    fn the_cores_that_could_be_fetched_again_are_those_that_play_something_here() {
+        let games = Folder::new("again-games");
+        for name in ["snes/Tidewater.sfc", "snes/Fern.sfc", "genesis/Moss.gen"] {
+            games.put(name, b"");
+        }
+        let shelf = super::look_at_all(std::slice::from_ref(&games.0));
+        assert_eq!(shelf.games.len(), 3);
+        // (The one for the PlayStation has nothing to play. Genesis Plus GX is the person's own
+        // choice: it is not under a free licence.)
+        let folder = Folder::new("again");
+        let found = flatpak(&folder, &["bsnes", "genesis_plus_gx", "mednafen_psx"]).unwrap();
+        let here = found.cores_of(&shelf.games);
+        let said: Vec<_> = here.iter().map(|one| (one.core.file.as_str(), one.systems.as_slice())).collect();
+        assert_eq!(said, [("bsnes_libretro.so", &["Super Nintendo"][..])]);
+        let core = &here[0].core;
+        assert!(core.path().is_file() && core.from.ends_with("/latest/") && !core.is_locked());
+        folder.put("home/cores/bsnes_libretro.lck", b"");
+        assert!(core.is_locked());
+        // Where RetroArch itself would fetch none, or they are the system's packages.
+        folder.put("bin/retroarch", b"");
+        folder.put("root/usr/lib/libretro/bsnes_libretro.so", b"");
+        std::fs::remove_dir_all(folder.0.join("flatpak")).unwrap();
+        assert!(find(&folder).unwrap().cores_of(&shelf.games).is_empty());
+        folder.put("home/.config/retroarch/cores/bsnes_libretro.so", b"");
+        assert_eq!(find(&folder).unwrap().cores_of(&shelf.games).len(), 1);
+        folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
+        assert!(find(&folder).unwrap().cores_of(&shelf.games).is_empty());
+    }
+
+    #[test]
+    fn a_core_that_may_not_be_used_to_earn_is_never_fetched_for_somebody() {
+        let games = Folder::new("free-games");
+        games.put("megacd/Harbor.chd", b"");
+        let folder = Folder::new("free");
+        let why = flatpak(&folder, &["mednafen_psx"]).unwrap().start(&game(&games), false).unwrap_err();
+        assert_eq!((why.core, why.fetch), ("genesis_plus_gx", None));
     }
 
     #[test]
@@ -266,12 +350,61 @@ mod started {
         let program = folder.put("bin/retroarch", b"");
         folder.put("root/etc/retroarch.cfg", b"menu_show_core_updater = \"false\"\n");
         let why = find(&folder).unwrap().start(&game(&games), false).unwrap_err();
-        assert!(!why.in_retroarch);
-        assert_eq!(why.get, "snes9x", "nothing here says what it is listed as");
+        assert!(!why.in_retroarch && why.fetch.is_none(), "its cores are the system's packages");
+        assert_eq!(why.get, "bsnes", "nothing here says what it is listed as");
         // (Without a note of what it plays, a core is known by its name.)
         folder.put("root/usr/lib/libretro/snes9x_libretro.so", b"");
         let start = find(&folder).unwrap().start(&game(&games), false).unwrap();
         assert_eq!((start.program, start.args[0].as_str()), (program, "-L"));
+    }
+
+    #[test]
+    fn retroarch_on_windows_and_on_a_mac_keeps_its_things_elsewhere() {
+        let games = Folder::new("others-games");
+        games.put("snes/Tide water.sfc", b"");
+        games.put("psx/Orbit.chd", b"");
+        let shelf = look(std::slice::from_ref(&games.0));
+        let (orbit, tide) = (&shelf.games[0], &shelf.games[1]);
+        let folder = Folder::new("others");
+        let find = |on: On| found_on(on, &folder);
+        let note = |name: &str| {
+            format!("database = \"Sony - PlayStation\"\nsupported_extensions = \"chd\"\ncorename = \"{name}\"\nfirmware_count = 1\nfirmware0_path = \"one.bin\"\n")
+        };
+        assert_eq!((find(On::Windows), find(On::Mac)), (None, None));
+
+        let base = "root/RetroArch-Win64";
+        let program = folder.put(&format!("{base}/retroarch.exe"), b"");
+        folder.put(
+            &format!("{base}/retroarch.cfg"),
+            b"system_directory = \":\\system\\files\"\nlibretro_directory = \":\\cores\"\n",
+        );
+        let core = folder.put(&format!("{base}/cores/bsnes_libretro.dll"), b"");
+        folder.put(&format!("{base}/cores/pcsx_rearmed_libretro.dll"), b"");
+        folder.put(&format!("{base}/info/pcsx_rearmed_libretro.info"), note("PCSX-ReARMed").as_bytes());
+        folder.put(&format!("{base}/playlists/logs/PCSX-ReARMed/Orbit.lrtl"), b"{\"runtime\": \"0:01:00\"}");
+        let found = find(On::Windows).unwrap();
+        let start = found.start(tide, true).unwrap();
+        assert_eq!(start.program, program);
+        assert_eq!(start.args[..2], ["--fullscreen", "-L"]);
+        assert_eq!(PathBuf::from(&start.args[2]), core);
+        let start = found.start(orbit, true).unwrap();
+        assert_eq!(
+            (start.needs, start.folder),
+            (vec!["one.bin".to_string()], folder.0.join(base).join("system/files"))
+        );
+        assert_eq!(found.played(orbit).0, 60);
+
+        let program = folder.put("home/Applications/RetroArch.app/Contents/MacOS/RetroArch", b"");
+        let base = "home/Library/Application Support/RetroArch";
+        folder.put(&format!("{base}/config/retroarch.cfg"), b"libretro_directory = \"default\"\n");
+        folder.put(&format!("{base}/cores/pcsx_rearmed_libretro.dylib"), b"");
+        folder.put(&format!("{base}/info/pcsx_rearmed_libretro.info"), note("PCSX-ReARMed").as_bytes());
+        folder.put("home/Documents/RetroArch/playlists/logs/PCSX-ReARMed/Orbit.lrtl", b"{\"runtime\": \"0:02:00\"}");
+        let found = find(On::Mac).unwrap();
+        let start = found.start(orbit, false).unwrap();
+        assert_eq!((start.program, start.folder), (program, folder.0.join("home/Documents/RetroArch/system")));
+        assert_eq!(found.played(orbit).0, 120);
+        assert_eq!(found.start(tide, false).unwrap_err().get, "bsnes");
     }
 
     #[test]
@@ -309,4 +442,188 @@ fn a_folder_is_chosen_from_those_that_are_shown() {
     assert_eq!(folders_in(&folder.0), [folder.0.join("Alpha"), folder.0.join("beta")]);
     assert!(folders_in(&folder.0.join("gone")).is_empty());
     assert_eq!(places(&folder.0)[0], folder.0);
+}
+
+#[test]
+fn further_systems_are_found_where_they_are_asked_for() {
+    let folder = Folder::new("all");
+    let sfo = folders::tests::sfo(&[("TITLE", "Glasswing: The Long Way")]);
+    for (file, holds) in [
+        ("ps3/BLUS00000/PS3_GAME/USRDIR/EBOOT.BIN", b"".as_slice()),
+        ("ps3/BLUS00000/PS3_GAME/PARAM.SFO", &sfo),
+        ("ps3/Kite Season/USRDIR/EBOOT.BIN", b""),
+        // Told by what is in it, wherever it lies.
+        ("other/tide/code/tide.rpx", b""),
+        ("other/tide/meta/meta.xml", b"<longname_en type=\"string\">Tidewater</longname_en>"),
+        ("dos/Lantern Keeper (1993)/LANTERNK.EXE", b""),
+        ("dos/Lantern Keeper (1993)/DATA/MORE.EXE", b""),
+        ("dos/Puzzles/Orbit/ORBIT.COM", b""),
+        ("scummvm/Moss Row/MOSS.000", b""),
+        ("scummvm/Salt/salt.scummvm", b"salt"),
+        ("arcade/harbour.zip", b""),
+        ("arcade/harbour/harbour.chd", b""),
+        ("arcade/neogeo.zip", b""),
+        ("arcade/pacman.zip", b""),
+        ("ps2/Ember.cue", b"FILE \"Ember.bin\" BINARY"),
+        ("ps2/Ember.bin", b""),
+        ("ps2/Drift.iso.gz", b""),
+        ("snes/Marble.sfc", b""),
+    ] {
+        folder.put(file, holds);
+    }
+    let shelf = look_at_all(std::slice::from_ref(&folder.0));
+    let expected = [
+        ("Drift", "ps2"),
+        ("Ember", "ps2"),
+        ("Glasswing: The Long Way", "ps3"),
+        ("harbour", "arcade"),
+        ("Kite Season", "ps3"),
+        ("Lantern Keeper", "dos"),
+        ("Marble", "snes"),
+        ("Moss Row", "scummvm"),
+        ("Orbit", "dos"),
+        ("Pac-Man", "arcade"),
+        ("Salt", "scummvm"),
+        ("Tidewater", "wiiu"),
+    ];
+    assert_eq!(listed(&shelf), expected);
+    assert!(shelf.unknown.is_empty(), "{:?}", shelf.unknown);
+    let of = |name: &str| shelf.games.iter().find(|game| game.name == name).unwrap().path.clone();
+    assert_eq!(of("Tidewater"), folder.0.join("other/tide"));
+    assert_eq!(of("Salt"), folder.0.join("scummvm/Salt/salt.scummvm"));
+    // One game's own folder may be the one that is chosen, and chosen twice over.
+    let twice = look_at_all(&[folder.0.join("other/tide"), folder.0.join("other")]);
+    assert_eq!(listed(&twice), [("Tidewater", "wiiu")]);
+    // Whoever asks as before is answered as before.
+    let before = look(std::slice::from_ref(&folder.0));
+    assert_eq!(listed(&before), [("Marble", "snes")]);
+    assert_eq!(before.unknown.len(), 2, "a .cue and a .chd of no system it knows");
+}
+
+/// The beginning of a program for MS-DOS, or of one that is more than that.
+fn exe(kind: &[u8; 2]) -> Vec<u8> {
+    let mut file = b"MZ".to_vec();
+    file.resize(0x3c, 0);
+    file.extend(0x80_u32.to_le_bytes());
+    file.resize(0x80, 0);
+    file.extend(kind);
+    file
+}
+
+#[test]
+fn a_game_for_windows_is_none_for_ms_dos() {
+    let folder = Folder::new("pc");
+    for (file, holds) in [
+        ("pc/Harbour/Harbour.exe", exe(b"PE")),
+        ("pc/Harbour/play.bat", b"start Harbour.exe".to_vec()),
+        ("pc/Marble/MARBLE.EXE", exe(b"NE")),
+        ("pc/Loose.exe", exe(b"PE")),
+        ("pc/Drift/DRIFT.EXE", exe(b"LE")),
+        ("pc/Moss/MOSS.EXE", b"MZ".to_vec()),
+        ("pc/Moss/Launcher.exe", exe(b"PE")),
+        ("pc/Row/ROW.BAT", b"".to_vec()),
+        ("pc/TIDE.EXE", exe(&[0, 0])),
+    ] {
+        folder.put(file, &holds);
+    }
+    let shelf = look_at_all(std::slice::from_ref(&folder.0));
+    assert_eq!(listed(&shelf), [("Drift", "dos"), ("Moss", "dos"), ("Row", "dos"), ("TIDE", "dos")]);
+    let programs = folders::programs(&folder.at("pc/Moss"));
+    assert_eq!(programs, [folder.at("pc/Moss/MOSS.EXE")]);
+}
+
+#[test]
+fn one_games_own_folder_may_be_chosen() {
+    let folder = Folder::new("one");
+    folder.put("dos/Ember/EMBER.EXE", b"");
+    folder.put("dos/Ember/SETUP.EXE", b"");
+    folder.put("dos/More/Kite/KITE.EXE", b"");
+    let ember = look_at_all(&[folder.at("dos/Ember")]);
+    assert_eq!(listed(&ember), [("Ember", "dos")]);
+    assert_eq!(ember.games[0].path, folder.at("dos/Ember"));
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/More")])), [("Kite", "dos")]);
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember"), folder.at("dos")])).len(), 2);
+    // (A folder of its own that is no game does not make it less one.)
+    folder.put("dos/Ember/DATA/EMBER.DAT", b"");
+    assert_eq!(listed(&look_at_all(&[folder.at("dos/Ember")])), [("Ember", "dos")]);
+}
+
+#[test]
+fn a_chosen_folder_of_several_games_is_not_taken_for_one() {
+    let folder = Folder::new("several");
+    folder.put("scummvm/English/Moss Row/MOSS.000", b"");
+    folder.put("scummvm/English/Salt/salt.scummvm", b"salt");
+    folder.put("scummvm/English/desktop.ini", b"");
+    let english = look_at_all(&[folder.at("scummvm/English")]);
+    assert_eq!(listed(&english), [("Moss Row", "scummvm"), ("Salt", "scummvm")]);
+    // A menu beside the games that starts them.
+    folder.put("pc/Old/MENU.BAT", b"");
+    folder.put("pc/Old/Ember/EMBER.EXE", b"");
+    folder.put("pc/Old/Kite/KITE.EXE", b"");
+    let old = look_at_all(&[folder.at("pc/Old")]);
+    let games: Vec<&str> = listed(&old).into_iter().map(|(name, _)| name).collect();
+    assert!(games.contains(&"Ember") && games.contains(&"Kite") && !games.contains(&"Old"), "{games:?}");
+}
+
+#[test]
+fn a_folder_of_several_games_in_a_chosen_one_is_not_taken_for_one() {
+    let folder = Folder::new("several-inner");
+    for (file, holds) in [
+        ("scummvm/English/Moss Row/MOSS.000", b"".as_slice()),
+        ("scummvm/English/Salt/SALT.DAT", b""),
+        ("scummvm/English/desktop.ini", b""),
+        ("scummvm/Other/Orbit/orbit.scummvm", b"orbit"),
+        ("scummvm/Other/LIST.000", b""),
+        // One game, whose files are in folders beside its own.
+        ("scummvm/Tidewater/TIDE.000", b""),
+        ("scummvm/Tidewater/VIDEO/ONE.SMK", b""),
+        ("scummvm/Tidewater/SOUND/ONE.WAV", b""),
+        ("pc/Old/MENU.BAT", b""),
+        ("pc/Old/Ember/EMBER.EXE", b""),
+        ("pc/Two/GO.BAT", b""),
+        ("pc/Two/Kite/PLAY.EXE", b""),
+        ("pc/Two/Drift/PLAY.EXE", b""),
+        // And one here, by its name, or because its folder's program is not called as that is.
+        ("pc/Lantern/LANTERN.EXE", b""),
+        ("pc/Lantern/EDITOR/EDITOR.EXE", b""),
+        ("pc/Lantern Keep/LK.EXE", b""),
+        ("pc/Lantern Keep/EDITOR/EDITOR.EXE", b""),
+        ("pc/Marble/GO.EXE", b""),
+        ("pc/Marble/DATA/MORE.EXE", b""),
+        ("pc/Marble/SETUP/SETUP.EXE", b""),
+    ] {
+        folder.put(file, holds);
+    }
+    let names =
+        |of: &str| -> Vec<String> { look_at_all(&[folder.at(of)]).games.into_iter().map(|game| game.name).collect() };
+    assert_eq!(names("scummvm"), ["Moss Row", "Orbit", "Salt", "Tidewater"]);
+    // (The menu too, which is a program as good as another.)
+    assert_eq!(names("pc"), ["Drift", "Ember", "GO", "Kite", "Lantern", "Lantern Keep", "Marble", "MENU"]);
+    // From above, all the same.
+    assert_eq!(names("").len(), 12);
+}
+
+#[test]
+fn what_starts_a_game_for_ms_dos_is_told_by_its_name_or_asked() {
+    let folder = Folder::new("dos");
+    for file in [
+        "Lantern Keeper/LANTERNK.EXE",
+        "Lantern Keeper/EDITOR.EXE",
+        "Kite/KITE.EXE",
+        "Kite/KITE.BAT",
+        "Orbit/SETUP.EXE",
+        "Orbit/GO.EXE",
+        "Ember/ONE.EXE",
+        "Ember/TWO.EXE",
+        "Salt/INSTALL.EXE",
+    ] {
+        folder.put(file, b"");
+    }
+    let starts = |name: &str| {
+        folders::starts_dos(&folder.0.join(name)).map(|file| file.file_name().unwrap().to_string_lossy().to_string())
+    };
+    assert_eq!(starts("Lantern Keeper").as_deref(), Some("LANTERNK.EXE"));
+    assert_eq!(starts("Kite").as_deref(), Some("KITE.BAT"));
+    assert_eq!(starts("Orbit").as_deref(), Some("GO.EXE"));
+    assert_eq!((starts("Ember"), starts("Salt")), (None, None));
 }

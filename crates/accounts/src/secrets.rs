@@ -102,10 +102,14 @@ pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
 /// The sign-ins to the signed stores the person added, all under one name (see
 /// `store_account`).
 pub const ADDED_STORES: &str = "added-stores"; // (not shown)
-const STORES: [(&str, &str); 7] = [
+/// The key itch.io gave this app for the person's account, which lasts until they sign out or
+/// take it back on itch.io (see `itch_account`).
+pub const ITCH: &str = "itch"; // (not shown)
+const STORES: [(&str, &str); 8] = [
     (AMAZON, "Amazon Games sign-in"),         // (not shown)
     (EPIC, "Epic Games sign-in"),             // (not shown)
     (GOG, "GOG sign-in"),                     // (not shown)
+    (ITCH, "itch.io sign-in"),                // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
     (ITAD_KEY, "IsThereAnyDeal API key"),     // (not shown)
@@ -173,6 +177,8 @@ pub struct Keeper {
     /// The call that was given up on and is still under way, if there is one. Until
     /// it is done the keyring is not asked anything more, and not waited for again.
     stuck: Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    /// See [`Keeper::was_refused`].
+    refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What each sign-in was when last looked at, where the vault is a file: one that
     /// was there and is now empty was signed out of.
     seen: Mutex<BTreeMap<&'static str, bool>>,
@@ -202,6 +208,7 @@ impl Keeper {
             patience: A_CHANGE,
             worker: Mutex::default(),
             stuck: Mutex::default(),
+            refused: std::sync::Arc::default(),
             seen: Mutex::default(),
             aside: Mutex::default(),
             forgotten: std::sync::Arc::default(),
@@ -247,6 +254,24 @@ impl Keeper {
                 None
             }
         }
+    }
+
+    /// Is an answer still on its way that was no longer waited for? Not so after a refusal.
+    pub(crate) fn owes_an_answer(&self) -> bool {
+        let stuck = self.stuck.lock().unwrap();
+        stuck.as_ref().is_some_and(|done| !done.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// Was the last answer to [`Keeper::look`], waited for or not, that it may not be known?
+    /// The person closed the keyring's own question, say.
+    pub(crate) fn was_refused(&self) -> bool {
+        self.refused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// One that waits only this long for an answer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_patience(vault: std::sync::Arc<dyn Vault>, patience: std::time::Duration) -> Keeper {
+        Keeper { patience, ..Keeper::new(vault) }
     }
 
     fn start_worker(worker: &mut Option<std::sync::mpsc::Sender<Job>>, first: Job) {
@@ -398,7 +423,13 @@ impl Keeper {
             return Some(Some(kept));
         }
         let vault = self.vault.clone();
-        let kept = self.ask(self.patience, move || vault.get(name)).and_then(|kept| kept.ok());
+        let refused = self.refused.clone();
+        let asked = move || {
+            let kept = vault.get(name);
+            refused.store(kept.is_err(), std::sync::atomic::Ordering::SeqCst);
+            kept
+        };
+        let kept = self.ask(self.patience, asked).and_then(|kept| kept.ok());
         // (The person may have signed out while the keyring was waited for, and that may be
         // over and done with by now: then nothing is owed any more.)
         if signed_out() || self.sign_outs(name) != before {

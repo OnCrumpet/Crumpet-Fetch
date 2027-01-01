@@ -239,7 +239,8 @@ impl GogPlay {
         // The working key first: having it may swap the lasting key for a new one, and
         // Comet must be given the one that works now.
         let access = self.working(player, Duration::from_secs(30 * 60))?.access;
-        let lasting = player.keeper().take(crumpet_fetch_accounts::secrets::GOG).ok_or_else(super::sign_in_first)?;
+        let lasting = self.keys.with_lasting(player.keeper(), |lasting| Ok(lasting.to_string()))?;
+        let lasting = lasting.ok_or_else(super::sign_in_first)?;
         let user = player.gog_user().ok_or_else(super::sign_in_first)?;
         let known = self.comet().name.clone().filter(|(of, _)| *of == sign_in);
         let name = match known {

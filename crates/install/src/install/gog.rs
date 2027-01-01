@@ -30,7 +30,7 @@
 //! then plays was not looked at.]
 
 use super::carried::{carry_over, is_there, step, Brought, Carried};
-use super::carried::{hold_the_start, let_it_start, Theirs};
+use super::carried::{hold_the_start, let_it_start, Starts, Theirs};
 use super::carried::{is_empty, is_written_down, name_before, sync_all_in, sync_names_beside, write_down};
 use super::{Dirs, Outcome};
 use crumpet_fetch::error::{Error, Result};
@@ -429,8 +429,8 @@ pub(super) fn stays_inside(at: &Path, to: &Path) -> bool {
 
 /// The most a game may unpack to, and the most files it may hold: a zip can claim to
 /// hold far more than it does, and one that does is not a game.
-const MOST_BYTES: u64 = 400 * 1024 * 1024 * 1024;
-const MOST_FILES: usize = 2_000_000;
+pub(super) const MOST_BYTES: u64 = 400 * 1024 * 1024 * 1024;
+pub(super) const MOST_FILES: usize = 2_000_000;
 
 fn not_one() -> Error {
     Error::Unsupported("This is not one of GOG's installers for Linux.".to_string())
@@ -668,6 +668,11 @@ pub(super) fn remove(game: &Path) -> bool {
     gone || !aside.is_empty()
 }
 
+/// Is there anything still of the game in this folder: that, or what updates left beside it?
+pub(super) fn is_left(game: &Path) -> bool {
+    is_there(game) || !set_aside(game).is_empty()
+}
+
 /// What goes with the game of this number when it is removed, beside the folder that `program`,
 /// which starts it, is in: for the question before that.
 pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> {
@@ -678,7 +683,8 @@ pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> 
     }
     // (And the other way round: the Windows that its version for Windows ran in.)
     let windows = crate::winrun::folder_for(dirs, &format!("gog-game://{id}/windows"));
-    if !program.starts_with(&windows) && windows.join("run").is_file() {
+    // (By its folder, as it is removed: see `take_off`.)
+    if !program.starts_with(&windows) && is_there(&windows) {
         aside.push(windows);
     }
     (!aside.is_empty()).then(|| format!("So is what is left in {}.", listed(&aside)))
@@ -712,7 +718,7 @@ fn unpack_alone(installer: &Path, into: &Path, progress: &mut dyn FnMut(u64, Opt
         }
     }
     look_at_installers(installer, into);
-    let kept = put_in_place(&fresh, into, brought)?;
+    let kept = put_in_place(&fresh, into, brought, None)?;
     Ok(Unpacked { start: into.join("start.sh"), kept })
 }
 
@@ -871,19 +877,21 @@ fn with_what_is_aside(error: Error, into: &Path) -> Error {
 /// for what is left from before.
 ///
 /// What the person has in the old folder (saved games, settings a game keeps beside itself)
-/// goes with them into the new one: see `carried`. `brought` is what came in `fresh`.
+/// goes with them into the new one: see `carried`. `brought` is what came in `fresh`, and
+/// `starts` says which program in a version's folder starts it, for a game that is not GOG's.
 /// [Whether GOG's games keep saves there was not looked into: some surely do.]
 ///
 /// The new one is put in place first and the old one's own things moved in after, so that at
 /// no moment are they anywhere but in one of the two folders. It cannot be started until they
 /// are: it would find no save, begin a new one, and write that over the one that came
-/// meanwhile (see `hold_the_start`). The old one is `<into>.replaced`
+/// meanwhile (see `hold_the_start`; of another store's game, whoever calls this sees to it:
+/// `itch::HeldBack`). The old one is `<into>.replaced`
 /// until all of them are out of it, and `<into>.finished` once it may be deleted, so that one
 /// deleted half way is never read again. One that something cannot be moved out of becomes
 /// `<into>.kept-1`, and each later update tries again.
-pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought) -> Result<Kept> {
+pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought, starts: Starts) -> Result<Kept> {
     let mut kept = Kept::default();
-    let placed = place(fresh, into, brought, &mut kept);
+    let placed = place(fresh, into, brought, starts, &mut kept);
     // (What was found at one step may have been moved on, or be found again, at the next.)
     for paths in [&mut kept.beside, &mut kept.parts, &mut kept.used] {
         paths.sort_by_key(|path| {
@@ -908,7 +916,10 @@ pub(super) fn put_in_place(fresh: &Path, into: &Path, brought: Brought) -> Resul
     Ok(kept)
 }
 
-fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result<()> {
+fn place(fresh: &Path, into: &Path, brought: Brought, starts: Starts, kept: &mut Kept) -> Result<()> {
+    let gogs = starts.is_none();
+    let starts = |folder: &Path| starts.and_then(|starts| starts(folder));
+    let coming = starts(fresh);
     let (old, finished) = (into.with_extension("replaced"), into.with_extension("finished"));
     let delete = |old: &Path| {
         // (Nothing starts there any more. Whatever it is, it is not deleted under it.)
@@ -925,8 +936,9 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
         let _ = std::fs::remove_dir_all(if gone { &finished } else { old });
     };
     // Everything of the person's out of `from`, which is deleted then. Says whether it was.
-    let mut empty_out = |from: &Path, is_the_last: bool| {
-        let Carried { left, beside, parts, used } = carry_over(from, into);
+    // (`is` is what starts the version that is in `into` now.)
+    let mut empty_out = |from: &Path, is: Option<&Path>, is_the_last: bool| {
+        let Carried { left, beside, parts, used } = carry_over((from, starts(from).as_deref()), (into, is), gogs);
         kept.beside.extend(beside);
         kept.parts.extend(parts);
         // (What the version that goes reads is not what the next one does.)
@@ -955,9 +967,10 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
         step();
     }
     let was_there = is_there(into);
+    let was = starts(into).filter(|_| was_there);
     let aside = set_aside(into);
     // Nor is this one started while what was set aside comes back into it.
-    if was_there && !aside.is_empty() {
+    if was_there && !aside.is_empty() && gogs {
         hold_the_start(into)?;
         if in_use(into) {
             let_it_start(into)?;
@@ -967,7 +980,7 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
     }
     let mut left = Vec::new();
     for from in aside.iter().filter(|_| was_there) {
-        if empty_out(from, false) {
+        if empty_out(from, was.as_deref(), false) {
             continue;
         }
         // What cannot be moved stays, under a name that is not in the way: it is no reason
@@ -982,11 +995,13 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
         left.push(stays);
     }
     // (Also where an update was cut short before it came to this.)
-    let_it_start(into)?;
+    if gogs {
+        let_it_start(into)?;
+    }
     step();
     // In the new one's folder before that is in its place: from then on the person may play.
-    brought.write_with(into, fresh)?;
-    if was_there || !aside.is_empty() {
+    brought.write_with(into, fresh, gogs)?;
+    if gogs && (was_there || !aside.is_empty()) {
         hold_the_start(fresh)?;
     }
     step();
@@ -1011,17 +1026,17 @@ fn place(fresh: &Path, into: &Path, brought: Brought, kept: &mut Kept) -> Result
     step();
     // Deleted only once everything of the person's is out of it: what could not
     // be moved stays where it is, for the next install to try again.
-    if was_there && !empty_out(&old, true) {
+    if was_there && !empty_out(&old, coming.as_deref(), true) {
         left.push(old.clone());
     }
     for from in aside.iter().filter(|_| !was_there) {
-        if !empty_out(from, true) {
+        if !empty_out(from, coming.as_deref(), true) {
             left.push(from.clone());
         }
     }
     step();
     // (Where that fails, what stands in for it starts the game.)
-    if let Err(e) = let_it_start(into) {
+    if let Some(Err(e)) = gogs.then(|| let_it_start(into)) {
         let held = "What starts the game has not its own name yet"; // (not shown)
         super::journal::note(format!("{held}: {e}"));
     }
