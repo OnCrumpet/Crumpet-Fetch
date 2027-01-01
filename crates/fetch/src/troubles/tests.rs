@@ -91,7 +91,7 @@ fn the_longest_report_is_one_the_inbox_takes() {
     let crash = maker.crash(&long, &long, 7, &long).with_words(&long);
     assert_eq!(crash, serde_json::from_str(EXAMPLES[3]).unwrap());
     let error = Error::from(Told::new(long.clone()));
-    let failed = FailedInstall { store: &long, step: &long, error: &error, sentences: &[long.clone()] };
+    let failed = FailedInstall { store: &long, step: &long, error: &error, sentences: std::slice::from_ref(&long) };
     let install = maker.failed_install(&failed).about(&long).with_words(&long);
     assert_eq!(install, serde_json::from_str(EXAMPLES[4]).unwrap());
 }

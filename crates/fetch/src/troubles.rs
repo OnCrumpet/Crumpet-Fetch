@@ -9,8 +9,8 @@
 //!
 //! An error's own words can have a name, a search or a folder in them. Of a failed install
 //! only the sentence is told, as it stands in the code, without what was filled in
-//! ([`in_our_words`]). A crash can say anything, so everything of that kind is taken out of
-//! its words before they are written down ([`clean`]). Who sent a report is not in it, and nothing tells that two reports came
+//! (`in_our_words`). A crash can say anything, so everything of that kind is taken out of
+//! its words before they are written down (`clean`). Who sent a report is not in it, and nothing tells that two reports came
 //! from one person. Each has a random number of its own that only this device knows, by
 //! which the person can have that one deleted.
 //!
@@ -731,7 +731,10 @@ impl Reports {
         let (deleted, others): (Vec<Sent>, Vec<Sent>) = self.sent().into_iter().partition(|sent| sent.deleted);
         // (The deletions first: an inbox that is full for today still takes those.)
         for sent in deleted {
-            let _ = self.delete(http, &sent.key);
+            // (No connection: the rest would each wait as long for nothing.)
+            if self.delete(http, &sent.key).is_err() {
+                return;
+            }
         }
         for sent in others.iter().filter(|sent| sent.goes_again(choice)) {
             // One that was refused is gone from the list, and says nothing of the next.
