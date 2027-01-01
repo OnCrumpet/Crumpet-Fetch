@@ -17,7 +17,7 @@ use crumpet_fetch::told::{Account, Action, Told};
 use crumpet_fetch::turn::Turn;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// A working key this app had from GOG.
@@ -51,7 +51,13 @@ pub struct GogKeys {
     had: Mutex<Option<Had>>,
     /// Counts the sign-ins and sign-outs in this app.
     sign_in: AtomicU64,
+    /// How long a late answer of the keyring is waited for, and when one last did not come.
+    wait: Duration,
+    in_vain: Mutex<Option<Instant>>,
 }
+
+/// Nobody else in this app or another renews the key while this is held.
+type Held<'a> = (MutexGuard<'a, ()>, Turn);
 
 impl GogKeys {
     /// `config` is the settings folder Crumpet's apps share (`Dirs::config`).
@@ -61,6 +67,8 @@ impl GogKeys {
             asking: Mutex::default(),
             had: Mutex::default(),
             sign_in: AtomicU64::new(0),
+            wait: KEYRING_WAIT,
+            in_vain: Mutex::default(),
         }
     }
 
@@ -85,10 +93,7 @@ impl GogKeys {
     /// Nothing is kept where the person signed out, or in as someone else, while GOG
     /// was being asked, in this app or in another.
     pub fn working(&self, http: &dyn Http, keeper: &Keeper, no_older_than: Duration) -> Result<Working> {
-        let _asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
-        let _turn = Turn::wait(&self.shared);
-        let sign_in = self.sign_in();
-        let kept = keeper.look(GOG);
+        let (_held, sign_in, kept) = self.look(keeper, no_older_than);
         if let Some(had) = self.had.lock().unwrap().as_ref() {
             let still_its_own = match &kept {
                 // A keyring that does not answer says nothing of anybody signing out.
@@ -99,7 +104,7 @@ impl GogKeys {
                 return Ok(Working { access: had.access.clone(), not_kept: None });
             }
         }
-        let lasting = lasting(keeper)?.ok_or_else(sign_in_first)?;
+        let lasting = kept.ok_or_else(no_answer)?.ok_or_else(sign_in_first)?;
         let keys = gog_account::renew(http, &lasting)?;
         let signed_out = || self.sign_in() != sign_in;
         if signed_out() || keeper.look(GOG).is_some_and(|now| now.as_ref() != Some(&lasting)) {
@@ -130,32 +135,53 @@ impl GogKeys {
     /// a key to one game's saves, which leaves the lasting one as it is. `None` where
     /// nobody is signed in.
     pub fn with_lasting<T>(&self, keeper: &Keeper, ask: impl FnOnce(&str) -> Result<T>) -> Result<Option<T>> {
-        let _asking = self.asking.lock().unwrap_or_else(|e| e.into_inner());
-        let _turn = Turn::wait(&self.shared);
-        lasting(keeper)?.map(|lasting| ask(&lasting)).transpose()
+        let (_held, _, kept) = self.look(keeper, Duration::ZERO);
+        kept.ok_or_else(no_answer)?.map(|lasting| ask(&lasting)).transpose()
+    }
+
+    /// The turn to use the lasting key, which sign-in this is, and the key as it is kept
+    /// (see [`Keeper::look`]).
+    ///
+    /// Just after the app has started everything asks at once, and the answer can take longer
+    /// than it is waited for: a game's page then said "Sign in to GOG" to somebody who was
+    /// signed in. So an answer still on its way is given a little longer, with the turn let
+    /// go meanwhile, for the others and for the other app. One that was refused is not asked
+    /// for again: the person may just have closed the keyring's own question.
+    fn look(&self, keeper: &Keeper, no_older_than: Duration) -> (Held<'_>, u64, Option<Option<String>>) {
+        let look = || {
+            let held = (self.asking.lock().unwrap_or_else(|e| e.into_inner()), Turn::wait(&self.shared));
+            let sign_in = self.sign_in();
+            (held, sign_in, keeper.look(GOG))
+        };
+        let found = look();
+        let had = self.had.lock().unwrap().as_ref().is_some_and(|had| had.when.elapsed() < no_older_than);
+        if found.2.is_some() || had || !keeper.owes_an_answer() {
+            return found;
+        }
+        drop(found);
+        let asked = Instant::now();
+        let in_vain = || *self.in_vain.lock().unwrap();
+        while keeper.owes_an_answer() && !in_vain().is_some_and(|when| when.elapsed() < WAITED) {
+            if asked.elapsed() >= self.wait {
+                *self.in_vain.lock().unwrap() = Some(Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        look()
     }
 }
 
-/// The lasting key as it is kept, `None` where nobody is signed in. A keyring that does not
-/// answer is another matter: just after the app has started everything asks it at once, and
-/// a game's page said "Sign in to GOG" to somebody who was signed in. It is given a few
-/// seconds more, and after that it is what is said.
-fn lasting(keeper: &Keeper) -> Result<Option<String>> {
-    let asked = Instant::now();
-    loop {
-        if let Some(kept) = keeper.look(GOG) {
-            return Ok(kept);
-        }
-        if asked.elapsed() >= KEYRING_WAIT {
-            return Err(Error::Unsupported("The system's keyring did not answer.".into()));
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
+/// How long an answer is waited for that the keyring still owes, beside the moment every
+/// question to it gets. (Not long: one that is locked answers only once its password is typed.)
+const KEYRING_WAIT: Duration = Duration::from_secs(5);
 
-/// How long the keyring is asked again for. (Nobody's game should wait long for one that is
-/// locked, which answers only once its password is typed.)
-const KEYRING_WAIT: Duration = Duration::from_secs(8);
+/// How long after one such wait in vain nobody waits like that again: opening one game asks
+/// for its saves and for Galaxy, and a page for several things at once.
+const WAITED: Duration = Duration::from_secs(60);
+
+fn no_answer() -> Error {
+    Error::Unsupported("The system's keyring did not answer.".into())
+}
 
 /// GOG is not signed in to, and what was asked for needs it.
 fn sign_in_first() -> Error {
@@ -313,19 +339,28 @@ mod tests {
         assert_eq!((again.access.as_str(), again.not_kept.is_none()), ("working-1", true));
     }
 
-    /// A keyring that answers only from the third time it is asked, as one may just after
-    /// the app has started; or never.
-    struct Late(Mutex<u32>, u32);
+    /// A keyring that takes this long over its first answer, or refuses to give any.
+    struct Late {
+        first: Duration,
+        refuses: bool,
+        asked: Mutex<u32>,
+    }
     impl Vault for Late {
         fn place(&self) -> Place {
             Place::Keyring
         }
         fn get(&self, _: &str) -> Result<Option<String>> {
-            let mut asked = self.0.lock().unwrap();
-            *asked += 1;
-            match *asked > self.1 {
-                true => Ok(Some("lasting-0".into())),
-                false => Err(Error::Unsupported("busy".into())),
+            let first = {
+                let mut asked = self.asked.lock().unwrap();
+                *asked += 1;
+                *asked == 1
+            };
+            if first {
+                std::thread::sleep(self.first);
+            }
+            match self.refuses {
+                true => Err(Error::Unsupported("dismissed".into())),
+                false => Ok(Some("lasting-0".into())),
             }
         }
         fn set(&self, _: &str, _: &str) -> Result<()> {
@@ -336,16 +371,46 @@ mod tests {
         }
     }
 
+    fn late(first: Duration, refuses: bool) -> (Arc<Late>, Keeper) {
+        let vault = Arc::new(Late { first, refuses, asked: Mutex::new(0) });
+        (vault.clone(), Keeper::with_patience(vault, Duration::from_millis(50)))
+    }
+
     #[test]
     fn a_keyring_that_is_slow_to_answer_is_not_somebody_signed_out() {
         let folder = Folder::new("late");
-        let late = |times| Keeper::new(Arc::new(Late(Mutex::new(0), times)));
+        let slow = Duration::from_millis(700);
         let keys = GogKeys::new(&folder.0);
-        let key = keys.with_lasting(&late(2), |lasting| Ok(lasting.to_string())).unwrap();
+        let key = keys.with_lasting(&late(slow, false).1, |lasting| Ok(lasting.to_string())).unwrap();
         assert_eq!(key.as_deref(), Some("lasting-0"));
-        assert_eq!(keys.working(&Gog::default(), &late(3), HOUR).unwrap().access, "working-1");
-        // One that never does is what is said, not that nobody is signed in.
-        let said = GogKeys::new(&folder.0).with_lasting(&late(u32::MAX), |_| Ok(())).unwrap_err().to_string();
-        assert!(said.contains("did not answer"), "{said}");
+        assert_eq!(keys.working(&Gog::default(), &late(slow, false).1, HOUR).unwrap().access, "working-1");
+    }
+
+    /// One that never answers is what is said, not that nobody is signed in, and those who
+    /// ask at once or right after do not wait one behind the other.
+    #[test]
+    fn a_keyring_that_never_answers_is_waited_for_once() {
+        let folder = Folder::new("never");
+        let keys = GogKeys { wait: Duration::from_secs(1), ..GogKeys::new(&folder.0) };
+        let (_, keeper) = late(Duration::from_secs(600), false);
+        let asked = Instant::now();
+        let ask = || keys.with_lasting(&keeper, |_| Ok(())).unwrap_err().to_string();
+        std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(ask)).collect();
+            for said in all {
+                assert!(said.join().unwrap().contains("did not answer"));
+            }
+        });
+        assert!(ask().contains("did not answer"));
+        assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+    }
+
+    /// Closing the keyring's own question is an answer: it does not come back at once.
+    #[test]
+    fn a_keyring_that_refuses_is_not_asked_again() {
+        let folder = Folder::new("refuses");
+        let (vault, keeper) = late(Duration::ZERO, true);
+        assert!(GogKeys::new(&folder.0).with_lasting(&keeper, |_| Ok(())).is_err());
+        assert_eq!(*vault.asked.lock().unwrap(), 1);
     }
 }

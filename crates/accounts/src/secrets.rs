@@ -249,6 +249,18 @@ impl Keeper {
         }
     }
 
+    /// Is an answer still on its way that was no longer waited for? Not so after a refusal.
+    pub(crate) fn owes_an_answer(&self) -> bool {
+        let stuck = self.stuck.lock().unwrap();
+        stuck.as_ref().is_some_and(|done| !done.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    /// One that waits only this long for an answer.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_patience(vault: std::sync::Arc<dyn Vault>, patience: std::time::Duration) -> Keeper {
+        Keeper { patience, ..Keeper::new(vault) }
+    }
+
     fn start_worker(worker: &mut Option<std::sync::mpsc::Sender<Job>>, first: Job) {
         let (jobs, todo) = std::sync::mpsc::channel::<Job>();
         let started = std::thread::Builder::new()

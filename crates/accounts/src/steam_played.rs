@@ -279,10 +279,15 @@ mod tests {
     #[test]
     fn a_day_steam_does_not_know_is_none() {
         let file = std::env::temp_dir().join(format!("crumpet-steam-days-{}", std::process::id()));
-        keep(&file, &[(70, 90, 86_400), (440, 5, 1_700_000_000)]).unwrap();
+        keep(&file, &[(70, 90, 86_400), (440, 5, 1_700_000_000), (10, 5, 1_063_324_799), (20, 5, 1_063_324_800)])
+            .unwrap();
         let kept = kept(&file);
         assert_eq!(kept.get(&70), Some(&Played { seconds: 90 * 60, last: 0 }));
         assert_eq!(kept.get(&440), Some(&Played { seconds: 5 * 60, last: 1_700_000_000 }));
+        assert_eq!((kept[&10].last, kept[&20].last), (0, 1_063_324_800), "the day Steam opened is the first");
+        // In Steam's own file too.
+        let own = read(&FILE.replace("1700000000", "86400"));
+        assert_eq!(own.get(&440), Some(&Played { seconds: 125 * 60, last: 0 }));
         let _ = std::fs::remove_file(&file);
     }
 

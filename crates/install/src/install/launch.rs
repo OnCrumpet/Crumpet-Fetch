@@ -638,8 +638,7 @@ pub fn launch_told(
     mut played: Box<dyn FnMut(u64, bool) + Send>,
     mut closed_soon: Option<ClosedSoon>,
 ) -> Result<bool> {
-    let Some(Started { mut child, at, said }) = start_watched(path, args, std::time::Duration::from_millis(2500))?
-    else {
+    let Some((mut child, at)) = start_watched(path, args, std::time::Duration::from_millis(2500))? else {
         return Ok(false);
     };
     std::thread::spawn(move || {
@@ -648,10 +647,11 @@ pub fn launch_told(
             let now = child.try_wait();
             let ended = !matches!(now, Ok(None));
             let run = at.elapsed();
-            let soon = matches!(now, Ok(Some(status)) if run < SOON && broke_off(&status));
+            let soon = matches!(now, Ok(Some(status)) if came_to_nothing(run, &status));
             if let Some(tell) = closed_soon.take_if(|_| soon) {
-                let said = String::from_utf8_lossy(&said.lock().unwrap_or_else(|e| e.into_inner())).to_string();
-                tell(closed_later(&said));
+                // (What it printed is not quoted: of a program that got as far as running it is
+                // mostly chatter.)
+                tell(Error::Unsupported("It closed soon after it started, with an error.".to_string()));
                 played(0, true);
                 break;
             }
@@ -671,8 +671,14 @@ pub fn launch_told(
     Ok(true)
 }
 
+/// Did a program end with an error before it can have been used?
+pub(super) fn came_to_nothing(run: std::time::Duration, status: &std::process::ExitStatus) -> bool {
+    run < SOON && broke_off(status)
+}
+
 /// Did a program end by itself with an error? Not where it was told to end: the person
-/// closed it, from a task manager say, or the system did as it shut down.
+/// closed it, from a task manager say, or the system did as it shut down. (Windows does not
+/// tell the two apart: there one ended from the Task Manager counts.)
 fn broke_off(status: &std::process::ExitStatus) -> bool {
     #[cfg(unix)]
     {
@@ -685,16 +691,6 @@ fn broke_off(status: &std::process::ExitStatus) -> bool {
         }
     }
     !status.success()
-}
-
-/// Why a program ended soon after its first moments. What it printed is quoted only where
-/// it names a known cause: the last words of a program that got as far as running are mostly
-/// chatter, and Proton's always.
-fn closed_later(said: &str) -> Error {
-    match lacks_library(said) {
-        true => closed(said),
-        false => Error::Unsupported("It closed soon after it started, with an error.".to_string()),
-    }
 }
 
 /// Was the last thing printed that a library is missing? That is the system's own word, for a
@@ -716,17 +712,13 @@ fn started_with(dirs: &crate::install::Dirs, path: &Path, args: &[String]) -> Re
     }
 }
 
-/// A program that is past its first moments.
-struct Started {
-    child: std::process::Child,
-    at: std::time::Instant,
-    /// The start of what it printed as errors.
-    said: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
-}
-
 /// Start a program and watch its first moments (see [`launch_watched`]). Hands back
-/// the program where it is still running when the watching is over.
-fn start_watched(path: &Path, args: &[String], watch: std::time::Duration) -> Result<Option<Started>> {
+/// the program, and when it started, where it is still running when the watching is over.
+fn start_watched(
+    path: &Path,
+    args: &[String],
+    watch: std::time::Duration,
+) -> Result<Option<(std::process::Child, std::time::Instant)>> {
     // A font is not run: its files are shown, where the desktop opens one to look at.
     if super::fonts::is_font(path) {
         return open_with_system(path).map(|_| None);
@@ -793,15 +785,16 @@ fn start_watched(path: &Path, args: &[String], watch: std::time::Duration) -> Re
         }
     };
     if running {
-        return Ok(Some(Started { child, at: started, said }));
+        return Ok(Some((child, started)));
     }
     // Closed: what it printed last is read before it is looked at (not longer than
     // a moment: something it started may hold the pipe open).
-    let _ = all_read.recv_timeout(std::time::Duration::from_millis(500));
+    let nothing_left = all_read.recv_timeout(std::time::Duration::from_millis(500)).is_ok();
     let said = String::from_utf8_lossy(&said.lock().unwrap_or_else(|e| e.into_inner())).to_string();
     // (The script GOG's Linux games are started by ends well whatever became of the game:
-    // one that lacked a library was "opened", and nothing came.)
-    if failed || lacks_library(&said) {
+    // one that lacked a library was "opened", and nothing came. Where something still holds
+    // the pipe, it was a helper that lacked one, and the game runs.)
+    if failed || nothing_left && lacks_library(&said) {
         return Err(closed(&said));
     }
     Ok(None)
