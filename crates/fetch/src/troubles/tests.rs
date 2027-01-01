@@ -1,8 +1,13 @@
 use super::*;
 
-/// The same three files the inbox's own tests send it (`examples/` in crumpet-reports).
-const EXAMPLES: [&str; 3] =
-    [include_str!("examples/crash.json"), include_str!("examples/install.json"), include_str!("examples/problem.json")];
+/// The same files the inbox's own tests send it (`examples/` in crumpet-reports).
+const EXAMPLES: [&str; 5] = [
+    include_str!("examples/crash.json"),
+    include_str!("examples/install.json"),
+    include_str!("examples/problem.json"),
+    include_str!("examples/crash-longest.json"),
+    include_str!("examples/install-longest.json"),
+];
 
 fn maker() -> Maker {
     Maker {
@@ -68,6 +73,27 @@ fn a_report_has_the_form_the_inbox_takes() {
         assert_eq!(ours, theirs);
     }
     assert_eq!(crash(), serde_json::from_str(EXAMPLES[0]).unwrap());
+}
+
+/// However long a fact is, it is cut to what the inbox takes: it would refuse the whole
+/// report, and nobody would hear of the fault.
+#[test]
+fn the_longest_report_is_one_the_inbox_takes() {
+    let long = "x".repeat(MOST_WORDS + 1);
+    let maker = Maker {
+        app: "market",
+        version: long.clone(),
+        package: long.clone(),
+        system: long.clone(),
+        processor: long.clone(),
+        layout: long.clone(),
+    };
+    let crash = maker.crash(&long, &long, 7, &long).with_words(&long);
+    assert_eq!(crash, serde_json::from_str(EXAMPLES[3]).unwrap());
+    let error = Error::from(Told::new(long.clone()));
+    let failed = FailedInstall { store: &long, step: &long, error: &error, names: &[] };
+    let install = maker.failed_install(&failed).about(&long).with_words(&long);
+    assert_eq!(install, serde_json::from_str(EXAMPLES[4]).unwrap());
 }
 
 #[test]
@@ -161,6 +187,19 @@ fn a_failed_install_does_not_say_which_app_unless_the_person_does() {
     let sent = serde_json::to_string(&report).unwrap().to_lowercase();
     assert!(!sent.contains("game"), "{sent}");
     assert!(serde_json::to_string(&report.about("Some Game")).unwrap().contains("Some Game"));
+    // Nor where the error itself has its name in it.
+    let error: Error = Told::new("Some Game is no archive: org.example.Game.").into();
+    let report = maker().failed_install(&FailedInstall { error: &error, ..failed });
+    assert_eq!(report.error, "<name> is no archive: <name>.");
+}
+
+/// The account this runs as, whatever it is called.
+#[test]
+fn the_account_s_own_name_is_taken_out() {
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap();
+    let account = home.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap();
+    assert!(account.chars().count() > 1, "{home}");
+    assert_eq!(clean(&format!("not for {account} here"), &[]), "not for <name> here");
 }
 
 #[test]
@@ -175,6 +214,7 @@ fn what_is_the_person_s_own_affair_is_no_failure_to_report() {
         told("No internet connection.", Action::TryAgain),
         told("Update your system first.", Action::UpdateSystem),
         Told::new("{name} could not be installed.").detail("error: No space left on device").into(),
+        Told::new("Remove Some Game first.").that_names_others().into(),
     ] {
         assert!(!worth_reporting(&error), "{error:?}");
     }
@@ -223,7 +263,10 @@ fn the_same_fault_is_asked_about_once_in_a_version() {
     assert_eq!(reports.after_a_crash(Choice::Ask), None);
     assert!(!reports.folder.join(WAITING).exists());
     let newer = Maker { version: "0.13.0".into(), ..maker() };
-    for other in [newer.crash("x", "a.rs", 1, ""), maker().crash("something else", "a.rs", 1, "")] {
+    // (The very same in a newer version: what was to be mended is not.)
+    let still =
+        newer.crash("index out of bounds: the len is 5 but the index is 9", "crates/app/src/library.rs", 214, "search");
+    for other in [still, maker().crash("something else", "a.rs", 1, "")] {
         write_waiting(&reports.folder, &other);
         assert_eq!(reports.after_a_crash(Choice::Ask), Some(Next::Ask(other)));
     }
@@ -233,8 +276,8 @@ fn the_same_fault_is_asked_about_once_in_a_version() {
 fn a_report_is_sent_as_it_was_shown_and_can_be_deleted() {
     let (reports, inbox) = (reports("sent"), Inbox::that_says(TAKEN));
     write_waiting(&reports.folder, &crash());
-    reports.send(&inbox, &crash()).unwrap();
-    reports.send(&inbox, &maker().problem("It is slow.", false)).unwrap();
+    reports.send(&inbox, &crash(), true).unwrap();
+    reports.send(&inbox, &maker().problem("It is slow.", false), true).unwrap();
     let (url, body) = inbox.was_sent()[0].clone();
     assert_eq!(url, "https://reports.example/v1/report");
     assert_eq!(body["report"], serde_json::to_value(crash()).unwrap());
@@ -255,20 +298,77 @@ fn a_report_is_sent_as_it_was_shown_and_can_be_deleted() {
 fn a_report_that_did_not_arrive_is_sent_again_under_the_same_number() {
     for trouble in ["", r#"{"ok":false,"later":true}"#, "<html>Sign in to this Wi-Fi</html>"] {
         let (reports, away) = (reports("again"), Inbox::that_says(trouble));
-        assert!(reports.send(&away, &crash()).is_err());
+        assert!(reports.send(&away, &crash(), true).is_err());
         assert!(!reports.sent()[0].arrived);
-        assert!(reports.delete(&away, reports.sent()[0].key()).is_err());
-        assert_eq!(reports.sent().len(), 1, "one that may be in the inbox stays on the list");
         let back = Inbox::that_says(TAKEN);
-        reports.send_waiting(&back);
-        reports.send_waiting(&back);
+        // (Whatever was chosen for those nobody is asked about: this one had its yes.)
+        assert!(reports.unfinished(Choice::Never));
+        reports.finish(&back, Choice::Never);
+        reports.finish(&back, Choice::Never);
         assert_eq!(back.was_sent().len(), 1, "once it is there it is not sent again");
         assert_eq!(back.was_sent()[0], away.was_sent()[0]);
         assert!(reports.sent()[0].arrived);
     }
     let (reports, refuses) = (reports("refused"), Inbox::that_says(r#"{"ok":false,"why":"unknown form"}"#));
-    assert!(reports.send(&refuses, &crash()).is_err());
+    assert!(reports.send(&refuses, &crash(), true).is_err());
     assert_eq!(reports.sent(), [], "one the inbox will never take is not kept");
+}
+
+#[test]
+fn a_report_deleted_without_a_connection_is_never_sent_again() {
+    let (reports, away, back) = (reports("deleted"), Inbox::that_says(""), Inbox::that_says(TAKEN));
+    assert!(reports.send(&away, &crash(), true).is_err());
+    let key = reports.sent()[0].key().to_string();
+    assert!(reports.delete(&away, &key).is_err());
+    assert!(reports.sent()[0].deleted, "one that may be in the inbox stays on the list");
+    assert!(reports.unfinished(Choice::Never));
+    reports.finish(&back, Choice::Always);
+    let asked: Vec<String> = back.was_sent().into_iter().map(|(url, _)| url).collect();
+    assert_eq!(asked, ["https://reports.example/v1/delete"]);
+    assert_eq!(reports.sent(), []);
+    assert!(!reports.unfinished(Choice::Always));
+}
+
+/// Deleted while another was on its way: the list that was read before is out of date.
+#[test]
+fn a_report_deleted_while_others_are_sent_is_not_sent() {
+    struct Deletes<'a>(&'a Reports, Mutex<Vec<String>>);
+    impl Http for Deletes<'_> {
+        fn get(&self, _: &str) -> Result<String> {
+            panic!("a report asks for nothing")
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            panic!("a report downloads nothing")
+        }
+        fn submit_json(&self, _: &str, body: &str) -> Result<String> {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            self.1.lock().unwrap().push(body["key"].as_str().unwrap().to_string());
+            // The person deletes every other one just now.
+            let key = body["key"].as_str().unwrap();
+            self.0
+                .change_sent(|all| all.iter_mut().filter(|one| one.key != key).for_each(|one| one.deleted = true))
+                .unwrap();
+            Ok(TAKEN.to_string())
+        }
+    }
+    let (reports, away) = (reports("meanwhile"), Inbox::that_says(""));
+    let _ = reports.send(&away, &crash(), true);
+    let _ = reports.send(&away, &maker().problem("It is slow.", false), true);
+    let inbox = Deletes(&reports, Mutex::default());
+    reports.finish(&inbox, Choice::Ask);
+    assert_eq!(inbox.1.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn what_went_without_asking_is_not_sent_later_once_the_person_is_to_be_asked() {
+    for (choice, goes) in [(Choice::Ask, false), (Choice::Never, false), (Choice::Always, true)] {
+        let (reports, back) = (reports("unasked"), Inbox::that_says(TAKEN));
+        assert!(reports.send(&Inbox::that_says(""), &crash(), false).is_err());
+        assert_eq!(reports.sent()[0].goes_again(choice), goes);
+        assert_eq!(reports.unfinished(choice), goes);
+        reports.finish(&back, choice);
+        assert_eq!(back.was_sent().len(), usize::from(goes), "{choice:?}");
+    }
 }
 
 #[test]
@@ -279,10 +379,15 @@ fn what_the_inbox_no_longer_has_is_no_longer_listed() {
         at: now_unix() - days * 24 * 60 * 60,
         report: crash(),
         arrived: true,
+        agreed: true,
+        deleted: false,
     };
     reports.write(SENT, &vec![sent(KEPT_DAYS + 2), sent(KEPT_DAYS), sent(1)]).unwrap();
     let keys: Vec<String> = reports.sent().iter().map(|sent| sent.key.clone()).collect();
     assert_eq!(keys, ["1", "90"]);
+    // Nor kept in the file, from the next start on.
+    reports.after_a_crash(Choice::Ask);
+    assert_eq!(reports.read::<Vec<Sent>>(SENT).len(), 2);
 }
 
 #[test]

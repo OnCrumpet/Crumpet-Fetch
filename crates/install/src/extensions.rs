@@ -307,6 +307,7 @@ fn from_file(
         match version_there(extension.site, &extension.word, copy, &mut going)? {
             Some(version) if !is_newer(&extension.version, &version) => Ok(version),
             _ => Err(Told::new(format!("{} did not install the add-on.", copy.app.name))
+                .that_names_others()
                 .detail(format!("{} said: {}", copy.app.name, said.why()))
                 .action(Action::TryAgain)
                 .into()),
@@ -394,6 +395,7 @@ fn ask_with(copy: &AppCopy, folder: Option<&Path>, args: &[&OsStr], going: &mut 
 
 fn not_removed(copy: &AppCopy, said: &Said) -> Error {
     Told::new(format!("{} did not remove the add-on.", copy.app.name))
+        .that_names_others()
         .detail(format!("{} said: {}", copy.app.name, said.why()))
         .action(Action::TryAgain)
         .into()
@@ -404,6 +406,7 @@ fn in_the_editor(copy: &AppCopy, word: &str, going: &mut dyn FnMut() -> bool) ->
     let said = ask(copy, &["--list-extensions", "--show-versions"].map(OsStr::new), going)?; // (not shown)
     if !said.ended_well {
         return Err(Told::new(format!("{} did not say which add-ons it has.", copy.app.name))
+            .that_names_others()
             .detail(format!("{} said: {}", copy.app.name, said.why()))
             .action(Action::TryAgain)
             .into());

@@ -269,6 +269,8 @@ pub fn worth_reporting(error: &Error) -> bool {
         Error::Io(e) => !matches!(e.kind(), ErrorKind::StorageFull | ErrorKind::QuotaExceeded),
         Error::Told(told) => {
             matches!(told.action, Action::None | Action::TryAgain)
+                // (Which other apps and stores the person has is not for its makers.)
+                && !told.names_others
                 // (Not given, or wrong: the person knows.)
                 && !told.summary.contains("password")
                 && !crate::told::sounds_unreachable(&told.summary)
@@ -528,13 +530,27 @@ pub struct Sent {
     /// When, in seconds since 1970.
     pub at: u64,
     pub report: Report,
-    /// The inbox said that it has it. Until then it is sent again at the next start.
+    /// The inbox said that it has it.
     pub arrived: bool,
+    /// The person said yes to this one. (Else it was to go because they had chosen
+    /// [`Choice::Always`].)
+    #[serde(default)]
+    agreed: bool,
+    /// The person deleted it while the inbox could not be reached: it is never sent again,
+    /// and is deleted there as soon as it can be.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 impl Sent {
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    /// Is it sent at the next start? Not one that nobody said yes to, once the person no
+    /// longer lets reports go without asking.
+    pub fn goes_again(&self, choice: Choice) -> bool {
+        !self.arrived && !self.deleted && (self.agreed || choice == Choice::Always)
     }
 }
 
@@ -554,6 +570,9 @@ pub struct Reports {
 
 /// One at a time reads and writes the files.
 static FILES: Mutex<()> = Mutex::new(());
+/// One at a time talks to the inbox: a report that is on its way while it is deleted would
+/// arrive after its deletion, with nobody left who knows its number.
+static TALK: Mutex<()> = Mutex::new(());
 
 impl Reports {
     /// `inbox` is the address the program was built with. With none there is nothing to send
@@ -580,6 +599,7 @@ impl Reports {
     /// The crash the program ended with the last time, if the person is to be asked about it
     /// or has chosen that it is sent.
     pub fn after_a_crash(&self, choice: Choice) -> Option<Next> {
+        self.forget_old();
         let crash: Option<Report> = self.read(WAITING);
         let next = self.next(choice, crash?);
         if next.is_none() {
@@ -632,6 +652,14 @@ impl Reports {
         sent
     }
 
+    /// What the inbox has deleted by now is deleted here too.
+    fn forget_old(&self) {
+        let all: Vec<Sent> = self.read(SENT);
+        if all.len() != self.sent().len() {
+            let _ = self.change_sent(|_| {});
+        }
+    }
+
     fn change_sent(&self, change: impl FnOnce(&mut Vec<Sent>)) -> Result<()> {
         let _files = self.files();
         let mut sent = self.sent();
@@ -641,28 +669,45 @@ impl Reports {
 
     /// Send this report. It is written down here first, with its number: an answer that is
     /// lost on the way must not leave a report in the inbox that nobody can delete.
-    pub fn send(&self, http: &dyn Http, report: &Report) -> Result<()> {
+    /// `agreed`: the person said yes to this one, and not only to all of them.
+    pub fn send(&self, http: &dyn Http, report: &Report, agreed: bool) -> Result<()> {
         let mut random = [0u8; 32];
         getrandom::fill(&mut random).map_err(|e| Error::Unsupported(format!("No randomness to be had: {e}")))?;
         let key: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-        let sent = Sent { key, at: now_unix(), report: report.clone(), arrived: false };
+        let sent = Sent { key, at: now_unix(), report: report.clone(), arrived: false, agreed, deleted: false };
         self.change_sent(|all| all.push(sent.clone()))?;
         if report.kind != Kind::Problem {
             self.answered(report);
         }
-        self.post(http, &sent)
+        self.post(http, &sent.key)
     }
 
-    /// Send what the person agreed to send and the inbox has not answered for.
-    pub fn send_waiting(&self, http: &dyn Http) {
-        for sent in self.sent().iter().filter(|sent| !sent.arrived) {
-            if self.post(http, sent).is_err() {
+    /// Is there anything for [`Reports::finish`] to do?
+    pub fn unfinished(&self, choice: Choice) -> bool {
+        self.sent().iter().any(|sent| sent.deleted || sent.goes_again(choice))
+    }
+
+    /// What could not be done for want of an answer, done now: send what is still to go, and
+    /// delete what the person deleted.
+    pub fn finish(&self, http: &dyn Http, choice: Choice) {
+        for sent in self.sent() {
+            let done = match sent.deleted {
+                true => self.delete(http, &sent.key),
+                false if sent.goes_again(choice) => self.post(http, &sent.key),
+                false => continue,
+            };
+            if done.is_err() {
                 return;
             }
         }
     }
 
-    fn post(&self, http: &dyn Http, sent: &Sent) -> Result<()> {
+    fn post(&self, http: &dyn Http, key: &str) -> Result<()> {
+        let _talk = TALK.lock().unwrap_or_else(|stopped| stopped.into_inner());
+        // As it is now: it may have been deleted since.
+        let Some(sent) = self.sent().into_iter().find(|sent| sent.key == key && !sent.deleted) else {
+            return Ok(());
+        };
         let body = serde_json::json!({ "key": sent.key, "report": sent.report }).to_string();
         match self.ask(http, "report", &body) {
             Answer::Done => self.change_sent(|all| {
@@ -678,14 +723,15 @@ impl Reports {
         }
     }
 
-    /// Delete a report from the inbox and from here.
+    /// Delete a report from the inbox and from here. Written down first: where the inbox
+    /// cannot be reached, it is not sent again, and is deleted at the next start.
     pub fn delete(&self, http: &dyn Http, key: &str) -> Result<()> {
+        self.change_sent(|all| all.iter_mut().filter(|one| one.key == key).for_each(|one| one.deleted = true))?;
+        let _talk = TALK.lock().unwrap_or_else(|stopped| stopped.into_inner());
         let body = serde_json::json!({ "key": key }).to_string();
         match self.ask(http, "delete", &body) {
             Answer::Done => self.change_sent(|all| all.retain(|one| one.key != key)),
-            _ => {
-                Err(Told::new("The report could not be deleted now. Try again later.").action(Action::TryAgain).into())
-            }
+            _ => Err(Told::new(DELETED_LATER).into()),
         }
     }
 
@@ -700,6 +746,9 @@ impl Reports {
         }
     }
 }
+
+/// Of a report that was deleted while the inbox could not be reached.
+pub const DELETED_LATER: &str = "The inbox cannot be reached now. The report is deleted the next time this app starts.";
 
 enum Answer {
     Done,
