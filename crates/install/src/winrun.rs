@@ -1261,11 +1261,14 @@ pub fn install_in(
     let picked = crumpet_fetch::runrecipe::pick(&offered, chosen.as_deref(), &system);
     // A launcher's own, which nobody chose nor enough people spoke for: where its licences
     // were not asked about (the command line asks nothing), it is done without, as before.
+    // And one for a game from GOG, whose installer has its name only now that it is here.
     // Where the program here was set up by it, its settings and words stay, and only the
     // pieces are left out: without them Battle.net's sign-in window is empty after an update.
     let only_ours = chosen.is_none()
         && picked.is_some_and(|offer| {
-            offer.is_the_launchers(&system) && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
+            url.starts_with("gog-game://")
+                || offer.is_the_launchers(&system)
+                    && !offer.record.as_ref().is_some_and(|record| record.enough(&system))
         });
     let mut recipe = picked.map(|offer| offer.recipe.clone());
     if let Some(theirs) = recipe.as_mut().filter(|recipe| only_ours && !owed_by(recipe, accepted).is_empty()) {

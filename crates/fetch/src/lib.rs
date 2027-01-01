@@ -54,6 +54,7 @@ pub mod catalog;
 pub mod categories;
 pub mod cautions;
 pub mod charts;
+pub mod compare;
 pub mod compat;
 pub mod computer;
 pub mod declined;
