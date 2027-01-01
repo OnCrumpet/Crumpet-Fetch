@@ -434,7 +434,8 @@ fn runs_here(details: &AppDetails, nothing: bool, blocked: Option<&crate::antich
 }
 
 /// Which of these versions are the newest, and which are older than another of them:
-/// marked so, where they differ. (A system's packaging of a version is that version.)
+/// marked so, where they differ. (A system's packaging of a version is that version, and one
+/// without a number, such as "latest", is neither newer nor older.)
 fn mark_versions(ids: &[Option<AppId>], cells: &mut [Cell]) {
     let apps: Vec<Option<AppSummary>> = ids
         .iter()
@@ -449,11 +450,7 @@ fn mark_versions(ids: &[Option<AppId>], cells: &mut [Cell]) {
             app.version.is_some().then_some(app)
         })
         .collect();
-    // (Said by the same words that say how one source differs from another.)
-    let newer = |than: &AppSummary, other: &AppSummary| {
-        advice::differs(&[], than, &[], other).iter().any(|said| said.starts_with("newer"))
-        // (not shown)
-    };
+    let newer = |than: &AppSummary, other: &AppSummary| advice::newer_of(other, than).is_some_and(|o| o.is_gt());
     let marks: Vec<Reads> = apps
         .iter()
         .map(|app| {
@@ -577,6 +574,20 @@ mod tests {
         }
         // One of theirs that is only a page to open is not kept up to date from here.
         assert_eq!(updates(SourceKind::Itch, None, "By us"), Cell::default());
+        // A word is no number, and what is built or packed anew is no newer app.
+        let ids = ["github:openfern/fern", "flathub:org.fern.Fern"].map(AppId::parse).to_vec();
+        for (versions, reads) in [
+            (["nightly", "2.1.0"], [Plain, Plain]),
+            (["2.1.0", "latest"], [Plain, Plain]),
+            (["v2.1.0", "2.1.0+git5"], [Plain, Plain]),
+            (["2.1.0-1", "2.1.0"], [Plain, Plain]),
+            (["2.1.0-rc1", "2.1.0"], [Mind, Better]),
+            (["2026-02-02", "2026-02-05"], [Mind, Better]),
+        ] {
+            let mut cells: Vec<Cell> = row("Version", &versions).cells;
+            mark_versions(&ids, &mut cells);
+            assert_eq!(cells.iter().map(|cell| cell.reads).collect::<Vec<_>>(), reads, "{versions:?}");
+        }
         let mut cells: Vec<Cell> = row("Price", &["$59.99", "$17.99", ""]).cells;
         mark_prices(&mut cells);
         assert_eq!(cells.iter().map(|cell| cell.reads).collect::<Vec<_>>(), [Plain, Better, Plain]);
@@ -723,6 +734,39 @@ mod tests {
         // Nothing but a note is something to show.
         let noted = Row { name: "Price", price: true, cells: vec![cell_with(Plain, "", "Not now"), Cell::default()] };
         assert_eq!(worth_showing(vec![noted], false).0.len(), 1);
+    }
+
+    /// What is to be minded is never ticked, nor the other way round: whether it runs here, who
+    /// published it, and whether anybody reviewed it.
+    #[test]
+    fn a_tick_is_given_only_for_what_was_made_sure_of() {
+        let platform = crate::Platform::preset("linux-x64-arch").unwrap();
+        let catalog = crate::Catalog::new(platform, std::sync::Arc::new(crate::demo::DemoHttp), crate::demo::index());
+        let mut app = catalog.details(&AppId::parse("github:relay-app/relay").unwrap()).unwrap();
+        let said = |cell: Cell| (cell.text.to_string(), cell.reads);
+        app.summary.warning = None;
+        assert_eq!(said(runs_here(&app, false, None)), ("Made for this system".into(), Better));
+        assert_eq!(said(runs_here(&app, true, None)), ("Not for this device".into(), Mind));
+        let blocked = crate::anticheat::Blocked {
+            game: "Fern".into(),
+            block: crate::anticheat::Block::Denied,
+            anticheats: vec![],
+            page: None,
+        };
+        let cell = runs_here(&app, false, Some(&blocked));
+        assert_eq!((cell.reads, cell.note.as_str()), (Mind, "Something stops it here"));
+        let mut listed = AppSummary::new(AppId::parse("flathub:org.fern.Fern").unwrap(), "Fern");
+        listed.author = "Fern Makers".into();
+        for (verified, note, reads) in [(false, "Not confirmed", Plain), (true, "Confirmed", Better)] {
+            listed.verified = verified;
+            let cell = publisher(&listed, "Arch Linux");
+            assert_eq!((cell.note.as_str(), cell.reads), (note, reads));
+        }
+        let review = |id: &str| {
+            let app = AppSummary::new(AppId::parse(id).unwrap(), "Fern");
+            reviewed(&app, None, &[], "Arch Linux").reads
+        };
+        assert_eq!((review("flathub:org.fern.Fern"), review("aur:fern")), (Better, Mind));
     }
 
     /// A source that has not answered is said to be asked still, and one that could not be

@@ -3,7 +3,10 @@
   `take_away`), so that every app does them alike.
 - An app whose files could not be taken off, because it was open say, stays in the library to be
   tried again, and it is said why; it was gone from the library with its files still there.
-- Two Crumpet apps no longer install the same app at the same moment.
+- Two Crumpet apps no longer install the same app at the same moment, and none takes one off while
+  it is being installed or updated.
+- An app whose removal is cut short, by a power cut say, is in the library still, to be tried
+  again.
 - A run recipe of the person's own is followed as it is now: a file it writes was not written
   again after they had mended it.
 - What comes through Flatpak can be installed where there is no Flatpak yet: it goes in before,

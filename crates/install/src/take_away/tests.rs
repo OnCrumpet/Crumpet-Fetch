@@ -165,6 +165,96 @@ fn what_could_not_be_taken_off_is_there_to_be_tried_again() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Stopped half way, by a power cut say, it is in the library still, and can be tried again:
+/// its files go before the library is without it.
+#[test]
+fn it_leaves_the_library_only_once_its_files_are_gone() {
+    let (root, dirs) = dirs_in("order");
+    let file = root.join("apps/Kestrel.AppImage");
+    std::fs::write(&file, "").unwrap();
+    let mut app = entry("gog:7");
+    app.store_managed = true;
+    app.path = Some(file.display().to_string());
+    let shelf = Shelf::of(vec![app]);
+    let seen = RefCell::new(Vec::new());
+    let gone = files("gog:7", &dirs, &|change| {
+        seen.borrow_mut().push((shelf.ids().len(), file.exists()));
+        // (Written down at first, and not any more once its files are gone.)
+        shelf.1.set(seen.borrow().len() == 1);
+        shelf.save(change)
+    });
+    assert_eq!(gone.unwrap_err().to_string(), "The disk is full.");
+    assert_eq!((seen.take(), shelf.ids().len()), (vec![(1, true), (1, false), (0, false)], 1));
+    shelf.1.set(true);
+    assert_eq!(files("gog:7", &dirs, &|change| shelf.save(change)).unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An install or update of the same app is under way, in this Crumpet app or another: it is
+/// not taken off in the middle of that, whoever takes it off.
+#[test]
+fn nothing_is_taken_off_while_it_is_being_installed() {
+    let (root, dirs) = dirs_in("busy");
+    let file = root.join("apps/Kestrel.AppImage");
+    std::fs::write(&file, "").unwrap();
+    std::fs::create_dir_all(root.join("own/app/org.example.Kestrel")).unwrap();
+    let mut app = entry("github:kestrel-sh/kestrel");
+    app.store_managed = true;
+    app.path = Some(file.display().to_string());
+    let shelf = Shelf::of(vec![app, entry("flathub:org.example.Kestrel")]);
+    let by_files = || files("github:kestrel-sh/kestrel", &dirs, &|change| shelf.save(change));
+    let by_flatpak = || {
+        let app = ("org.example.Kestrel", None, false);
+        flatpak("flathub:org.example.Kestrel", app, &dirs, &[], &|change| shelf.save(change))
+    };
+    let busy = "This is being installed, updated or removed right now.";
+    let by_add_on = || {
+        let platform = crumpet_fetch::platform::Platform::preset("linux-x64-arch").unwrap();
+        add_on(&AppId::parse(ADD_ON).unwrap(), &dirs, &platform, &|change| shelf.save(change))
+    };
+    let theirs = ["GitHub:kestrel-sh/kestrel", "flathub:org.example.kestrel", ADD_ON]
+        .map(|id| Turn::now(&crate::carry::place_in_line(&dirs, id)).unwrap());
+    assert_eq!(by_files().unwrap_err().told("Kestrel").summary, busy);
+    assert_eq!(by_flatpak().unwrap_err().told("Kestrel").summary, busy);
+    assert_eq!(by_add_on().unwrap_err().told("BigWigs").summary, busy);
+    assert!(file.exists() && shelf.ids().len() == 2);
+    drop(theirs);
+    assert_eq!(by_files().unwrap(), Gone::Uninstalled);
+    // (And the turn is given back.)
+    assert_eq!(by_files().unwrap(), Gone::OutOfTheLibrary);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An AI model is among those of the app that runs it, not in the Applications folder.
+#[cfg(unix)]
+#[test]
+fn a_model_that_cannot_go_is_in_the_library_still() {
+    use std::os::unix::fs::PermissionsExt;
+    let (root, dirs) = dirs_in("model");
+    let folder = root.join("llamacpp/models/openfern/fern");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in ["model.yml", "model.gguf", ".crumpet"] {
+        std::fs::write(folder.join(name), "").unwrap();
+    }
+    let mut app = entry("hf:openfern/fern");
+    app.store_managed = true;
+    app.path = Some(folder.join("model.yml").display().to_string());
+    let shelf = Shelf::of(vec![app]);
+    let take = || files("hf:openfern/fern", &dirs, &|change| shelf.save(change));
+    let locks = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    locks(0o555);
+    // (Whoever may do everything is not stopped by it.)
+    if std::fs::write(folder.join("probe"), "").is_err() {
+        assert_eq!(take().unwrap_err().told("Fern").summary, "Fern could not be uninstalled.");
+        assert!(shelf.ids().len() == 1 && folder.join("model.gguf").exists());
+    }
+    locks(0o755);
+    assert_eq!(take().unwrap(), Gone::Uninstalled);
+    assert!(shelf.ids().is_empty() && !folder.join("model.gguf").exists());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// It was a Windows program before there was a version for this system: that Windows goes with
 /// it, and where some of it stays, the app is not said to be gone.
 #[cfg(unix)]
@@ -243,6 +333,15 @@ fn a_flatpak_stays_in_the_library_until_flatpak_has_taken_it_off() {
     program("exit 1");
     assert!(take().is_err());
     assert_eq!(shelf.ids(), [id]);
+    // Nor for one from a file or a store the person added, which is the person's own copy.
+    for (id, store, from_file) in
+        [("github:kestrel-sh/kestrel", None, true), ("flatpak:shop/org.example.Kestrel", Some("shop"), false)]
+    {
+        let shelf = Shelf::of(vec![entry(id)]);
+        let app = ("org.example.Kestrel", store, from_file);
+        assert!(flatpak(id, app, &dirs, &[], &|change| shelf.save(change)).is_err(), "{id}");
+        assert_eq!(shelf.ids(), [id]);
+    }
     program(&format!("rm -r '{}'", there.display()));
     assert_eq!(take().unwrap(), Gone::Uninstalled);
     assert!(shelf.ids().is_empty());

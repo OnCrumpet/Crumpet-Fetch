@@ -343,6 +343,24 @@ pub fn differs(chosen: &[Fact], chosen_app: &AppSummary, other: &[Fact], other_a
     said
 }
 
+/// Which of two sources has the newer version, by the app's own number on each side. None
+/// where one of them has no number ("latest", "nightly"): nothing says then which is newer.
+/// What only says how it was built or packed (`+git5`, `-1`) makes none newer.
+pub(crate) fn newer_of(one: &AppSummary, other: &AppSummary) -> Option<std::cmp::Ordering> {
+    let number = |app: &AppSummary| {
+        let version = upstream(app.version.as_deref()?, app.id.source);
+        let version = version.split('+').next().unwrap_or(version);
+        let plain = |text: &str| text.trim_start_matches(['v', 'V']).split('.').all(all_digits) && text.contains('.');
+        let packed = version.rsplit_once('-').filter(|(before, last)| plain(before) && all_digits(last));
+        Some(packed.map_or(version, |(before, _)| before).to_string())
+    };
+    crate::version::compare(&number(one)?, &number(other)?)
+}
+
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// A version as its maker numbers it, without what a system's packaging adds: an
 /// epoch (`1:24.2.6`), the packaging's own revision (`-3`, `-1ubuntu2`, `-1.fc41`),
 /// and what Debian marks a repacked source with (`+ds1`, `~bpo12`).
