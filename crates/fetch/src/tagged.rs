@@ -112,8 +112,8 @@ impl Catalog {
         if matches!(id.source, SourceKind::AddOns | SourceKind::Extensions) {
             return false;
         }
-        use SourceKind::{Amazon, Epic, Gog, Launchers, Steam, XboxCloud};
-        matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud)
+        use SourceKind::{Amazon, Epic, FreeToGame, Gog, Launchers, Steam, XboxCloud};
+        matches!(id.source, Steam | Gog | Epic | Amazon | Launchers | XboxCloud | FreeToGame)
             || self
                 .source_summary(id)
                 .is_ok_and(|app| app.categories.contains(&"games") && !crate::categories::is_no_game(app.game_kind))

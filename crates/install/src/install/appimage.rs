@@ -113,6 +113,14 @@ pub fn remove_app(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> bool 
 /// store placed for it.
 pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet_fetch::Result<bool> {
     let anothers = |path: &Path| started_by_another(library, &entry.id, path);
+    // A game of itch.io's is not taken away while it is installed or updated: what is left of
+    // it would be put back, without what was saved in it. (The turn is held to the end.)
+    let itchs = super::itch::folders_of(dirs, &entry.id);
+    let removing = itchs.as_ref().map(|[own, _]| super::itch::Removing::of(own.clone()));
+    if matches!(removing, Some(None)) {
+        return Err(crate::said::files_stay());
+    }
+    let remove_or_why = if removing.is_some() { take_away } else { remove_or_why };
     // (An Android app first, which only Teacake can remove: where it did not, all of it
     // stays, for the person to try again. See `teacake::is_still_here`.)
     // (One outside this Applications folder is none that it could remove.)
@@ -157,7 +165,17 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
             all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
-    let gone = all.and(gone);
+    // A game of itch.io's, all of it: one that was only unpacked, since nothing in it could be
+    // started, is started by nothing, and is not the store's to start, but it did put it there.
+    let only_unpacked = |folder: &Path| entry.path.as_deref() == folder.join("game").to_str(); // (not shown)
+    let mut unpacked = false;
+    for folder in itchs.into_iter().flatten() {
+        unpacked |= std::fs::remove_dir_all(&folder).is_ok() && only_unpacked(&folder);
+        if std::fs::symlink_metadata(&folder).is_ok() {
+            all = all.and(Err(crate::said::files_stay()));
+        }
+    }
+    let gone = all.and(gone).map(|gone| gone || unpacked);
     if gone.is_ok() {
         crate::nile::game_removed(dirs, library, &entry.id);
     }
@@ -175,6 +193,7 @@ fn whole_of(dirs: &Dirs, program: &Path) -> Option<PathBuf> {
         .or_else(|| super::gog::folder_of(dirs, program))
         .or_else(|| super::epic::folder_of(dirs, program))
         .or_else(|| super::amazon::folder_of(dirs, program))
+        .or_else(|| super::itch::folder_of(dirs, program))
         .or_else(|| unpacked_folder(program));
     Some(folder.unwrap_or_else(|| program.to_path_buf()))
 }
@@ -189,6 +208,7 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
         SourceKind::Gog => super::gog::folder_of(dirs, program),
         SourceKind::Epic => super::epic::folder_of(dirs, program),
         SourceKind::Amazon => super::amazon::folder_of(dirs, program),
+        SourceKind::Itch => super::itch::folder_of(dirs, program),
         _ => return None,
     };
     // (One for Windows has a folder with a whole Windows of its own.)
@@ -196,7 +216,11 @@ pub fn saves_go_too(dirs: &Dirs, entry: &InstalledApp) -> Option<String> {
     let said = "Saved games and settings in the game's own folder are removed with it.";
     // (GOG's for Linux may be here still where its version for Windows is: see `remove_replaced`.
     // It goes as well.)
-    let more = (app.source == SourceKind::Gog).then(|| super::gog::goes_too(dirs, &app.key, program)).flatten();
+    let more = match app.source {
+        SourceKind::Gog => super::gog::goes_too(dirs, &app.key, program),
+        SourceKind::Itch => super::itch::goes_too(dirs, &entry.id, program),
+        _ => None,
+    };
     Some(more.map_or(said.to_string(), |more| format!("{said} {more}")))
 }
 
@@ -211,9 +235,12 @@ pub(crate) fn started_by_another(library: &Library, id: &str, path: &Path) -> bo
 /// the one before (`finish::Step::RemoveOld`), unless another app in `library` is
 /// started by it. Whether it went. Never a game unpacked from GOG's installer for Linux, whose
 /// place its version for Windows takes: what the person saved is in its folder, which goes when
-/// they remove the app.
+/// they remove the app. Nor a game of itch.io's: what started the older version is in the folder
+/// where the newer one is now, or, where that one runs through Proton instead, in one with what
+/// the person saved, which goes with the app too.
 pub fn remove_replaced(dirs: &Dirs, library: &Library, id: &str, old: &Path) -> bool {
-    !started_by_another(library, id, old) && super::gog::folder_of(dirs, old).is_none() && remove_placed(dirs, old)
+    let is_games = super::gog::folder_of(dirs, old).is_some() || super::itch::folder_of(dirs, old).is_some();
+    !started_by_another(library, id, old) && !is_games && remove_placed(dirs, old)
 }
 
 /// The same, but never of what `entry`, the app's new one, is started by itself: the old
@@ -239,7 +266,8 @@ pub fn replace_old(dirs: &Dirs, library: &Library, entry: &mut InstalledApp, old
 
 /// Remove what the store placed for an app: the file, or the whole folder of an app
 /// that was unpacked. Only ever inside the store's own Applications folder, and its own
-/// among the person's fonts, but for an AI model the store put in Jan's (see `ai_models`).
+/// among the person's fonts, but for an AI model the store put in Jan's (see `ai_models`). A
+/// game of itch.io's that is being installed or updated stays, and the answer is no.
 pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
     remove_or_why(dirs, program).unwrap_or(false)
 }
@@ -247,6 +275,17 @@ pub fn remove_placed(dirs: &Dirs, program: &Path) -> bool {
 /// Whether it went, `false` where there was nothing of the store's; and where it, or some of
 /// it, is there still, why.
 fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
+    let itchs = super::itch::folder_of(dirs, program).map(|own| super::itch::Removing::of(own).map(Some));
+    let windows = || crate::winrun::folder_of(dirs, program).map(|at| super::itch::Removing::of_windows(dirs, &at));
+    match itchs.or_else(windows) {
+        Some(None) => Err(crate::said::files_stay()),
+        // (Held until it is gone.)
+        _turn => take_away(dirs, program),
+    }
+}
+
+/// The same, for whoever has the turn at a game of itch.io's already.
+fn take_away(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
     let or_why = |went: bool, stays: bool| if stays { Err(crate::said::files_stay()) } else { Ok(went) };
     // An AI model: among those of the app that runs it, not in the Applications folder.
     if crate::ai_models::is_model(program) {

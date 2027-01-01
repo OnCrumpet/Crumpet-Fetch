@@ -1,6 +1,13 @@
 //! What the person has in a game's folder (saved games, settings a game keeps beside itself),
 //! moved into the folder of the version that takes its place.
 //!
+//! A game mostly looks for these beside the program that starts it, and from one version to the
+//! next that program may lie somewhere else: in a folder called after the version
+//! ("Glasswing-1.0"), in no folder at all, one folder deeper. So the program's old folder is
+//! paired with its new one, the folders around them with each other, and what lay in the one is
+//! moved into the other. A folder or a file that the new version still brings where it was stays
+//! there: that is where the game reads it.
+//!
 //! **Whose a file is.** A game brings files of its own, and the person plays into some of them:
 //! an empty `save.dat`, a `config.ini`. So what a game brought is written down when it is
 //! unpacked, in its folder (see `Brought`). A file that is still as a version brought it is the
@@ -34,7 +41,7 @@ use std::time::SystemTime;
 
 /// The list of what a game brought, in the game's folder: it goes where the folder goes. While
 /// it is written it has more behind its name.
-const LIST: &str = ".crumpet-files"; // (not shown)
+pub(super) const LIST: &str = ".crumpet-files"; // (not shown)
 const LIST_COMING: &str = ".crumpet-files.coming"; // (not shown)
 
 /// How the name of a file begins that is being copied from another disk, until all of it is
@@ -64,6 +71,25 @@ const LARGEST_SAVE: u64 = 64 * 1024 * 1024;
 
 /// The most that is read of a list: many times what the largest game needs.
 const LONGEST_LIST: u64 = 1024 * 1024 * 1024;
+
+/// What a Mac adds to an archive, beside what was put in.
+fn macs(name: &str) -> bool {
+    name.starts_with("._") || matches!(name, "__MACOSX" | ".DS_Store") // (not shown)
+}
+
+/// What neither the game nor the person has any use for, in the game's folder itself.
+fn nobodys(name: &str) -> bool {
+    macs(name) || [LIST, LIST_COMING].contains(&name) || name.starts_with(COMING)
+}
+
+/// The one folder that all of a game is in, where it is: many an archive holds one folder and
+/// nothing beside it, but for what a Mac adds.
+pub(super) fn only_folder(of: &Path) -> Option<PathBuf> {
+    let mut inside =
+        std::fs::read_dir(of).ok()?.flatten().filter(|entry| !nobodys(&entry.file_name().to_string_lossy()));
+    let only = inside.next().filter(|only| only.file_type().is_ok_and(|kind| kind.is_dir()))?;
+    inside.next().is_none().then(|| only.path())
+}
 
 /// A file as a game brought it.
 #[derive(Clone, PartialEq)]
@@ -107,6 +133,11 @@ impl Brought {
         Ok(())
     }
 
+    /// The same for a file that was not taken out of something: read once more for its sum.
+    pub(super) fn add_read(&mut self, folder: &Path, inside: &Path) -> std::io::Result<()> {
+        self.add(folder, inside, sum_of(&folder.join(inside))?)
+    }
+
     /// The same for one that is not looked at: an installer says that it brings it.
     pub(super) fn add_said(&mut self, inside: &Path, size: u64, sum: u32) {
         self.put(place_in_list(inside), Came { size, written: 0, sum: Some(sum) });
@@ -138,12 +169,13 @@ impl Brought {
 
     /// What is known of a game's folder, and whether that is everything: only then is each
     /// other file in it the person's.
-    fn of(folder: &Path) -> (Brought, bool) {
+    /// (`gogs`: is it a game of GOG's? Only such a one says its version in a file of that name.)
+    fn of(folder: &Path, gogs: bool) -> (Brought, bool) {
         let Some(brought) = Brought::read(&folder.join(LIST)) else { return Default::default() };
         // A Crumpet from before there was a list takes it along into the version it installs,
         // of which the list then knows nothing.
         let info = Path::new(GAME_INFO);
-        let is_of_this = !brought.files.contains_key(GAME_INFO) || brought.has(folder, info) == Known::Yes;
+        let is_of_this = !gogs || !brought.files.contains_key(GAME_INFO) || brought.has(folder, info) == Known::Yes;
         (brought, is_of_this)
     }
 
@@ -207,9 +239,9 @@ impl Brought {
     /// what those before it did, the last of which is in `before`: a file that one of them
     /// brought and this one does not goes along, and is the game's still. One of which nobody
     /// knows whose it is goes along as that.
-    pub(super) fn write_with(mut self, before: &Path, fresh: &Path) -> std::io::Result<()> {
+    pub(super) fn write_with(mut self, before: &Path, fresh: &Path, gogs: bool) -> std::io::Result<()> {
         self.add_links(fresh);
-        let (known, is_all) = Brought::of(before);
+        let (known, is_all) = Brought::of(before, gogs);
         if !is_all {
             for (inside, came) in files_in(before) {
                 if known.has(before, &inside) != Known::Yes && !is_there(&fresh.join(&inside)) {
@@ -234,10 +266,18 @@ impl Brought {
     /// person's. (Where it is not known what the game brought, that stays so: a list of these
     /// alone would make everything else theirs.)
     pub(super) fn join_list_of(mut self, laid: &Path, game: &Path) -> std::io::Result<()> {
-        let (known, true) = Brought::of(game) else { return Ok(()) };
+        let (known, true) = Brought::of(game, true) else { return Ok(()) };
         self.add_links(laid);
         self.join(known);
         self.write(game)
+    }
+
+    /// Did a version bring this, or something in it?
+    fn has_in(&self, inside: &Path) -> bool {
+        let place = place_in_list(inside);
+        self.files
+            .keys()
+            .any(|file| file.strip_prefix(&place).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
     }
 
     /// Is this the version in that folder, by what it says of itself?
@@ -283,7 +323,7 @@ impl Brought {
 
 /// Is it known of the game in this folder what it brought?
 pub(super) fn is_written_down(folder: &Path) -> bool {
-    !is_there(folder) || Brought::of(folder).1
+    !is_there(folder) || Brought::of(folder, true).1
 }
 
 /// Write down for a game that was unpacked before that was done what it brought, by what
@@ -293,7 +333,7 @@ pub(super) fn is_written_down(folder: &Path) -> bool {
 /// gone: it is noted as not known.
 pub(super) fn write_down(folder: &Path, installers: &[Brought]) -> std::io::Result<bool> {
     let Some(this) = installers.iter().find(|one| one.is_version_in(folder)) else { return Ok(false) };
-    let mut said = Brought::of(folder).0;
+    let mut said = Brought::of(folder, true).0;
     installers.iter().for_each(|one| said.join(one.clone()));
     let mut brought = Brought::default();
     for (inside, came) in files_in(folder) {
@@ -381,12 +421,14 @@ struct Version<'a> {
     folder: &'a Path,
     brought: Brought,
     is_all: bool,
+    /// Is it a game of GOG's?
+    gogs: bool,
 }
 
 impl Version<'_> {
-    fn of(folder: &Path) -> Version<'_> {
-        let (brought, is_all) = Brought::of(folder);
-        Version { folder, brought, is_all }
+    fn of(folder: &Path, gogs: bool) -> Version<'_> {
+        let (brought, is_all) = Brought::of(folder, gogs);
+        Version { folder, brought, is_all, gogs }
     }
 
     fn whose(&self, inside: &Path) -> Whose {
@@ -454,18 +496,96 @@ pub(super) struct Carried {
     pub used: Vec<PathBuf>,
 }
 
+/// Which program in a version's folder starts it, by its place there, where that is known. `None`
+/// for a game of GOG's, which has `start.sh` at the top of every version, and so each of its
+/// folders in the same place.
+pub(super) type Starts<'a> = Option<&'a dyn Fn(&Path) -> Option<PathBuf>>;
+
+/// A version's folder, and that program.
+type Started<'a> = (&'a Path, Option<&'a Path>);
+
 /// Move everything of the person's from the `old` version's folder into the `new` one's, which
 /// is in its place. Links are moved as links, never followed.
-pub(super) fn carry_over(old: &Path, new: &Path) -> Carried {
-    let mut moving = Moving { was: Version::of(old), is: Version::of(new), done: Carried::default() };
+pub(super) fn carry_over(old: Started, new: Started, gogs: bool) -> Carried {
+    let (from, to) = match (starts_in(old), starts_in(new)) {
+        _ if gogs => Default::default(),
+        (Some(from), Some(to)) => (from, to),
+        _ => by_their_only_folders(old.0, new.0),
+    };
+    let pairs = pairs(from, to);
+    let (was, is) = (Version::of(old.0, gogs), Version::of(new.0, gogs));
+    let mut moving = Moving { was, is, pairs: &pairs, moved: HashSet::new(), done: Carried::default() };
     moving.half_copied();
-    moving.folder(Path::new(""));
+    let mut gone_through = None;
+    for (from, to) in &pairs {
+        moving.folder(from, to, gone_through);
+        gone_through = Some(from.as_path());
+    }
     moving.done
+}
+
+/// The folder its program is in, by its place in the game's. (Not through a link: what is
+/// moved there, or from there, would not be in the game's folder.)
+fn starts_in((folder, program): Started) -> Option<PathBuf> {
+    let inside = program?.parent()?;
+    let mut at = folder.to_path_buf();
+    let real = inside.components().all(|part| {
+        at.push(part);
+        matches!(part, std::path::Component::Normal(_)) && is_folder(&at)
+    });
+    (real && folder.join(program?).is_file()).then(|| inside.to_path_buf())
+}
+
+/// The two folders to pair where what starts one of the versions is not known.
+fn by_their_only_folders(old: &Path, new: &Path) -> (PathBuf, PathBuf) {
+    let (mut from, mut to) = (PathBuf::new(), PathBuf::new());
+    for _ in 0..3 {
+        let (here, there) = (old.join(&from), new.join(&to));
+        let one = only_folder(&here).and_then(|one| Some(PathBuf::from(one.file_name()?)));
+        let other = only_folder(&there).and_then(|other| Some(PathBuf::from(other.file_name()?)));
+        match (one, other) {
+            (Some(one), Some(other)) => (from, to) = (from.join(one), to.join(other)),
+            // One of the two was packed without such a folder.
+            (Some(one), None) if !there.join(&one).is_dir() => return (from.join(one), to),
+            (None, Some(other)) if !here.join(&other).is_dir() => return (from, to.join(other)),
+            _ => break,
+        }
+    }
+    (from, to)
+}
+
+/// `from` and `to`, and then each folder around `from`, up to the game's own, with the one of
+/// the new version that is in its place.
+fn pairs(mut from: PathBuf, mut to: PathBuf) -> Vec<(PathBuf, PathBuf)> {
+    let mut pairs = vec![(from.clone(), to.clone())];
+    // "Glasswing-1.0/bin" and "Glasswing-1.1/bin": the folders around them are the same too.
+    while from.file_name().is_some() && from.file_name() == to.file_name() {
+        from.pop();
+        to.pop();
+        pairs.push((from.clone(), to.clone()));
+    }
+    while from.pop() {
+        let deep = from.components().count();
+        pairs.push((from.clone(), to.components().take(deep).collect()));
+    }
+    pairs
+}
+
+/// Where in the new version something in the old one goes: into the folder that is paired with
+/// the innermost one around it.
+fn goes_to(inside: &Path, pairs: &[(PathBuf, PathBuf)]) -> PathBuf {
+    let paired = pairs.iter().find_map(|(from, to)| Some(to.join(inside.strip_prefix(from).ok()?)));
+    paired.unwrap_or_else(|| inside.to_path_buf())
 }
 
 struct Moving<'a> {
     was: Version<'a>,
     is: Version<'a>,
+    /// The folders of the old version around its program, innermost first, each with the one of
+    /// the new version that is in its place.
+    pairs: &'a [(PathBuf, PathBuf)],
+    /// What was moved into the new version, by its place there: no part of it.
+    moved: HashSet<PathBuf>,
     done: Carried,
 }
 
@@ -474,6 +594,7 @@ impl Moving<'_> {
     /// beside it, in one of the two versions. Where it is not, this may be all there is of it,
     /// and gets a name that can be seen.
     fn half_copied(&mut self) {
+        let pairs = self.pairs;
         let mut copies = Vec::new();
         each_in(self.was.folder, Path::new(""), &mut |inside, there| {
             if there.is_file() && is_coming(inside) {
@@ -482,141 +603,177 @@ impl Moving<'_> {
         });
         for inside in copies {
             let copy = self.was.folder.join(&inside);
-            let beside = |version: &Version| {
-                let folder = version.folder.join(&inside).parent().map(std::fs::read_dir);
+            let beside = |version: &Version, inside: &Path| {
+                let folder = version.folder.join(inside).parent().map(std::fs::read_dir);
                 let mut others = folder.into_iter().flatten().flatten().flatten().map(|entry| entry.path());
                 others.any(|other| !is_coming(&other) && begins_with(&other, &copy))
             };
-            if is_empty(&copy) || beside(&self.was) || beside(&self.is) {
+            if is_empty(&copy) || beside(&self.was, &inside) || beside(&self.is, &goes_to(&inside, pairs)) {
                 let _ = std::fs::remove_file(copy);
                 continue;
             }
             let saved = (1..1000).map(|number| inside.with_file_name(format!("saved {number} ({OLDER})"))); // (not shown)
-            let free =
-                |saved: &PathBuf| !is_there(&self.was.folder.join(saved)) && !is_there(&self.is.folder.join(saved));
+            let free = |saved: &PathBuf| {
+                !is_there(&self.was.folder.join(saved)) && !is_there(&self.is.folder.join(goes_to(saved, pairs)))
+            };
             match saved.into_iter().find(free) {
                 Some(saved) if std::fs::rename(&copy, self.was.folder.join(&saved)).is_ok() => {
-                    self.done.beside.push(self.is.folder.join(saved));
+                    self.done.beside.push(self.is.folder.join(goes_to(&saved, pairs)));
                 }
                 _ => self.done.left = true,
             }
         }
     }
 
-    fn folder(&mut self, inside: &Path) {
+    /// Move what is in the folder `from` of the old version into `to` of the new one, but for
+    /// the folder `done`, which was gone through before.
+    fn folder(&mut self, from: &Path, to: &Path, done: Option<&Path>) {
         // (Read to its end before anything is taken out of it.)
-        let entries =
-            std::fs::read_dir(self.was.folder.join(inside)).and_then(|all| all.collect::<Result<Vec<_>, _>>());
+        let entries = std::fs::read_dir(self.was.folder.join(from)).and_then(|all| all.collect::<Result<Vec<_>, _>>());
         let Ok(entries) = entries else {
             self.done.left = true;
             return;
         };
         for entry in entries {
-            let here = inside.join(entry.file_name());
-            if !is_list(&here) {
-                self.one(&here);
+            let name = entry.file_name();
+            let here = from.join(&name);
+            let is_macs = !self.was.gogs && from.as_os_str().is_empty() && macs(&name.to_string_lossy());
+            if !is_macs && !is_list(&here) && done != Some(here.as_path()) {
+                self.one(&here, &to.join(&name));
             }
         }
     }
 
-    fn one(&mut self, here: &Path) {
-        let there = std::fs::symlink_metadata(self.is.folder.join(here)).ok().map(|there| there.is_dir());
-        match (is_folder(&self.was.folder.join(here)), there) {
-            (true, Some(true)) => self.folder(here),
+    /// Where else than `to` the new version may have what is `here` in the old one: in a folder
+    /// around the one its program is in now, or where it was in one of those around it before.
+    fn other_places(&self, here: &Path, to: &Path) -> Vec<PathBuf> {
+        let name = here.file_name().unwrap_or_default();
+        let pair = self.pairs.iter().find(|(from, _)| here.parent() == Some(from));
+        // Where it would be had the program not gone deeper.
+        let stays = pair.map(|(from, to)| to.components().take(from.components().count()).collect::<PathBuf>());
+        // Further up only where the game itself brought it there before, and so moved it: what it made
+        // beside its program is looked for there again, whatever lies further up. Nor is it
+        // another one that was further up before.
+        let moved_it = pair.is_some() && self.was.brought.has_in(here);
+        let was_there = |place: &Path| {
+            let mut before = self.pairs.iter().filter_map(|(from, to)| Some(from.join(place.strip_prefix(to).ok()?)));
+            before.any(|before| before != here && is_there(&self.was.folder.join(before)))
+        };
+        let around = to.ancestors().skip(2).filter(|_| moved_it).map(|folder| folder.join(name));
+        let around = around.filter(|place| !was_there(place));
+        let before = self.pairs.iter().filter_map(|(from, to)| Some(to.join(here.strip_prefix(from).ok()?)));
+        stays.map(|folder| folder.join(name)).into_iter().chain(around).chain(before).collect()
+    }
+
+    /// What is `here` in the old version, and goes `to` there in the new one, or stays where the
+    /// new one has it still.
+    fn one(&mut self, here: &Path, to: &Path) {
+        let there = |inside: &Path| std::fs::symlink_metadata(self.is.folder.join(inside)).ok().map(|it| it.is_dir());
+        // What the new version has where this was, though its program went somewhere else: the
+        // game reads the folder it brings. (Something moved before it is no part of it.)
+        let mut places = self.other_places(here, to).into_iter().filter(|place| place != to && !self.is_moved(place));
+        let brought = places.find_map(|place| there(&place).map(|is_folder| (place, is_folder)));
+        match (is_folder(&self.was.folder.join(here)), there(to)) {
+            (true, Some(true)) => self.folder(here, to, None),
             // What was put aside for the person's own, in the version before: this one has its own.
             (true, None) if came_with(here) && !self.was.holds_theirs(here) => {}
             (false, None) if came_with(here) && self.was.whose(here) == Whose::TheGames => {}
-            (_, None) => self.put(here, here),
-            (false, Some(false)) => self.either(here),
+            (is_folder, None) => match brought {
+                Some((place, true)) if is_folder => self.folder(here, &place, None),
+                Some((place, false)) if !is_folder => self.either(here, &place),
+                _ => self.put(here, to),
+            },
+            (false, Some(false)) => self.either(here, to),
             // A folder where the new version has a file, or the other way round.
-            (true, Some(false)) if self.was.holds_theirs(here) => self.beside(here),
-            (false, Some(true)) => self.instead_of_a_folder(here),
+            (true, Some(false)) if self.was.holds_theirs(here) => self.beside(here, to),
+            (false, Some(true)) => self.instead_of_a_folder(here, to),
             _ => {}
         }
     }
 
-    /// Both versions have a file (or a link) here.
-    fn either(&mut self, here: &Path) {
-        let (from, mut to) = (self.was.folder.join(here), self.is.folder.join(here));
+    /// Both versions have a file (or a link) by this name: the old one's is `here`, and the new
+    /// one's is at `to`.
+    fn either(&mut self, here: &Path, to: &Path) {
+        let (from, mut place) = (self.was.folder.join(here), self.is.folder.join(to));
         let held = self.is.folder.join(START_HELD);
-        if here == Path::new(START) && is_there(&held) {
-            to = held;
+        if to == Path::new(START) && is_there(&held) {
+            place = held;
         }
         let was = self.was.whose(here);
-        if was == Whose::TheGames || is_same(&from, &to) {
+        if was == Whose::TheGames || is_same(&from, &place) {
             return;
         }
-        let is_the_new_ones = always_the_games(here) || is_program(&from) || is_program(&to);
-        let (nothing_in_it, nothing_in_new) = (is_empty(&from), is_empty(&to));
+        let is_the_new_ones = (self.is.gogs && always_the_games(to)) || is_program(&from) || is_program(&place);
+        let (nothing_in_it, nothing_in_new) = (is_empty(&from), is_empty(&place));
         // (It has the version in it, so each has another, and nothing of the person's.)
-        if was == Whose::Perhaps && here == Path::new(GAME_INFO) {
+        if self.is.gogs && was == Whose::Perhaps && here == Path::new(GAME_INFO) {
             return;
         }
-        let brought = self.is.whose(here) == Whose::TheGames;
+        let brought = self.is.whose(to) == Whose::TheGames;
         let is_the_one = match (nothing_in_it, nothing_in_new) {
             _ if is_the_new_ones => false,
             (true, false) => false,
             (false, true) => true,
             _ if brought => was == Whose::ThePersons && can_be_a_save(&from),
-            _ => written(&from) > written(&to),
+            _ => written(&from) > written(&place),
         };
         match is_the_one {
-            true => self.in_place_of(here, brought),
-            false if is_the_new_ones => self.beside_as(here, true),
-            false => self.beside(here),
+            true => self.in_place_of(here, to, brought),
+            false if is_the_new_ones => self.beside_as(here, to, true),
+            false => self.beside(here, to),
         }
     }
 
     /// The person's file, or a link they made to where they keep their saves, where the new
     /// version has a folder. The link stays in use, but not in place of a part of the game: its
     /// folder may have been moved to another disk to make room, and is of the old version.
-    fn instead_of_a_folder(&mut self, here: &Path) {
+    fn instead_of_a_folder(&mut self, here: &Path, to: &Path) {
         match self.was.whose(here) {
             Whose::TheGames => {}
             Whose::ThePersons
                 if is_link(&self.was.folder.join(here))
-                    && !self.is.holds_theirs(here)
-                    && is_small(&self.is.folder.join(here)) =>
+                    && !self.is.holds_theirs(to)
+                    && is_small(&self.is.folder.join(to)) =>
             {
-                self.in_place_of(here, true)
+                self.in_place_of(here, to, true)
             }
-            _ => self.beside(here),
+            _ => self.beside(here, to),
         }
     }
 
     /// Put it where the game reads it, and what the new version has there beside it: that is
     /// what the version `brought`, or the person's too.
-    fn in_place_of(&mut self, here: &Path, brought: bool) {
-        let to = self.is.folder.join(here);
+    fn in_place_of(&mut self, here: &Path, to: &Path, brought: bool) {
+        let place = self.is.folder.join(to);
         // Between these two steps the new version has none by this name, and gets it next time.
-        let Some(aside) = self.free_name(here, if brought { CAME } else { OLDER }) else {
+        let Some(aside) = self.free_name(here, to, if brought { CAME } else { OLDER }) else {
             self.done.left = true;
             return;
         };
-        let place = self.is.folder.join(&aside);
-        if std::fs::rename(&to, &place).is_err() {
+        let aside = self.is.folder.join(aside);
+        if std::fs::rename(&place, &aside).is_err() {
             self.done.left = true;
             return;
         }
         step();
-        self.put(here, here);
-        if !is_there(&to) {
-            let _ = std::fs::rename(&place, &to);
+        self.put(here, to);
+        if !is_there(&place) {
+            let _ = std::fs::rename(&aside, &place);
         } else if brought {
-            self.done.used.push(to);
+            self.done.used.push(place);
         } else {
-            self.done.beside.push(place);
+            self.done.beside.push(aside);
         }
     }
 
     /// Keep it beside what the new version has by its name.
-    fn beside(&mut self, here: &Path) {
-        self.beside_as(here, false);
+    fn beside(&mut self, here: &Path, to: &Path) {
+        self.beside_as(here, to, false);
     }
 
     /// Is it a `part` of the game, which it is no use to put in place of the new one?
-    fn beside_as(&mut self, here: &Path, part: bool) {
-        let Some(aside) = self.free_name(here, OLDER) else {
+    fn beside_as(&mut self, here: &Path, to: &Path, part: bool) {
+        let Some(aside) = self.free_name(here, to, OLDER) else {
             self.done.left = true;
             return;
         };
@@ -632,10 +789,10 @@ impl Moving<'_> {
 
     /// The first name like "save.dat (older)", "save.dat (older 2)" that nothing in the new
     /// version has, or that the very same file has.
-    fn free_name(&self, here: &Path, behind: &str) -> Option<PathBuf> {
-        let own = here.file_name()?;
+    fn free_name(&self, here: &Path, to: &Path, behind: &str) -> Option<PathBuf> {
+        let own = to.file_name()?;
         (1..1000).find_map(|number: u32| {
-            let aside = here.with_file_name(name_behind(own, behind, number));
+            let aside = to.with_file_name(name_behind(own, behind, number));
             let place = self.is.folder.join(&aside);
             let free = !is_there(&place) || behind == OLDER && is_same(&self.was.folder.join(here), &place);
             free.then_some(aside)
@@ -644,6 +801,11 @@ impl Moving<'_> {
 
     fn put(&mut self, here: &Path, to: &Path) {
         self.done.left |= !move_over(&self.was.folder.join(here), &self.is.folder.join(to));
+        self.moved.insert(to.to_path_buf());
+    }
+
+    fn is_moved(&self, inside: &Path) -> bool {
+        inside.ancestors().any(|part| self.moved.contains(part))
     }
 }
 
@@ -652,7 +814,7 @@ pub(super) struct Theirs<'a>(Version<'a>);
 
 impl<'a> Theirs<'a> {
     pub(super) fn of(game: &'a Path) -> Theirs<'a> {
-        Theirs(Version::of(game))
+        Theirs(Version::of(game, true))
     }
 
     pub(super) fn game(&self) -> &Path {
@@ -980,4 +1142,4 @@ use std::fs::rename as rename_on_one_disk;
 pub(super) use tests::{rename_on_one_disk, step, synced};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

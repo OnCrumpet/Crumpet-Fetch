@@ -163,7 +163,10 @@ pub fn finish(done: Done) -> Finished {
     // Installing an older version on purpose leaves an update to come: against the
     // version the store would offer, not the newest listed (which may be a nightly).
     let update = match done.offered {
-        Some((newest, label)) if !newest.is_empty() && crumpet_fetch::version::is_newer(newest, done.version) => {
+        Some((newest, label))
+            if !newest.is_empty()
+                && crumpet_fetch::version::offers_newer(done.summary.id.source, newest, done.version) =>
+        {
             UpdateStatus::Available { version: newest.to_string(), label }
         }
         _ => UpdateStatus::UpToDate,

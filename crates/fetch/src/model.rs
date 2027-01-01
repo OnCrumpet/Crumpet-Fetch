@@ -74,12 +74,22 @@ pub enum SourceKind {
     /// Game Pass membership: those the person already has among their apps (see
     /// [`crate::source::theirs`]).
     XboxCloud,
+    /// itch.io, where makers put up their own games (see `source::itch`): the key is
+    /// `<maker>/<game>`, as its page's address has them.
+    Itch,
     /// What other players made for a game, from the sites they publish it on (see
     /// `source::addons`): `<site>/<game>/<whose>/<name>`. Each is shown as its site's.
     AddOns,
     /// What others made for an app, from the site that has them (see `source::extensions`):
     /// `<site>/<whose>/<name>`. Each is shown as its site's.
     Extensions,
+    /// Games another program on this device installed or keeps (Lutris, Bottles, a
+    /// shortcut in Steam), of which no store Crumpet knows has an id: the key names the
+    /// program and what it calls the game (see [`crate::elsewhere`]).
+    Elsewhere,
+    /// FreeToGame's list of games for Windows and the browser that cost nothing to play:
+    /// each opens its page there (see `source::freetogame`).
+    FreeToGame,
     /// Apps for a home server, which run by themselves and are used from other devices,
     /// from a list kept by hand (see [`crate::servers`]).
     Server,
@@ -127,7 +137,7 @@ impl SourceGroup {
 }
 
 impl SourceKind {
-    pub const ALL: [SourceKind; 41] = {
+    pub const ALL: [SourceKind; 44] = {
         use SourceKind::*;
         [
             GitHub,
@@ -161,8 +171,11 @@ impl SourceKind {
             Amazon,
             Launchers,
             XboxCloud,
+            Itch,
             AddOns,
             Extensions,
+            Elsewhere,
+            FreeToGame,
             Server,
             HuggingFace,
             Scoop,
@@ -178,7 +191,9 @@ impl SourceKind {
     pub fn group(self) -> SourceGroup {
         match self {
             kind if kind.is_forge() => SourceGroup::OpenSource,
-            kind if kind.has_only_games() || matches!(kind, SourceKind::Retro | SourceKind::AddOns) => {
+            kind if kind.has_only_games()
+                || matches!(kind, SourceKind::Retro | SourceKind::AddOns | SourceKind::Elsewhere) =>
+            {
                 SourceGroup::Games
             }
             SourceKind::Own | SourceKind::FlatpakStore => SourceGroup::Added,
@@ -196,6 +211,8 @@ impl SourceKind {
                 | SourceKind::Amazon
                 | SourceKind::Launchers
                 | SourceKind::XboxCloud
+                | SourceKind::Itch
+                | SourceKind::FreeToGame
         )
     }
 
@@ -257,8 +274,11 @@ impl SourceKind {
             SourceKind::Amazon => "Amazon Games",
             SourceKind::Launchers => "Game launchers",
             SourceKind::XboxCloud => "Xbox Cloud Gaming",
+            SourceKind::Itch => "itch.io",
             SourceKind::AddOns => "Game add-ons",
             SourceKind::Extensions => "App add-ons",
+            SourceKind::Elsewhere => "Other launchers",
+            SourceKind::FreeToGame => "FreeToGame",
             SourceKind::Server => "Home server apps",
             SourceKind::HuggingFace => "Hugging Face",
             SourceKind::Scoop => "Scoop",
@@ -307,8 +327,11 @@ impl SourceKind {
                 "Games played through Battle.net, Ubisoft Connect, the EA app and Rockstar's launcher"
             }
             SourceKind::XboxCloud => "Games played in the browser, with an Xbox Game Pass membership",
+            SourceKind::Itch => "Independent games, put up by the people who make them",
             SourceKind::AddOns => "Made by other players, for World of Warcraft and a few other games",
             SourceKind::Extensions => "Made by others, for VSCodium, Blender, Kodi and GNOME",
+            SourceKind::Elsewhere => "Games that other programs on this device installed",
+            SourceKind::FreeToGame => "Free-to-play games for Windows and the browser, from FreeToGame.com",
             SourceKind::Server => "Apps that run at home and are used from every device in the house",
             SourceKind::HuggingFace => "AI models that run on your own device",
             SourceKind::Scoop => "Windows programs that need no administrator password",
@@ -352,8 +375,11 @@ impl SourceKind {
             SourceKind::Amazon => "amazon",
             SourceKind::Launchers => "launcher",
             SourceKind::XboxCloud => "xcloud",
+            SourceKind::Itch => "itch",
             SourceKind::AddOns => "addon",
             SourceKind::Extensions => "ext",
+            SourceKind::Elsewhere => "elsewhere",
+            SourceKind::FreeToGame => "freetogame",
             SourceKind::Server => "server",
             SourceKind::HuggingFace => "hf",
             SourceKind::Scoop => "scoop",
@@ -412,8 +438,11 @@ impl AppId {
             "amazon" => SourceKind::Amazon,
             "launcher" => SourceKind::Launchers,
             "xcloud" => SourceKind::XboxCloud,
+            "itch" => SourceKind::Itch,
             "addon" => SourceKind::AddOns,
             "ext" => SourceKind::Extensions,
+            "elsewhere" => SourceKind::Elsewhere,
+            "freetogame" => SourceKind::FreeToGame,
             "server" => SourceKind::Server,
             "hf" => SourceKind::HuggingFace,
             "scoop" => SourceKind::Scoop,
@@ -507,6 +536,10 @@ impl AppId {
         if let Some(rest) = stripped.strip_prefix("store.steampowered.com/app/") {
             let id = rest.split(['/', '?', '#']).next().unwrap_or("");
             return valid_key(SourceKind::Steam, id).then(|| AppId::new(SourceKind::Steam, id));
+        }
+        // glasswing.itch.io/tidewater: the maker is in the name of the place.
+        if let Some(key) = crate::source::itch::key_of(input) {
+            return Some(AppId::new(SourceKind::Itch, key));
         }
         if let Some(rest) = stripped.strip_prefix("apps.apple.com/") {
             // apps.apple.com/us/app/some-name/id123456789
@@ -633,6 +666,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         SourceKind::MicrosoftStore => format!("https://apps.microsoft.com/detail/{key}"),
         SourceKind::GooglePlay => format!("https://play.google.com/store/apps/details?id={key}"),
         SourceKind::Web => format!("https://{key}/"),
+        SourceKind::Itch => return crate::source::itch::page(key),
         SourceKind::AddOns => crate::addons::games::page(key)?,
         SourceKind::Extensions => crate::addons::apps::Key::read(key)?.page(),
         // A system package: the page of that name in the distribution's own list.
@@ -660,6 +694,8 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Launchers
         // (A cloud game's page needs its name in its address, so its entry carries it.)
         | SourceKind::XboxCloud
+        // (FreeToGame's pages go by a word, which its entries carry.)
+        | SourceKind::FreeToGame
         // (A server's page is its maker's, which its entry carries.)
         | SourceKind::Server
         | SourceKind::Own
@@ -667,6 +703,7 @@ pub fn source_page(id: &AppId, distro: &str) -> Option<String> {
         | SourceKind::Torrent
         | SourceKind::Repo
         | SourceKind::Retro
+        | SourceKind::Elsewhere
         | SourceKind::FlatpakStore => return None,
     })
 }
@@ -743,6 +780,7 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         SourceKind::Recipe => crate::recipe::valid_id(key),
         SourceKind::Torrent => crate::torrent::valid_hash(key) && key == key.to_ascii_lowercase(),
         SourceKind::Retro => std::path::Path::new(key).is_absolute(),
+        SourceKind::Elsewhere => crate::elsewhere::key_ok(key),
         // The person's source, then the app's id within it.
         SourceKind::Own => {
             matches!(key.split_once('/'), Some((source, app)) if ok(source, &[]) && ok(app, &[]) && key.len() <= 120)
@@ -782,10 +820,11 @@ pub fn valid_key(source: SourceKind, key: &str) -> bool {
         | SourceKind::Homebrew => ok(key, &['+', '@']) && !key.starts_with('-'),
         SourceKind::Snap => key.len() <= 40 && ok(key, &[]) && !key.starts_with('-'),
         // A number the store gave the app.
-        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog => {
+        SourceKind::Steam | SourceKind::MacAppStore | SourceKind::Gog | SourceKind::FreeToGame => {
             (1..=12).contains(&key.len()) && key.chars().all(|c| c.is_ascii_digit())
         }
         SourceKind::Amazon => crate::account::amazon_key_ok(key),
+        SourceKind::Itch => crate::account::itch_key_ok(key),
         SourceKind::Launchers => crate::launchers::key_ok(key),
         SourceKind::AddOns => crate::addons::games::Key::read(key).is_some(),
         SourceKind::Extensions => crate::addons::apps::Key::read(key).is_some(),
@@ -859,6 +898,8 @@ impl AppSummary {
                     | SourceKind::Amazon
                     | SourceKind::Launchers
                     | SourceKind::XboxCloud
+                    | SourceKind::Itch
+                    | SourceKind::FreeToGame
             )
     }
 
@@ -1017,6 +1058,7 @@ impl AppSummary {
             also_needs: None,
             cloud_saves: false,
             through_proton: false,
+            owned: false,
             beside: None,
             released: None,
             to_come: false,
@@ -1281,6 +1323,10 @@ pub struct AppSummary {
     /// Steam's word of the systems it is for. What players report of how it runs is
     /// ProtonDB's (see `meta::protondb`).
     pub through_proton: bool,
+    /// The person's account at itch.io has it, by itch.io's word. Anybody puts anything up
+    /// there: only what they have got themselves is joined with another store's game (see
+    /// `merge`). `false` for every other source, which has no need of it.
+    pub owned: bool,
     /// What it is where its store says that it is not a game itself: a search at Steam
     /// finds a game's soundtrack and add-ons beside it. `None` for a game, and where
     /// nothing is said, which is every other store.

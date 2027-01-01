@@ -83,12 +83,18 @@ pub struct Steam {
 /// those of them that are Steam's.
 pub fn roots(os: Os) -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
+    roots_at(os, home)
+}
+
+fn roots_at(os: Os, home: Option<PathBuf>) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = match (os, home) {
         (Os::Linux, Some(home)) => vec![
             home.join(".local/share/Steam"),
             home.join(".steam/steam"),
             // Steam installed as a Flatpak.
             home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            // And as a Snap, whose own folder is a home to it.
+            home.join("snap/steam/common/.local/share/Steam"),
         ],
         (Os::MacOs, Some(home)) => vec![home.join("Library/Application Support/Steam")],
         (Os::Windows, _) => {
@@ -104,8 +110,13 @@ pub fn roots(os: Os) -> Vec<PathBuf> {
 
 /// Where Steam keeps its library, for the person running the store.
 pub fn default_libraries(os: Os) -> Vec<PathBuf> {
+    libraries_of(&roots(os))
+}
+
+/// The same for a Steam in one of these folders.
+pub fn libraries_of(roots: &[PathBuf]) -> Vec<PathBuf> {
     let mut libraries: Vec<PathBuf> = Vec::new();
-    for root in &roots(os) {
+    for root in roots {
         libraries.push(root.join("steamapps"));
         // Games on other drives: each is a "path" line in this file.
         let listed = std::fs::read_to_string(root.join("steamapps").join("libraryfolders.vdf")).unwrap_or_default();
@@ -4129,6 +4140,24 @@ mod tests {
             [PathBuf::from("/home/me/.local/share/Steam/steamapps"), PathBuf::from("D:\\Games").join("steamapps")]
         );
         assert!(other_libraries("").is_empty());
+    }
+
+    #[test]
+    fn steams_own_folder_is_found_however_it_was_installed() {
+        let home = std::env::temp_dir().join(format!("crumpet-steam-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let all = [
+            ".local/share/Steam",
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+            "snap/steam/common/.local/share/Steam",
+        ];
+        for one in all {
+            std::fs::create_dir_all(home.join(one)).unwrap();
+            assert!(!roots_at(Os::Linux, Some(home.clone())).contains(&home.join(one)), "nothing of Steam's in it yet");
+            std::fs::create_dir_all(home.join(one).join("steamapps")).unwrap();
+        }
+        assert_eq!(roots_at(Os::Linux, Some(home.clone())), all.map(|one| home.join(one)));
+        std::fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

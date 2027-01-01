@@ -548,9 +548,10 @@ pub(super) enum Place {
 
 /// Look at the person's own source called `remote` before anything is installed from
 /// that name. One that points elsewhere is not used: the system's is, or, where there
-/// is none, the person is told.
+/// is none, the person is told. Where nobody has Flathub yet, it is added.
 pub(super) fn place_for(dirs: &Dirs, remote: &str) -> Result<Place> {
     match remote_address(dirs, "--user", remote) {
+        None if remote == "flathub" && is_nowhere(dirs, remote) => flathub_added(dirs),
         None => Ok(Place::Any),
         Some(address) if is_its_own_address(remote, &address) => Ok(Place::AnyOrOwn),
         Some(address) => {
@@ -560,6 +561,26 @@ pub(super) fn place_for(dirs: &Dirs, remote: &str) -> Result<Place> {
                 None => Err(not_the_real(remote, &address)),
             }
         }
+    }
+}
+
+/// Is there no source of this name anywhere on this device, turned off or not? Only where
+/// Flatpak could say what there is.
+fn is_nowhere(dirs: &Dirs, remote: &str) -> bool {
+    let all = says(dirs, &["remotes", "--show-disabled", "--columns=name"]); // (not shown)
+    all.is_some_and(|all| all.lines().all(|name| name.trim() != remote))
+}
+
+/// Add Flathub: Flatpak alone knows of no apps at all (Arch's and Debian's come so). For
+/// everyone, as Flathub's own set-up page says to; where that is refused, or there is nothing
+/// that could ask for the password, for this person alone, which needs none.
+/// [Seen with Flatpak 1.18.6 on Arch, 2026-12-30: "No remote refs found for ‘flathub’".]
+fn flathub_added(dirs: &Dirs) -> Result<Place> {
+    let Err(why) = add_flathub(dirs) else { return Ok(Place::Any) };
+    journal::note(format!("{} Adding it for this person alone.", why.told("").detail)); // (not shown)
+    match told_by_flatpak(dirs, &["remote-add", "--user", "--if-not-exists", "flathub", FLATHUB_REPO]) {
+        Ok(()) => Ok(Place::AnyOrOwn),
+        Err(_) => Err(why),
     }
 }
 
