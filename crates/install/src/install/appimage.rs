@@ -148,12 +148,20 @@ pub fn take_off(dirs: &Dirs, library: &Library, entry: &InstalledApp) -> crumpet
     // (Or what it was unpacked into, where a later version came as something else.)
     for left in left.chain([windows.join("run"), super::unpacked::launcher_of(dirs, &entry.id)]).chain(for_linux) {
         // (By its folder: a try that got half way may have taken what starts it.)
-        if left.parent().is_some_and(Path::is_dir) && !anothers(&left) {
+        // (Or that took the game, and not what updates left beside it.)
+        let is_there = match super::gog::folder_of(dirs, &left) {
+            Some(game) => super::gog::is_left(&game),
+            None => left.parent().is_some_and(Path::is_dir),
+        };
+        if is_there && !anothers(&left) {
             all = all.and(remove_or_why(dirs, &left).map(|_| ()));
         }
     }
-    crate::nile::game_removed(dirs, library, &entry.id);
-    all.and(gone)
+    let gone = all.and(gone);
+    if gone.is_ok() {
+        crate::nile::game_removed(dirs, library, &entry.id);
+    }
+    gone
 }
 
 /// All that goes with a program the store placed: its folder, where it has one of its own,
@@ -267,7 +275,7 @@ fn remove_or_why(dirs: &Dirs, program: &Path) -> crumpet_fetch::Result<bool> {
     // A game unpacked from one of GOG's installers: its folder is the game.
     if let Some(folder) = super::gog::folder_of(dirs, program) {
         let went = super::gog::remove(&folder);
-        return or_why(went, folder.exists());
+        return or_why(went, super::gog::is_left(&folder));
     }
     // (A Windows program's folder holds its whole Windows; a game's, the game.)
     let went = match whole == program {

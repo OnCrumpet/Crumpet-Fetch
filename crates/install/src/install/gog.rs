@@ -668,6 +668,11 @@ pub(super) fn remove(game: &Path) -> bool {
     gone || !aside.is_empty()
 }
 
+/// Is there anything still of the game in this folder: that, or what updates left beside it?
+pub(super) fn is_left(game: &Path) -> bool {
+    is_there(game) || !set_aside(game).is_empty()
+}
+
 /// What goes with the game of this number when it is removed, beside the folder that `program`,
 /// which starts it, is in: for the question before that.
 pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> {
@@ -678,7 +683,8 @@ pub(super) fn goes_too(dirs: &Dirs, id: &str, program: &Path) -> Option<String> 
     }
     // (And the other way round: the Windows that its version for Windows ran in.)
     let windows = crate::winrun::folder_for(dirs, &format!("gog-game://{id}/windows"));
-    if !program.starts_with(&windows) && windows.join("run").is_file() {
+    // (By its folder, as it is removed: see `take_off`.)
+    if !program.starts_with(&windows) && is_there(&windows) {
         aside.push(windows);
     }
     (!aside.is_empty()).then(|| format!("So is what is left in {}.", listed(&aside)))
