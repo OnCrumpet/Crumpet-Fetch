@@ -506,13 +506,11 @@ pub(super) fn carry_over(old: Started, new: Started, gogs: bool) -> Carried {
     };
     let pairs = pairs(from, to);
     let (was, is) = (Version::of(old.0, gogs), Version::of(new.0, gogs));
-    let mut moving = Moving { was, is, moved: HashSet::new(), done: Carried::default() };
-    moving.half_copied(&pairs);
+    let mut moving = Moving { was, is, pairs: &pairs, moved: HashSet::new(), done: Carried::default() };
+    moving.half_copied();
     let mut gone_through = None;
     for (from, to) in &pairs {
-        // (Where that folder would be had the program not gone deeper.)
-        let stays: PathBuf = to.components().take(from.components().count()).collect();
-        moving.folder(from, to, &stays, gone_through);
+        moving.folder(from, to, gone_through);
         gone_through = Some(from.as_path());
     }
     moving.done
@@ -575,6 +573,9 @@ fn goes_to(inside: &Path, pairs: &[(PathBuf, PathBuf)]) -> PathBuf {
 struct Moving<'a> {
     was: Version<'a>,
     is: Version<'a>,
+    /// The folders of the old version around its program, innermost first, each with the one of
+    /// the new version that is in its place.
+    pairs: &'a [(PathBuf, PathBuf)],
     /// What was moved into the new version, by its place there: no part of it.
     moved: HashSet<PathBuf>,
     done: Carried,
@@ -584,7 +585,8 @@ impl Moving<'_> {
     /// Copies that were cut short, in the folders they were made in. What each is a copy of is
     /// beside it, in one of the two versions. Where it is not, this may be all there is of it,
     /// and gets a name that can be seen.
-    fn half_copied(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+    fn half_copied(&mut self) {
+        let pairs = self.pairs;
         let mut copies = Vec::new();
         each_in(self.was.folder, Path::new(""), &mut |inside, there| {
             if there.is_file() && is_coming(inside) {
@@ -616,9 +618,8 @@ impl Moving<'_> {
     }
 
     /// Move what is in the folder `from` of the old version into `to` of the new one, but for
-    /// the folder `done`, which was gone through before. What the new version still has in
-    /// `stays`, where the program was, goes there.
-    fn folder(&mut self, from: &Path, to: &Path, stays: &Path, done: Option<&Path>) {
+    /// the folder `done`, which was gone through before.
+    fn folder(&mut self, from: &Path, to: &Path, done: Option<&Path>) {
         // (Read to its end before anything is taken out of it.)
         let entries = std::fs::read_dir(self.was.folder.join(from)).and_then(|all| all.collect::<Result<Vec<_>, _>>());
         let Ok(entries) = entries else {
@@ -630,26 +631,36 @@ impl Moving<'_> {
             let here = from.join(&name);
             let is_macs = !self.was.gogs && from.as_os_str().is_empty() && macs(&name.to_string_lossy());
             if !is_macs && !is_list(&here) && done != Some(here.as_path()) {
-                self.one(&here, &to.join(&name), &stays.join(&name));
+                self.one(&here, &to.join(&name));
             }
         }
     }
 
+    /// Where else than `to` the new version may have what is `here` in the old one: in a folder
+    /// around the one its program is in now, or where it was in one of those around it before.
+    fn other_places(&self, here: &Path, to: &Path) -> Vec<PathBuf> {
+        let name = here.file_name().unwrap_or_default();
+        let beside_the_program = self.pairs.iter().any(|(from, _)| here.parent() == Some(from));
+        let around = to.ancestors().skip(2).filter(|_| beside_the_program).map(|folder| folder.join(name));
+        let before = self.pairs.iter().filter_map(|(from, to)| Some(to.join(here.strip_prefix(from).ok()?)));
+        around.chain(before).collect()
+    }
+
     /// What is `here` in the old version, and goes `to` there in the new one, or stays where the
     /// new one has it still.
-    fn one(&mut self, here: &Path, to: &Path, stays: &Path) {
+    fn one(&mut self, here: &Path, to: &Path) {
         let there = |inside: &Path| std::fs::symlink_metadata(self.is.folder.join(inside)).ok().map(|it| it.is_dir());
         // What the new version has where this was, though its program went somewhere else: the
         // game reads the folder it brings. (Something moved before it is no part of it.)
-        let mut places = [stays, here].into_iter().filter(|place| *place != to && !self.is_moved(place));
-        let brought = places.find_map(|place| Some((place.to_path_buf(), there(place)?)));
+        let mut places = self.other_places(here, to).into_iter().filter(|place| place != to && !self.is_moved(place));
+        let brought = places.find_map(|place| there(&place).map(|is_folder| (place, is_folder)));
         match (is_folder(&self.was.folder.join(here)), there(to)) {
-            (true, Some(true)) => self.folder(here, to, to, None),
+            (true, Some(true)) => self.folder(here, to, None),
             // What was put aside for the person's own, in the version before: this one has its own.
             (true, None) if came_with(here) && !self.was.holds_theirs(here) => {}
             (false, None) if came_with(here) && self.was.whose(here) == Whose::TheGames => {}
             (is_folder, None) => match brought {
-                Some((place, true)) if is_folder => self.folder(here, &place, &place, None),
+                Some((place, true)) if is_folder => self.folder(here, &place, None),
                 Some((place, false)) if !is_folder => self.either(here, &place),
                 _ => self.put(here, to),
             },

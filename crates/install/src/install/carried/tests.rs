@@ -1584,6 +1584,31 @@ fn what_was_saved_goes_where_the_program_went() {
                 "G-2/saves/two=theirs",
             ],
         ),
+        // And where a folder came or went around them in the same update.
+        (
+            "deeper-in",
+            &["play", "saves/one", "*saves/one", "*saves/two"],
+            &["G/bin/play", "G/saves/one"],
+            &["G/bin/play=new", "G/saves/one (came with the game)=new", "G/saves/one=theirs", "G/saves/two=theirs"],
+        ),
+        (
+            "deeper-out",
+            &["G-1/play", "G-1/saves/one", "*G-1/saves/one"],
+            &["bin/play", "saves/one"],
+            &["bin/play=new", "saves/one (came with the game)=new", "saves/one=theirs"],
+        ),
+        (
+            "between",
+            &["play", "saves/one", "*saves/one"],
+            &["linux/x64/play", "linux/saves/one"],
+            &["linux/saves/one (came with the game)=new", "linux/saves/one=theirs", "linux/x64/play=new"],
+        ),
+        (
+            "higher",
+            &["G-1/bin/play", "G-1/bin/saves/one", "*G-1/bin/saves/one"],
+            &["G-2/play", "G-2/bin/saves/one"],
+            &["G-2/bin/saves/one (came with the game)=new", "G-2/bin/saves/one=theirs", "G-2/play=new"],
+        ),
         // What was just moved to where another was is no part of the new version.
         (
             "one-up",

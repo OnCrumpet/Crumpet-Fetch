@@ -405,7 +405,10 @@ const BEING_UPDATED: &str = "This game is being updated. Start it again in a mom
 /// Written whole, then put in place.
 fn put_script(script: &Path, text: &[u8]) -> Result<()> {
     let fresh = script.with_file_name(".start.sh.coming"); // (not shown)
-    std::fs::write(&fresh, text)?;
+    let mut file = std::fs::File::create(&fresh)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    drop(file);
     may_run(&fresh)?;
     std::fs::rename(&fresh, script)?;
     Ok(())
@@ -422,7 +425,9 @@ impl Setting<'_> {
             let known = before.filter(|program| folder.join(program).is_file()).map(Path::to_path_buf);
             known.or_else(|| Some(start_in(folder, self.os, self.id)?.program))
         };
-        let held = HeldBack::of(self.home, self.turn)?;
+        let held = HeldBack::of(self.home, self.turn).inspect_err(|_| {
+            let _ = std::fs::remove_dir_all(fresh);
+        })?;
         let kept = super::gog::put_in_place(fresh, into, brought, Some(&starts));
         // (Where it went well, what starts the newer version is written next, in its place.)
         if kept.is_err() {
