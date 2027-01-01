@@ -136,10 +136,10 @@ fn a_device_guessing_addresses_is_shut_out_and_nobody_else() {
 /// says which language it is in, which way it reads with it.
 #[test]
 fn the_box_suits_what_is_written_and_the_page_its_language() {
-    let one = form(&page());
+    let one = form(&page(), None);
     assert!(one.contains(r#"<input id="text""#) && !one.contains("<textarea"), "{one}");
     assert!(one.contains(r#"<html lang="en" dir="ltr">"#), "{one}");
-    let many = form(&Page { lines: true, language: "ar".into(), ..page() });
+    let many = form(&Page { lines: true, language: "ar".into(), ..page() }, None);
     assert!(many.contains(r#"<textarea id="text""#) && !many.contains("<input"), "{many}");
     assert!(many.contains(r#"<html lang="ar" dir="rtl">"#), "{many}");
     // An address or a folder's path still reads from the left there, slashes in place.
@@ -159,6 +159,25 @@ fn a_long_review_in_any_letters_arrives() {
         handoff.take()
     });
     assert_eq!(came.map(|text| text.chars().count()), Some(crumpet_fetch::reviewing::TEXT_LIMIT));
+}
+
+/// The address of a page with a link is typed by whoever has no camera at hand.
+#[test]
+fn an_address_that_is_also_typed_is_short_and_another_one_each_time() {
+    let start = || {
+        let link = Link {
+            address: "https://example.org/".into(),
+            label: "Open it".into(),
+            fits: |_| true,
+            not_it: "No.".into(),
+        };
+        start_with_link("127.0.0.1".parse().unwrap(), page(), link).unwrap()
+    };
+    let (one, other) = (start(), start());
+    let secret = |page: &Handoff| path_of(page.url()).trim_start_matches('/').to_string();
+    assert_eq!(secret(&one).len(), 8, "{}", one.url());
+    assert!(!secret(&one).contains(['l', 'o', '0', '1']), "{}", one.url());
+    assert_ne!(secret(&one), secret(&other));
 }
 
 #[test]

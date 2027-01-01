@@ -17,6 +17,7 @@
 //! * [`plan`]     – what installing a given file would mean on this machine
 //! * [`retro`]    – the person's own files of games for older consoles, and RetroArch
 //! * [`reviewing`] – writing a review, and the places that take one
+//! * [`elsewhere`] – games that other programs on this device installed, and starting them
 //! * [`region`]   – which country's prices to ask a store for
 //! * [`library`]  – what the person has and has marked, shared by every client
 //! * [`listings`] – physical copies for sale: games, films and records, from shops
@@ -54,11 +55,13 @@ pub mod catalog;
 pub mod categories;
 pub mod cautions;
 pub mod charts;
+pub mod compare;
 pub mod compat;
 pub mod computer;
 pub mod declined;
 pub mod demo;
 pub mod dirs;
+pub mod elsewhere;
 pub mod error;
 pub mod essentials;
 pub mod fdroid;
@@ -90,6 +93,7 @@ pub mod moved;
 pub mod needs;
 pub mod news;
 pub mod official;
+pub mod open_engines;
 pub(crate) mod owned_names;
 pub mod parental;
 pub mod phoneapps;
@@ -117,6 +121,7 @@ pub mod shelves;
 pub mod similar;
 pub mod source;
 pub mod spelling;
+pub(crate) mod sqlite;
 pub mod standing;
 pub mod steam_titles;
 pub mod stores;

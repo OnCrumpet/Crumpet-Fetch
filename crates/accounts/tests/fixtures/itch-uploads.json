@@ -1,0 +1,13 @@
+{"uploads":[
+ {"id":81,"game_id":7,"filename":"glasswing-win.zip","display_name":"Windows","size":5000000,"storage":"build","type":"default",
+  "traits":["p_windows"],"channel_name":"windows","created_at":"2019-03-04T05:06:07Z",
+  "build":{"id":400,"version":15,"user_version":"1.4.2","created_at":"2021-05-06T00:00:00Z"}},
+ {"id":82,"filename":"glasswing-linux.zip","size":4000000,"storage":"build","type":"default","traits":{},"platforms":{"linux":"all"},
+  "build":{"id":401,"version":12,"user_version":null}},
+ {"id":83,"filename":"glasswing-demo.apk","size":1000,"storage":"hosted","type":"default","demo":true,"traits":["p_android"],"created_at":"2020-01-02T00:00:00Z"},
+ {"id":84,"filename":"soundtrack.zip","size":1000,"storage":"hosted","type":"soundtrack","traits":{}},
+ {"id":85,"filename":"later.zip","size":1,"storage":"hosted","type":"default","preorder":true,"traits":["p_windows"]},
+ {"id":86,"filename":"mirror","storage":"external","host":"example.org","type":"default","traits":["p_windows"]},
+ {"id":87,"storage":"hosted","type":"default"},
+ 7
+]}

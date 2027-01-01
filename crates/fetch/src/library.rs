@@ -6,6 +6,7 @@
 use crate::error::Result;
 use crate::model::{names_itself, same_app, AppId, AppSummary};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// An app obtained through the store.
@@ -384,6 +385,9 @@ pub struct Library {
     /// The Epic account the person signed in to, and what it owns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epic: Option<crate::account::EpicAccount>,
+    /// The itch.io account the person signed in to, and what it owns. (Its key is in the
+    /// system's keyring: see `secrets`. Written also where there is none: see `take_in`.)
+    pub itch: Option<crate::account::ItchAccount>,
     /// An Amazon account the person signed in to once, until it is forgotten.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub amazon: Option<crate::account::AmazonAccount>,
@@ -577,11 +581,17 @@ impl Library {
     /// Says whether there was anything. A file that is gone or cannot be read
     /// changes nothing: it is not another client's word that the library is empty.
     pub fn take_in(&mut self, path: &Path, was: &mut Library) -> bool {
-        let Some(mut theirs) = std::fs::read(path).ok().and_then(|text| serde_json::from_slice::<Library>(&text).ok())
-        else {
+        let text = std::fs::read(path).unwrap_or_default();
+        let Ok(mut theirs) = serde_json::from_slice::<Library>(&text) else {
             return false;
         };
         theirs.settle();
+        // A client from before there was itch.io here knows of no account there and drops it.
+        // That is not the person signing out, for which `null` is written.
+        let said: HashMap<String, serde::de::IgnoredAny> = serde_json::from_slice(&text).unwrap_or_default();
+        if !said.contains_key("itch") {
+            theirs.itch = was.itch.clone();
+        }
         if theirs == *was {
             return false;
         }
@@ -660,6 +670,7 @@ impl Library {
             steam: one(&was.steam, &mine.steam, &theirs.steam),
             gog: one(&was.gog, &mine.gog, &theirs.gog),
             epic: one(&was.epic, &mine.epic, &theirs.epic),
+            itch: one(&was.itch, &mine.itch, &theirs.itch),
             amazon: one(&was.amazon, &mine.amazon, &theirs.amazon),
             library: list(
                 &was.library,
@@ -1273,6 +1284,32 @@ mod tests {
         std::fs::write(&path, "[not a library").unwrap();
         assert!(!mine.take_in(&path, &mut my_was));
         assert!(mine.installed("github:m/new").is_some());
+    }
+
+    #[test]
+    fn a_sign_in_to_itch_is_shared_and_no_older_client_undoes_it() {
+        let path = folder("itch-shared").join("library.json");
+        Library::default().save(&path).unwrap();
+        let (mut mine, mut theirs) = (Library::open(&path).0, Library::open(&path).0);
+        let (mut my_was, mut their_was) = (mine.clone(), theirs.clone());
+        let ada = Some(crate::account::ItchAccount { name: "Ada".into(), owned: Vec::new() });
+        theirs.itch = ada.clone();
+        theirs.save_beside(&path, &mut their_was).unwrap();
+        assert!(mine.take_in(&path, &mut my_was));
+        assert_eq!(mine.itch, ada, "signed in to in the other");
+        // One from before there was itch.io leaves it out of what it writes.
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("itch");
+        std::fs::write(&path, old.to_string()).unwrap();
+        mine.record_install(app("github:t/new", "v1"));
+        mine.save_beside(&path, &mut my_was).unwrap();
+        assert_eq!((&mine.itch, &Library::open(&path).0.itch), (&ada, &ada));
+        // And signing out in one that knows it is signing out in all.
+        assert!(theirs.take_in(&path, &mut their_was));
+        theirs.itch = None;
+        theirs.save_beside(&path, &mut their_was).unwrap();
+        assert!(mine.take_in(&path, &mut my_was));
+        assert_eq!(mine.itch, None);
     }
 
     #[test]
