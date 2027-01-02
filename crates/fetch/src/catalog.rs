@@ -393,6 +393,13 @@ fn fdroid_for(
     }
 }
 
+/// Is this file an app for Android: an APK, or one that Google Play installs?
+fn is_androids(info: &crate::asset::AssetInfo) -> bool {
+    use crate::asset::{Format, TargetOs};
+    info.format == Format::Apk
+        || (info.format == Format::StoreApp && info.os == TargetOs::Known(crate::platform::Os::Android))
+}
+
 /// Is what a Linux has of this app made for another system, and set up to run here:
 /// winget's Windows programs, and Android's apps?
 fn borrows(app: &AppSummary) -> bool {
@@ -825,6 +832,10 @@ impl Catalog {
         catalog.servers = Some(servers.clone());
         catalog.sources.push(servers);
         catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
+        // (Google Play asks nobody anything: it has an app's address and nothing else.)
+        if platform.offers_google_play() {
+            catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
+        }
         catalog.keep_theirs();
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
@@ -854,9 +865,18 @@ impl Catalog {
     }
 
     pub(crate) fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
-        self.sources.iter().find(|s| s.kind() == kind).filter(|s| s.available_on(&self.platform)).ok_or_else(|| {
-            Error::Unsupported(format!("{} is not available on {}", kind.label(), self.platform.os_name))
-        })
+        self.sources
+            .iter()
+            .find(|s| s.kind() == kind)
+            .filter(|s| s.available_on(&self.platform))
+            .ok_or_else(|| Error::Unsupported(self.why_unavailable(kind)))
+    }
+
+    fn why_unavailable(&self, kind: SourceKind) -> String {
+        match self.platform.why_no_google_play().filter(|_| kind == SourceKind::GooglePlay) {
+            Some(why) => format!("{why}."),
+            None => format!("{} is not available on {}", kind.label(), self.platform.os_name),
+        }
     }
 
     /// The source whose pages these are, also where nothing of it can be installed (see
@@ -2126,7 +2146,7 @@ impl Catalog {
                 None => evaluate(&info, platform),
             };
             if platform.linux.is_some() && verdict.usable() {
-                if let Some(why) = self.kept_from(came, info.format == Format::Apk) {
+                if let Some(why) = self.kept_from(came, is_androids(&info)) {
                     verdict = crate::compat::Verdict::no(why);
                 }
             }
@@ -2170,7 +2190,7 @@ impl Catalog {
         // build is the one that is known to work.
         // (And a Windows one, meant for a desk, before one made for a phone.)
         let borrowed = |o: &InstallOption| match o.plan.action {
-            plan::Action::AndroidApp => 2,
+            plan::Action::AndroidApp | plan::Action::GooglePlay | plan::Action::SetUpGooglePlay => 2,
             _ => i32::from(crate::compat::is_borrowed(&o.verdict)),
         };
         // (A code host's address for a file names the project it is of.)
@@ -3171,18 +3191,19 @@ impl Catalog {
     fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool, here_as: &AppId) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
-        let elsewhere = self
-            .sources
-            .iter()
-            .find(|s| s.kind() == id.source)
-            .filter(|s| self.show_everything && self.searched(s.as_ref()) && !s.available_on(&self.platform));
+        let elsewhere = self.sources.iter().find(|s| s.kind() == id.source).filter(|s| {
+            // (A Linux with an Android but no Google Play in it: its page says why.)
+            let no_play = id.source == SourceKind::GooglePlay && self.platform.why_no_google_play().is_some();
+            let shown = self.show_everything && self.searched(s.as_ref());
+            (shown || (no_play && !self.disabled.contains(&id.source))) && !s.available_on(&self.platform)
+        });
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
             self.for_this_family(&summary, on_device)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
-            let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
+            let reason = self.why_unavailable(id.source);
             return Ok(AppDetails {
                 summary,
                 release: None,
@@ -3336,7 +3357,8 @@ impl Catalog {
         format: crate::asset::Format,
     ) -> Option<&'static str> {
         self.platform.linux.as_ref()?;
-        self.kept_from(&self.came_as(id, installed), format == crate::asset::Format::Apk)
+        let androids = format == crate::asset::Format::Apk || id.source == SourceKind::GooglePlay;
+        self.kept_from(&self.came_as(id, installed), androids)
     }
 
     /// What the app `id` came as, where it is here. (One that only the library has is

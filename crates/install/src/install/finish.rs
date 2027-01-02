@@ -25,7 +25,9 @@ pub enum Keeper {
 /// Who keeps what an install of this kind puts on the device.
 pub fn keeper(action: &Action) -> Keeper {
     match action {
-        Action::ShowCommand | Action::OpenStore | Action::OpenLauncher | Action::Torrent => Keeper::Nobody,
+        Action::ShowCommand | Action::SetUpGooglePlay | Action::OpenStore | Action::OpenLauncher | Action::Torrent => {
+            Keeper::Nobody
+        }
         Action::RunCommand | Action::BuildFromAur | Action::Click => Keeper::System,
         Action::UpdateMacApp | Action::UpgradeMacApp => Keeper::System,
         _ => Keeper::Library,
@@ -44,6 +46,16 @@ pub fn keeper_of(action: &Action, source: crumpet_fetch::model::SourceKind) -> K
     match (keeper(action), source) {
         (Keeper::System, S::Winget | S::Scoop | S::Homebrew) => Keeper::Library,
         (keeper, _) => keeper,
+    }
+}
+
+/// The same, once it went through. An app from Google Play is the library's as soon as it has
+/// come; until then the person may still be looking at its page there.
+pub fn keeper_after(action: &Action, source: crumpet_fetch::model::SourceKind, outcome: &Outcome) -> Keeper {
+    match action {
+        Action::GooglePlay | Action::SetUpGooglePlay if outcome.file.is_some() => Keeper::Library,
+        Action::GooglePlay | Action::SetUpGooglePlay => Keeper::Nobody,
+        _ => keeper_of(action, source),
     }
 }
 

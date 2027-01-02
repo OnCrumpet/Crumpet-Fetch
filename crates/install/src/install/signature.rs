@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 
 /// How long Windows may take over one file. (It may ask the authority whether the
 /// certificate still stands, over a network that may not be there.)
-const PATIENCE: Duration = Duration::from_secs(30);
+/// The tests wait longer: what they ask about is the answer, and a computer busy with all of
+/// them at once can take more than half a minute to start PowerShell for the first time.
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 180 } else { 30 });
 
 /// Is this a file Windows looks for a signature in?
 fn can_be_signed(file: &Path) -> bool {
