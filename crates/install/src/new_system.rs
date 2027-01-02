@@ -95,8 +95,9 @@ impl Installer {
         // (What systemd counts among a person's own programs it ends when they log out, also
         // where it runs as root.)
         if Path::new("/run/systemd/system").is_dir() {
-            with.extend(["systemd-run", "--scope", "--quiet", "--collect", "--slice=system.slice"]);
-            // (not shown)
+            with.extend(["systemd-run", "--scope", "--quiet", "--collect", "--slice=system.slice"]); // (not shown)
+            let help = Command::new("systemd-run").arg("--help").output(); // (not shown)
+            with.extend(as_it_is(&String::from_utf8_lossy(&help.map(|help| help.stdout).unwrap_or_default())));
         }
         with.extend(in_its_own);
         Installer {
@@ -236,6 +237,13 @@ impl Installer {
             }
         }
     }
+}
+
+/// Newer versions of `systemd-run`, by what they say of themselves (`help`), put the
+/// environment's variables into what they start, and the script has such words of its own. The
+/// older ones do not know how to be told not to.
+fn as_it_is(help: &str) -> Option<&'static str> {
+    help.contains("--expand-environment").then_some("--expand-environment=no") // (not shown)
 }
 
 /// Is somebody installing just now? (The lock can be asked about by everyone.)

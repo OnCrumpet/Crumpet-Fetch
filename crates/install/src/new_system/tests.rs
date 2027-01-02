@@ -404,6 +404,24 @@ mod script {
         trial.until(&|| !it.exists());
     }
 
+    /// Newer versions of systemd-run put variables into what they start: seen with 262, where
+    /// a good file was called a wrong one.
+    #[test]
+    fn a_script_that_something_changed_on_the_way_does_nothing() {
+        assert_eq!(as_it_is("     --expand-environment=BOOL    Control expansion"), Some("--expand-environment=no"));
+        assert_eq!(as_it_is("     --no-block   Do not wait"), None);
+
+        let trial = Trial::new("changed");
+        let mut changed = format!("{}{SCRIPT}", trial.installer.before);
+        while let Some(at) = changed.find("${") {
+            let end = at + changed[at..].find('}').unwrap();
+            changed.replace_range(at..=end, "");
+        }
+        let said = Command::new("sh").args(["-c", &changed, "crumpet", "x", "1", "y"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout).trim(), r#"{"failed":"open"}"#);
+        assert!(trial.left() == 0 && !trial.folder.join("state").exists());
+    }
+
     /// On a TV the store asks for the password itself, as the system's box takes no remote.
     #[test]
     fn the_password_is_asked_for_by_what_the_client_says() {
