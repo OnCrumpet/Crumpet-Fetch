@@ -433,6 +433,29 @@ fn a_library_epic_does_not_tell_in_one_go_is_asked_on_for_as_long_as_that_brings
 }
 
 #[test]
+fn how_much_of_a_library_has_come_is_known_while_the_rest_is_waited_for() {
+    let Some(dirs) = device("read-so-far") else { return };
+    std::fs::write(home(&dirs).join("large"), "2 3").unwrap();
+    assert_eq!(read_so_far(&dirs), 0);
+    let mut seen = vec![0];
+    let pause = Duration::from_millis(700);
+    let ring = Ring::default();
+    ring.keep(LENT, 0).unwrap();
+    let all = library_with(&NoNet, &dirs, &ring, &[pause], false, &mut || {
+        let now = read_so_far(&dirs);
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+        true
+    });
+    all.unwrap();
+    // (Each thing is a file of its own, so a question may also come between two of them.)
+    assert!(seen.contains(&2) && seen.ends_with(&[5]), "{seen:?}");
+    signed_out(&dirs);
+    assert_eq!(read_so_far(&dirs), 0, "the next person's is counted from the start");
+}
+
+#[test]
 fn a_library_that_brings_nothing_more_is_given_up() {
     let Some((asked, answer)) = large("large-ends", "500 0 0 0 9") else { return };
     assert!(answer.is_err());
