@@ -13,8 +13,8 @@
 //! a folder of its own, and it is removed by asking Teacake.
 
 use super::{
-    ask, find_runner, is_package, lists, root, runner_home, runner_to_install_with, set_up_engine, write_start, Engine,
-    Place, DROIDLOOM, DROIDLOOMS_PROGRAMS, ENGINE, RUN,
+    ask, find_runner, is_package, lists, newest, root, runner_home, runner_to_install_with, set_up_engine, write_start,
+    Engine, Place, DROIDLOOM, DROIDLOOMS_PROGRAMS, ENGINE, RUN,
 };
 use crate::install::stage::{self, Stage};
 use crate::install::{Dirs, ForApp};
@@ -39,7 +39,7 @@ const LOOKS_EVERY: Duration = Duration::from_secs(2);
 const HOW: &str = "Installed by its store";
 
 /// The first version of Teacake that knows of Google Play.
-const KNOWS_PLAY: &str = "0.2.0";
+const KNOWS_PLAY: &str = "0.1.4";
 
 /// How long Teacake may take to say what is here, before nothing is known: whoever asks may be
 /// about to open a window.
@@ -218,6 +218,8 @@ pub(super) fn set_up_with(
         }
         let mut going = || progress(0, None);
         set_up_engine(dirs, &runner, &mut going)?;
+        // (The one that set it up: an older one may put its own in its place.)
+        let runner = newest(dirs, &runner, &mut going);
         ask(&runner, &["setup", ENGINE, "--with", name], &mut going)?.map_err(|(_, said)| refused(with, &said))?;
         return Ok(false);
     }
