@@ -67,7 +67,8 @@ Questions that find the most faults in apps like this one.
 - **Joining sources into one app:** what makes these two the same app, other than the name?
 - Another program's output is asked for in a fixed language, or read without its words.
 - Keys and passwords are in the keyring and nowhere else, unless the person was told.
-- No file for another system or processor is offered, and every hidden file has its reason.
+- No file that won't run on the device is offered, a client is told plainly when an app runs
+  through a helper such as Proton or Teacake, and every hidden file has its reason.
 
 ## Two reviewers
 
