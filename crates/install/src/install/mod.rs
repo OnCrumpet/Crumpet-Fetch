@@ -833,13 +833,17 @@ fn execute_step(
         }
     }
     let dest = match plan.action {
-        // (Found again by its name, and only the newest is kept: it is gigabytes.)
-        Action::NewSystem => crate::new_system::only_this(&folder, &staged, &safe_file_name(&asset.name)),
+        // (Found again by its name.)
+        Action::NewSystem => folder.join(safe_file_name(&asset.name)),
         _ => free_name(&folder, &safe_file_name(&asset.name)),
     };
     // Teacake may have a long way to go before it takes the file (see `sweep_parcels`).
     let _turn = (plan.action == Action::AndroidApp).then(|| crumpet_fetch::turn::Turn::wait(&dest));
-    if let Err(e) = std::fs::rename(&staged, &dest) {
+    let moved = match plan.action {
+        Action::NewSystem => crate::new_system::keep(&dirs.cache, &staged, &dest),
+        _ => std::fs::rename(&staged, &dest),
+    };
+    if let Err(e) = moved {
         let _ = std::fs::remove_file(&staged);
         return Err(e.into());
     }
@@ -1221,7 +1225,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
 /// before anything is fetched. Only Crumpet Market's own folders for them, and only files.
 pub fn sweep_parcels(dirs: &Dirs) {
     click::sweep(Path::new(click::OPEN_TO_ALL), click::LEFT_BEHIND);
-    for folder in ["bundles", "apks", "packages", "archives", "models"].map(|name| dirs.cache.join(name)) {
+    for folder in ["bundles", "apks", "packages", "archives", "models", "systems"].map(|name| dirs.cache.join(name)) {
         // (not shown)
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let file = entry.path();
@@ -1238,6 +1242,9 @@ pub fn sweep_parcels(dirs: &Dirs) {
             // (Nor half a model of the last week: installed again it goes on from there, which
             // for something of twenty gigabytes is the difference of an evening.)
             let kept = folder.ends_with("models") && age(&file).is_some_and(|age| age < 7 * 24 * 60 * 60); // (not shown)
+                                                                                                           // (Crumpet OS's installer starts it again and removes it, too. Of somebody who did
+                                                                                                           // neither for a month, it is gigabytes that are not needed.)
+            let kept = kept || folder.ends_with("systems") && age(&file).is_some_and(|age| age < 30 * 24 * 60 * 60); // (not shown)
             if entry.file_type().is_ok_and(|kind| kind.is_file()) && !coming && !in_use && !kept {
                 let _ = std::fs::remove_file(file);
             }

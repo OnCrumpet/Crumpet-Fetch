@@ -2365,7 +2365,16 @@ impl Catalog {
             file.asset.info.as_ref().is_some_and(|info| matches!(info.format, AiModel | NewerAiModel))
         };
         let smallest = newest.hidden.iter().filter(model).min_by_key(|file| file.asset.size);
-        let reason = match (fixable, smallest) {
+        // Of an operating system, what is in the way of the edition for this kind of screen.
+        let system = |file: &&crate::model::HiddenAsset| {
+            file.asset.info.as_ref().is_some_and(|info| info.format == crate::asset::Format::SystemImage)
+        };
+        let tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+        let other_screen = |file: &&crate::model::HiddenAsset| {
+            (file.reason == crate::crumpet_os::FOR_PHONES, file.asset.info.as_ref().is_some_and(|info| info.tv) != tv)
+        };
+        let system = newest.hidden.iter().filter(system).min_by_key(other_screen);
+        let reason = match (fixable, smallest.or(system)) {
             (Some(said), _) => said,
             (None, Some(file)) => file.reason.clone(),
             (None, None) if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
@@ -4284,6 +4293,18 @@ mod tests {
     use crate::compat::Level;
 
     impl Catalog {
+        /// A catalog of Crumpet OS alone (see `crumpet_os`'s tests).
+        pub(crate) fn of_crumpet_os(
+            platform: Platform,
+            http: Arc<dyn Http>,
+            offer: Arc<crate::crumpet_os::Offer>,
+        ) -> Catalog {
+            let recipes = crate::source::recipes::Recipes::new(http.clone()).without_bundled();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(recipes.with_crumpet_os(Some(offer.clone())))];
+            let catalog = Catalog::with_sources(platform, http, sources, Index::default());
+            Catalog { crumpet_os: Some(offer), ..catalog }
+        }
+
         /// A catalog of itch.io alone (see `source::itch`'s tests).
         pub(crate) fn of_itch(http: Arc<dyn Http>, platform: Platform) -> Catalog {
             let source = crate::source::itch::Itch::new(http.clone(), &platform);

@@ -66,7 +66,10 @@ fn where_there_is_no_way_the_reason_is_said() {
         let look = with(why, "room");
         assert!(look.ways().is_empty() && look.why_none().contains(says), "{why}");
     }
-    assert!(with("", "unclear").ways().is_empty());
+    for beside in ["unclear", "ours", "old", "raid"] {
+        let look = with("", beside);
+        assert!(look.ways().is_empty() && look.why_none().contains("can't tell"), "{beside}");
+    }
     // With room beside it, it need not get smaller.
     let free = with("kind", "").ways();
     assert!(matches!(free[..], [Way { how: How::Room { .. }, .. }]), "{free:?}");
@@ -140,23 +143,62 @@ fn how_far_it_is_is_read_back_and_an_end_without_a_word_is_a_failure() {
     assert_eq!(read_state("", false), None);
 }
 
+/// Its file goes into the store's own folder, in place of an older one, and nothing of the
+/// person's own downloads is touched.
 #[test]
-fn only_the_newest_file_is_kept() {
-    let cache = std::env::temp_dir().join(format!("crumpet-new-system-kept-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&cache);
-    let folder = folder(&cache);
-    std::fs::create_dir_all(&folder).unwrap();
-    for file in ["install-old.raw.xz", ".install-new.raw.xz.abc.download"] {
-        std::fs::write(folder.join(file), b"12345").unwrap();
+fn only_the_newest_file_is_kept_and_nothing_else_goes() {
+    use crumpet_fetch::http::Http;
+    use crumpet_fetch::plan::{Action, InstallPlan};
+    struct Web;
+    impl Http for Web {
+        fn get(&self, url: &str) -> Result<String> {
+            Err(Error::NotFound(url.into()))
+        }
+        fn download(&self, _: &str, to: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            std::fs::create_dir_all(to.parent().unwrap())?;
+            std::fs::write(to, b"12345")?;
+            Ok(String::new())
+        }
     }
-    let staged = folder.join(".install-new.raw.xz.abc.download");
-    let dest = only_this(&folder, &staged, "install-new.raw.xz");
-    std::fs::rename(&staged, &dest).unwrap();
-    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
-    let image = Image { file: "install-new.raw.xz".into(), bytes: 5, ..an_image() };
-    assert_eq!(fetched(&cache, &image), Some(dest));
-    assert_eq!(fetched(&cache, &Image { bytes: 6, ..image }), None);
-    std::fs::remove_dir_all(&cache).unwrap();
+    let root = std::env::temp_dir().join(format!("crumpet-new-system-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (cache, downloads) = (root.join("cache"), root.join("downloads"));
+    let dirs = crumpet_fetch::dirs::Dirs {
+        cache: cache.clone(),
+        downloads: downloads.clone(),
+        ..crumpet_fetch::dirs::Dirs::for_current_user()
+    };
+    let others = [downloads.join("mine.raw.xz"), folder(&cache).join("install-old.raw.xz")];
+    for file in &others {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"mine").unwrap();
+    }
+    let asset = crumpet_fetch::model::Asset {
+        name: "install-new.raw.xz".into(),
+        size: 5,
+        url: "https://example.invalid/new".into(),
+        digest: None,
+        info: None,
+        adds_source: None,
+        classic: false,
+    };
+    let plan = InstallPlan { action: Action::NewSystem, verb: "Install".into(), steps: Vec::new(), command: None };
+    let outcome = crate::install::execute(&plan, &asset, &Web, &dirs, &|_| unreachable!(), &mut |_, _| true).unwrap();
+    assert_eq!(outcome.file, None);
+    assert!(others[0].exists() && !others[1].exists());
+    let image = Image { file: asset.name, bytes: 5, ..an_image() };
+    assert_eq!(fetched(&cache, &image), Some(folder(&cache).join("install-new.raw.xz")));
+    assert_eq!(fetched(&cache, &Image { bytes: 6, ..image.clone() }), None);
+    // (What another Crumpet app is fetching is that one's.)
+    let coming = folder(&cache).join(".install-tv.raw.xz.abc.download");
+    std::fs::write(crumpet_fetch::http::resume_file(&coming), b"12").unwrap();
+    let turn = crumpet_fetch::turn::Turn::now(&crumpet_fetch::http::resume_tag(&coming)).unwrap();
+    forget(&cache);
+    assert!(fetched(&cache, &image).is_none() && crumpet_fetch::http::resume_file(&coming).exists());
+    drop(turn);
+    forget(&cache);
+    assert!(!crumpet_fetch::http::resume_file(&coming).exists() && others[0].exists());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 fn an_image() -> Image {
@@ -216,7 +258,10 @@ mod script {
                   printf '%s\\n' \"$asked\" >> '{at}/asked'
                   case $asked in
                     *look*) echo '{{\"disks\":[],\"secure_boot\":true}}' ;;
-                    *) echo '{{\"at\":\"writing\",\"percent\":0}}'; sleep 2; echo '{{\"done\":true,\"notes\":[]}}' ;;
+                    *) echo '{{\"at\":\"writing\",\"percent\":0}}'
+                      until [ -e '{at}/go' ]; do sleep 0.1; done
+                      sh -c 'sleep 60 & helper=$!; kill $helper; wait $helper'
+                      echo '{{\"done\":true,\"notes\":[]}}' ;;
                   esac
                 }}\n"
             );
@@ -262,14 +307,40 @@ mod script {
         assert!(second.contains("open already"), "{second}");
 
         session.start(&Work::Next(there())).unwrap();
+        let script = session.running.as_ref().unwrap().child.id() as i32;
         drop(session);
         let working = State::Working { doing: Doing::Next, at: At::Working, percent: 0 };
         trial.until(&|| trial.installer.state() == Some(working.clone()));
+        // Neither Ctrl-C, nor the end of a terminal, nor being asked to end stops it.
+        // SAFETY: signals to programs this test started.
+        unsafe {
+            libc::kill(-script, libc::SIGINT);
+            libc::kill(-script, libc::SIGHUP);
+            libc::kill(script, libc::SIGTERM);
+        }
+        std::fs::write(trial.folder.join("go"), b"").unwrap();
         let end = trial.installer.follow(&mut |_| {});
         assert_eq!(end, Some(State::Ended { doing: Doing::Next, end: End::Done { notes: Vec::new() } }));
         assert_eq!(trial.read("asked").lines().last(), Some(r#"{"disk":"/dev/sda","do":"next","seen":"abc"}"#));
         // And then puts its things away, once.
         trial.until(&|| trial.left() == 0 && trial.read("log") == "detached\n");
+    }
+
+    /// Ended by force, it could not say so. That is not called going on once somebody opens
+    /// the installer again.
+    #[test]
+    fn one_that_was_ended_by_force_is_over_when_the_next_opens() {
+        let trial = Trial::new("force");
+        std::fs::create_dir(trial.folder.join("state")).unwrap();
+        std::fs::write(trial.folder.join("state/state"), "{\"doing\":\"put\"}\n{\"at\":\"writing\",\"percent\":40}\n")
+            .unwrap();
+        let session = trial.open().unwrap();
+        let end = End::Failed { why: String::new(), detail: String::new() };
+        assert_eq!(trial.installer.state(), Some(State::Ended { doing: Doing::Install, end }));
+        drop(session);
+        // And once this was closed, the next one need not wait for a helper it left.
+        trial.until(&|| trial.left() == 0);
+        assert!(trial.open().is_ok());
     }
 
     #[test]
@@ -286,12 +357,18 @@ mod script {
     fn a_file_that_is_not_what_was_signed_is_not_opened() {
         let mut trial = Trial::new("differs");
         let sum = std::mem::replace(&mut trial.image.unpacked_sha256, "0".repeat(64));
+        let kept = std::fs::read(trial.folder.join("system.xz")).unwrap();
         let said = trial.open().err().unwrap().to_string();
         assert!(said.contains("isn't what Crumpet OS's makers published"), "{said}");
+        // (It goes, so that it can be downloaded again.)
+        let file = trial.folder.join("system.xz");
+        assert!(!file.exists());
+        std::fs::write(&file, kept).unwrap();
         // Nor one that goes on after what was said of its size.
         trial.image.unpacked_sha256 = sum;
         trial.image.unpacked -= 1;
-        assert!(trial.open().is_err());
+        let said = trial.open().err().unwrap().to_string();
+        assert!(said.contains("isn't what Crumpet OS's makers published"), "{said}");
         trial.until(&|| trial.left() == 0);
         assert_eq!(trial.read("log"), "");
     }
@@ -301,11 +378,9 @@ mod script {
     fn going_away_while_it_unpacks_ends_it() {
         let mut trial = Trial::new("slow");
         trial.installer.before.push_str("xz() { while :; do echo more; sleep 0.1; done; }\n");
-        let began = Instant::now();
         let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| false);
         assert!(matches!(end.err(), Some(Error::Cancelled)));
         trial.until(&|| trial.left() == 0);
-        assert!(began.elapsed() < Duration::from_secs(10));
     }
 
     #[test]

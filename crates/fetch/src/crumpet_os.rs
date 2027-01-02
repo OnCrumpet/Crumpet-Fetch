@@ -22,7 +22,7 @@ use crate::openpgp::{self, Key, Said};
 use crate::platform::{Arch, FormFactor, LinuxFamily, Os, Platform};
 use serde::Deserialize;
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// Its page's id among the recipes.
@@ -301,7 +301,19 @@ pub struct Ground {
 }
 
 /// Programs the way into the installer goes through (see `new_system` in the installer).
-const PROGRAMS: [&str; 9] = ["pkexec", "unshare", "xz", "sha256sum", "losetup", "lsblk", "mount", "chroot", "udevadm"]; // (not shown)
+const PROGRAMS: [&str; 11] = [
+    "pkexec",    // (not shown)
+    "unshare",   // (not shown)
+    "flock",     // (not shown)
+    "awk",       // (not shown)
+    "xz",        // (not shown)
+    "sha256sum", // (not shown)
+    "losetup",   // (not shown)
+    "lsblk",     // (not shown)
+    "mount",     // (not shown)
+    "chroot",    // (not shown)
+    "udevadm",   // (not shown)
+];
 
 impl Ground {
     /// A made-up one that can, for a demo.
@@ -421,12 +433,30 @@ fn empty_on(root: &Path, disk: &str) -> u64 {
     largest.max(size.saturating_sub(2048).saturating_sub(from)).saturating_mul(512)
 }
 
+/// Said of the edition for phones, which goes onto one another way.
+pub(crate) const FOR_PHONES: &str = "It is made for phones.";
+
 /// Why this can't be installed on this computer, in a sentence. `None`: it can, as far as is
 /// to be seen before its installer looks at the disks.
 pub fn why_not(ground: &Ground, image: &Image) -> Option<String> {
     let gigabytes = |bytes: u64| bytes.div_ceil(1 << 30);
+    let too_little = |needed: u64| {
+        ground
+            .free
+            .filter(|free| *free < needed)
+            .map(|_| format!("Its installer needs {} GB of free space while it works.", gigabytes(needed)))
+    };
     if image.edition == Edition::Phone {
-        return Some("It is made for phones.".into());
+        return Some(FOR_PHONES.into());
+    }
+    if !ground.lacks.is_empty() {
+        return Some(format!("This system is missing what its installer needs: {}.", ground.lacks.join(", ")));
+    }
+    // (Where it is there already, its installer starts it once more or takes it away. That
+    // needs no more room than unpacking it, and a computer that was made ready for the old
+    // system again must not be in the way of removing it.)
+    if ground.there {
+        return too_little(image.unpacked + (1 << 30));
     }
     if image.needs.uefi && !ground.uefi {
         return Some("It needs UEFI, and this computer starts another way.".into());
@@ -441,18 +471,9 @@ pub fn why_not(ground: &Ground, image: &Image) -> Option<String> {
     if ground.memory.is_some_and(|memory| memory < image.needs.memory / 10 * 9) {
         return Some(format!("It needs {} GB of memory, and this computer has less.", gigabytes(image.needs.memory)));
     }
-    if !ground.lacks.is_empty() {
-        return Some(format!("This system is missing what its installer needs: {}.", ground.lacks.join(", ")));
-    }
     let files = image.bytes + image.unpacked;
-    // (Where it is there already it needs no more room: its installer starts it once more, or
-    // takes it away.)
-    if ground.there || ground.empty >= image.needs.beside {
-        let needed = files + (1 << 30);
-        return ground
-            .free
-            .filter(|free| *free < needed)
-            .map(|_| format!("It needs {} GB of free space while it is installed.", gigabytes(needed)));
+    if ground.empty >= image.needs.beside {
+        return too_little(files + (1 << 30));
     }
     if ground.files_on != "btrfs" {
         return Some(
@@ -472,6 +493,10 @@ const IT_IS_THERE: &str =
 /// How long what was found out about the newest release is good for.
 const KNOWN_FOR: Duration = Duration::from_secs(60 * 60);
 
+/// And what was seen of this computer. (Somebody makes room, or switches Secure Boot off, and
+/// looks at the page again.)
+const SEEN_FOR: Duration = Duration::from_secs(5);
+
 type Newest = Result<Arc<[Image]>, NotYet>;
 
 /// Crumpet OS as a page among the recipes: what its newest release has for this computer.
@@ -479,13 +504,13 @@ pub struct Offer {
     http: Arc<dyn Http>,
     platform: Platform,
     newest: Mutex<Option<(Instant, Newest)>>,
-    ground: OnceLock<Ground>,
+    ground: Mutex<Option<(Instant, Ground)>>,
     made_up: bool,
 }
 
 impl Offer {
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> Offer {
-        Offer { http, platform: platform.clone(), newest: Mutex::new(None), ground: OnceLock::new(), made_up: false }
+        Offer { http, platform: platform.clone(), newest: Mutex::new(None), ground: Mutex::new(None), made_up: false }
     }
 
     /// One with these files for this computer, which nobody asks anyone for: a demo's.
@@ -493,7 +518,7 @@ impl Offer {
         let offer = Offer { made_up: true, ..Offer::new(http, platform) };
         let far = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
         *offer.newest.lock().unwrap() = Some((far, Ok(images.into())));
-        let _ = offer.ground.set(ground);
+        *offer.ground.lock().unwrap() = Some((far, ground));
         offer
     }
 
@@ -511,7 +536,11 @@ impl Offer {
                 return known.clone();
             }
         }
-        let found: Newest = release(self.http.as_ref(), &self.platform).map(Into::into);
+        let mut found: Newest = release(self.http.as_ref(), &self.platform).map(Into::into);
+        // (Offline, what was known stays: with it, what was fetched can still be used.)
+        if let (Err(NotYet::Unreachable(_)), Some((_, Ok(known)))) = (&found, &*newest) {
+            found = Ok(known.clone());
+        }
         *newest = Some((Instant::now(), found.clone()));
         found
     }
@@ -521,9 +550,23 @@ impl Offer {
         self.images().ok()?.iter().find(|image| image.file == file).cloned()
     }
 
-    /// What this computer has for it, looked at once.
-    pub fn ground(&self) -> &Ground {
-        self.ground.get_or_init(Ground::here)
+    /// What this computer has for it just now.
+    pub fn ground(&self) -> Ground {
+        let mut seen = self.ground.lock().unwrap();
+        if let Some((_, known)) = seen.as_ref().filter(|(at, _)| at.elapsed() < SEEN_FOR) {
+            return known.clone();
+        }
+        let ground = Ground::here();
+        *seen = Some((Instant::now(), ground.clone()));
+        ground
+    }
+
+    /// Why its page has nothing to show, for who asked for that page.
+    pub fn missing(&self) -> crate::error::Error {
+        match self.images().err().unwrap_or(NotYet::NoRelease) {
+            NotYet::Unreachable(why) => crate::error::Error::Network(why),
+            other => crate::told::Told::new(other.why()).into(),
+        }
     }
 
     /// Its card. `None` as long as nothing of it can be installed from here.
@@ -543,7 +586,7 @@ impl Offer {
     }
 
     pub fn releases(&self) -> crate::error::Result<Vec<Release>> {
-        let images = self.images().map_err(|why| crate::error::Error::NotFound(why.why().to_string()))?;
+        let images = self.images().map_err(|_| self.missing())?;
         let assets = images.iter().map(|image| Asset {
             name: image.file.clone(),
             size: image.bytes,
@@ -574,15 +617,23 @@ impl Offer {
 
     /// Can this file of its page be installed here?
     pub fn verdict(&self, file: &str) -> Verdict {
-        let Some(image) = self.image(file) else { return Verdict::no(NotYet::NoRelease.why()) };
-        if let Some(why) = why_not(self.ground(), &image) {
+        let images = match self.images() {
+            Ok(images) => images,
+            Err(why) => return Verdict::no(why.why()),
+        };
+        // (A page opened before a newer release came names files that are gone.)
+        let Some(image) = images.iter().find(|image| image.file == file) else {
+            return Verdict::no("A newer version came out. Open this page again.");
+        };
+        let ground = self.ground();
+        if let Some(why) = why_not(&ground, image) {
             return Verdict::no(why);
         }
         let fits = (self.platform.form_factor == FormFactor::Tv) == (image.edition == Edition::Tv);
         Verdict {
             level: crate::compat::Level::Compatible,
             // (The one for the other kind of screen says so.)
-            note: match self.ground().there {
+            note: match ground.there {
                 true => Some(IT_IS_THERE.into()),
                 false => (!fits).then(|| image.edition.label().into()),
             },
