@@ -83,7 +83,8 @@ impl Installer {
     /// A demo's, which changes nothing: a computer with one disk, and Fedora on it.
     pub fn made_up() -> Installer {
         let shrink = serde_json::json!({ "why": "", "least": 33 * GB, "most": 288 * GB, "encrypted": true });
-        let running = serde_json::json!({ "name": "Fedora Linux 45 (KDE Plasma)", "shrink": shrink, "back": 0 });
+        let name = "Fedora Linux 45 (KDE Plasma)"; // (not shown)
+        let running = serde_json::json!({ "name": name, "shrink": shrink, "back": 0 });
         let disk = serde_json::json!({ "id": "/dev/nvme0n1", "name": "Larkspur NVMe 512", "size": 512 * GB, // (not shown)
             "has": ["Linux"], "parts": [{}], "seen": "made-up", "why": "used", "beside": "room", "running": running });
         let look = serde_json::json!({ "secure_boot": false, "disks": [disk] }).to_string();
@@ -304,7 +305,7 @@ fn made_up_work(made_up: Arc<Mutex<MadeUp>>, doing: Doing) {
         for at in [At::Shrinking, At::Writing, At::Checking, At::Starting] {
             for percent in [0, 30, 65, 100] {
                 set(&made_up, State::Working { doing, at, percent });
-                std::thread::sleep(Duration::from_millis(400));
+                std::thread::sleep(Duration::from_millis(150));
             }
         }
         set(&made_up, State::Ended { doing, end: End::Done { notes: Vec::new() } });
@@ -430,7 +431,8 @@ impl Look {
     }
 
     pub fn there(&self) -> Option<There> {
-        let its = |disk: &&Disk| disk.running.back > 0 || disk.has.iter().any(|one| one == "Crumpet OS");
+        let its =
+            |disk: &&Disk| disk.running.back > 0 || disk.has.iter().any(|one| one == crumpet_fetch::crumpet_os::NAME);
         let disk = self.disks.iter().find(its)?;
         Some(There { disk: disk.id.clone(), seen: disk.seen.clone(), back: disk.running.back / GB })
     }
