@@ -247,23 +247,28 @@ mod script {
             let sum = crumpet_fetch::http::hex(&Sha256::digest(&bytes));
             let image = Image { unpacked: bytes.len() as u64, unpacked_sha256: sum, ..an_image() };
             let at = folder.display();
+            // (What the real one is reached by, `chroot`, is for root. This is a program too, since
+            // no function of the shell can be given a session of its own.)
+            let installer = format!(
+                "read -r asked
+                printf '%s\\n' \"$asked\" >> '{at}/asked'
+                case $asked in
+                  *look*) echo '{{\"disks\":[],\"secure_boot\":true}}' ;;
+                  *) echo '{{\"at\":\"writing\",\"percent\":0}}'
+                    until [ -e '{at}/go' ]; do sleep 0.1; done
+                    sh -c 'sleep 120 & helper=$!; kill $helper; wait $helper'
+                    echo '{{\"done\":true,\"notes\":[]}}' ;;
+                esac\n"
+            );
+            std::fs::write(folder.join("installer"), installer).unwrap();
             let before = format!(
                 "state_in='{at}/state'; room='{at}/room'; rules='{at}/rules'; awake=''
                 losetup() {{ [ \"$1\" = --detach ] && echo detached >> '{at}/log' || echo /dev/made-up; }}
                 udevadm() {{ :; }}
                 mount() {{ :; }}
                 lsblk() {{ printf '/dev/made-up1 start\\n/dev/made-up2 crumpet-stick\\n'; }}
-                chroot() {{
-                  read -r asked
-                  printf '%s\\n' \"$asked\" >> '{at}/asked'
-                  case $asked in
-                    *look*) echo '{{\"disks\":[],\"secure_boot\":true}}' ;;
-                    *) echo '{{\"at\":\"writing\",\"percent\":0}}'
-                      until [ -e '{at}/go' ]; do sleep 0.1; done
-                      sh -c 'sleep 120 & helper=$!; kill $helper; wait $helper'
-                      echo '{{\"done\":true,\"notes\":[]}}' ;;
-                  esac
-                }}\n"
+                chroot() {{ sh '{at}/installer'; }}
+                setsid() {{ command setsid --wait sh '{at}/installer'; }}\n"
             );
             let with = vec!["sh".to_string()];
             let installer = Installer { state_in: folder.join("state"), with, before, made_up: None };
@@ -317,7 +322,7 @@ mod script {
         unsafe {
             libc::kill(-script, libc::SIGINT);
             libc::kill(-script, libc::SIGHUP);
-            libc::kill(script, libc::SIGTERM);
+            libc::kill(-script, libc::SIGTERM);
         }
         std::fs::write(trial.folder.join("go"), b"").unwrap();
         trial.until(&|| !matches!(trial.installer.state(), Some(State::Working { .. })));
@@ -381,9 +386,35 @@ mod script {
     fn going_away_while_it_unpacks_ends_it() {
         let mut trial = Trial::new("slow");
         trial.installer.before.push_str("xz() { while :; do echo more; sleep 0.1; done; }\n");
-        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| false);
+        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| trial.left() == 0);
         assert!(matches!(end.err(), Some(Error::Cancelled)));
         trial.until(&|| trial.left() == 0);
+    }
+
+    /// Or while the password is asked for, and that question does not stay behind.
+    #[test]
+    fn going_away_while_the_password_is_asked_for_ends_that_too() {
+        let mut trial = Trial::new("asking");
+        trial.installer.before = format!("echo $$ > '{}/asking'; exec sleep 30\n", trial.folder.display());
+        let asking = || trial.read("asking").trim().to_string();
+        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| asking().is_empty());
+        assert!(matches!(end.err(), Some(Error::Cancelled)));
+        let it = Path::new("/proc").join(asking());
+        trial.until(&|| !it.exists());
+    }
+
+    /// On a TV the store asks for the password itself, as the system's box takes no remote.
+    #[test]
+    fn the_password_is_asked_for_by_what_the_client_says() {
+        let trial = Trial::new("elevate");
+        let asks = trial.folder.join("asks");
+        std::fs::write(&asks, format!("#!/bin/sh\necho \"$@\" > '{}/asked'\nexit 126\n", trial.folder.display()))
+            .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&asks, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let end = Installer::here(&asks).open(Path::new("x"), &trial.image, &mut |_| true);
+        assert!(end.err().unwrap().to_string().contains("wasn't given"));
+        assert!(trial.read("asked").contains("unshare --mount"));
     }
 
     #[test]
@@ -413,4 +444,11 @@ fn the_demo_goes_through_all_of_it() {
     parts.dedup();
     assert_eq!(parts, [At::Shrinking, At::Writing, At::Checking, At::Starting]);
     assert!(matches!(installer.state(), Some(State::Ended { end: End::Done { .. }, .. })));
+    // It is there then, and can go again.
+    assert!(installer.starts_anew() && installer.state().is_none());
+    let there = session.look().unwrap().there().unwrap();
+    assert_eq!(there.back, 100);
+    session.start(&Work::Back(there)).unwrap();
+    installer.follow(&mut |_| {});
+    assert!(session.look().unwrap().there().is_none());
 }
