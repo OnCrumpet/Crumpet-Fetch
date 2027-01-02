@@ -1,0 +1,13 @@
+{
+  "form": 1,
+  "kind": "crash",
+  "app": "market",
+  "version": "0.12.0",
+  "package": "AppImage",
+  "system": "Fedora Linux 43 (Kinoite)",
+  "processor": "x86_64",
+  "layout": "desktop",
+  "page": "library",
+  "error": "index out of bounds: the len is 3 but the index is 7",
+  "place": "crates/app/src/library.rs:214"
+}

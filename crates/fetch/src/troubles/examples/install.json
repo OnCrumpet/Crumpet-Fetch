@@ -1,0 +1,13 @@
+{
+  "form": 1,
+  "kind": "install",
+  "app": "market",
+  "version": "0.12.0",
+  "package": "Flatpak",
+  "system": "Ubuntu 24.04",
+  "processor": "aarch64",
+  "layout": "phone",
+  "store": "flathub",
+  "step": "install",
+  "error": "A file could not be read or written."
+}

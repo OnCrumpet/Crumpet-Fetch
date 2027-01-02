@@ -185,12 +185,14 @@ fn a_torrent_is_read_only_where_it_is_what_its_makers_list_says() {
         size: None,
         published: None,
         image_sums: vec![("Demo file".to_string(), "a".repeat(64))],
+        signed: true,
     };
     let torrent = read(&web, &PUBLISHERS[0], &listed, &folder).unwrap();
     assert_eq!((torrent.official.as_str(), torrent.site.as_str()), ("Debian", "Debian"));
     assert_eq!((torrent.file.as_str(), torrent.file_sha256.as_str()), (address, sum.as_str()));
     assert_eq!((torrent.name.as_str(), torrent.size), ("Demo file", 300));
     assert_eq!(torrent.sums, [("Demo file".to_string(), "a".repeat(64))]);
+    assert!(torrent.signed);
     // Another file at that address than the one listed, or another torrent than the
     // hash the list gives, is refused.
     let wrong = Listed { sha256: Some("0".repeat(64)), ..listed.clone() };
@@ -283,4 +285,104 @@ fn what_arrived_is_checked_against_what_its_maker_published() {
     std::fs::write(folder.join("Fedora/Fedora-45.iso"), b"another").unwrap();
     assert_eq!(check(&fedora, &folder), Some(DIFFERS));
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Debian's list beside its signature is its own; changed by one digit it is not used at
+/// all; and without the signature it is as good as its server, and not said to be signed.
+#[test]
+fn a_list_that_is_not_what_its_maker_signed_is_not_used() {
+    const SIGN: &str = include_str!("../../tests/fixtures/official/debian-bt-cd-SHA256SUMS.sign");
+    let folder = "https://cdimage.debian.org/debian-cd/current/amd64/bt-cd/";
+    let pages = |sums: &str, sign: Option<&str>| {
+        let mut pages = vec![
+            (folder.to_string(), DEBIAN_CD.as_bytes().to_vec()),
+            (format!("{folder}SHA256SUMS"), sums.as_bytes().to_vec()),
+        ];
+        pages.extend(sign.map(|sign| (format!("{folder}SHA256SUMS.sign"), sign.as_bytes().to_vec())));
+        list(&Pages(pages), &PUBLISHERS[0], Arch::X86_64).unwrap()
+    };
+    let signed = pages(DEBIAN_CD_SUMS, Some(SIGN));
+    assert!(signed.len() == 3 && signed.iter().all(|one| one.signed));
+    let without = pages(DEBIAN_CD_SUMS, None);
+    assert!(without.len() == 3 && without.iter().all(|one| !one.signed));
+    let changed = DEBIAN_CD_SUMS.replacen("3770", "3771", 1);
+    assert!(pages(&changed, Some(SIGN)).is_empty());
+}
+
+/// A system fetched from its recipe's page is the maker's own torrent where the maker's
+/// list has the very same one, and only then.
+#[test]
+fn a_torrent_from_a_recipe_is_known_by_its_makers_list() {
+    use sha2::{Digest, Sha256};
+    let folder = std::env::temp_dir().join(format!("crumpet-official-known-{}", std::process::id()));
+    let file_sum = crate::http::hex(&Sha256::digest(TORRENT));
+    let (base, image) = ("https://cdimage.kali.org/current/", "kali-linux-2026.3-live-amd64.iso");
+    let web = Pages(vec![
+        (base.to_string(), format!(r#"<a href="{image}.torrent">x</a>"#).into_bytes()),
+        (
+            format!("{base}SHA256SUMS"),
+            format!("{file_sum}  {image}.torrent\n{}  {image}\n", "a".repeat(64)).into_bytes(),
+        ),
+        (format!("{base}{image}.torrent"), TORRENT.to_vec()),
+    ]);
+    let mut mine = Torrent {
+        hash: crate::torrent::from_file(TORRENT).unwrap().hash,
+        name: image.into(),
+        files: vec![(image.into(), 300)],
+        ..Torrent::default()
+    };
+    let ask = |torrent: &Torrent, name: &str| known(&web, name, torrent, PUBLISHERS, Arch::X86_64, &folder);
+    let Known::Listed(found) = ask(&mine, "Kali Linux") else { panic!("it is listed") };
+    assert_eq!((found.official.as_str(), found.signed), ("Kali Linux", false));
+    assert_eq!(found.sums, [(image.to_string(), "a".repeat(64))]);
+    assert_eq!(ask(&mine, "Linux Mint"), Known::NotListed);
+    mine.hash = "0".repeat(40);
+    assert_eq!(ask(&mine, "Kali Linux"), Known::NotListed, "another torrent of the same name");
+    // A list that is not the one that was signed is told apart from one that lacks it.
+    const SIGNED: &str = include_str!("../../tests/fixtures/official/kali-2026.4-SHA256SUMS.gpg");
+    let mut altered = web.0.clone();
+    altered.push((format!("{base}SHA256SUMS.gpg"), SIGNED.as_bytes().to_vec()));
+    let said = known(&Pages(altered), "Kali Linux", &mine, PUBLISHERS, Arch::X86_64, &folder);
+    assert_eq!(said, Known::Altered);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Ubuntu's, by its release's folder, is held against its key too; and a list kept from before
+/// beside a signature of today's is asked for again, and is no altered one.
+#[test]
+fn a_list_kept_from_before_is_asked_for_again() {
+    const LIST: &str = include_str!("../../tests/fixtures/official/ubuntu-2604-SHA256SUMS");
+    const SIGN: &str = include_str!("../../tests/fixtures/official/ubuntu-2604-SHA256SUMS.gpg");
+    struct Kept(Pages, &'static str);
+    impl Http for Kept {
+        fn get(&self, url: &str) -> Result<String> {
+            match url.ends_with("/SHA256SUMS") {
+                true => Ok(self.1.to_string()),
+                false => self.0.get(url),
+            }
+        }
+        fn download(&self, _: &str, _: &Path, _: &mut dyn FnMut(u64, Option<u64>) -> bool) -> Result<String> {
+            unreachable!("only the list is read")
+        }
+        fn get_only_now(&self, url: &str, _: &dyn Fn(&str) -> bool, _: u64) -> Result<Vec<u8>> {
+            self.0.get(url).map(String::into_bytes)
+        }
+    }
+    let ubuntu = PUBLISHERS.iter().find(|one| one.name == "Ubuntu").unwrap();
+    let How::Releases { index, folder } = ubuntu.how else { panic!("by its releases") };
+    let at = folder("26.04", Arch::X86_64).unwrap();
+    let links: String = sums(LIST).iter().map(|(name, _)| format!("<a href=\"{name}.torrent\">x</a>")).collect();
+    let pages = |list: &str| {
+        Pages(vec![
+            (index.to_string(), b"<a href=\"26.04/\">26.04/</a>".to_vec()),
+            (at.clone(), links.clone().into_bytes()),
+            (format!("{at}SHA256SUMS"), list.as_bytes().to_vec()),
+            (format!("{at}SHA256SUMS.gpg"), SIGN.as_bytes().to_vec()),
+        ])
+    };
+    let found = list(&Kept(pages(LIST), "an older list"), ubuntu, Arch::X86_64).unwrap();
+    assert!(!found.is_empty() && found.iter().all(|one| one.signed), "{found:?}");
+    // Still not what was signed: none of it.
+    let changed = LIST.replacen(&LIST[..4], "0000", 1);
+    assert!(list(&Kept(pages(&changed), "an older list"), ubuntu, Arch::X86_64).unwrap().is_empty());
 }
