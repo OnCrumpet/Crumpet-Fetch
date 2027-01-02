@@ -17,7 +17,7 @@ fn has_apps(trial: &Trial, state: &str) {
 }
 
 fn newer() -> Option<Release> {
-    Some(Release { version: "0.2.0", url: "https://example.org/teacake.tar.gz", sha256: "" })
+    Some(Release { version: "0.1.4", url: "https://example.org/teacake.tar.gz", sha256: "" })
 }
 
 fn sets_up(trial: &Trial, with: With) -> Result<bool> {
@@ -56,7 +56,7 @@ fn a_teacake_that_cannot_tell_offers_nothing() {
     assert_eq!(here_with(&trial.dirs, newer(), true), PlayHere::Unknown, "the system's own, which stays");
     std::fs::remove_file(trial.root.join("bin/teacake")).unwrap();
     assert_eq!(here_with(&trial.dirs, None, true), PlayHere::Unknown, "none to fetch");
-    let old = Release { version: "0.1.2", ..newer().unwrap() };
+    let old = Release { version: "0.1.3", ..newer().unwrap() };
     assert_eq!(here_with(&trial.dirs, Some(old), true), PlayHere::Unknown, "the one to fetch cannot either");
     assert_eq!(here_with(&trial.dirs, newer(), true), PlayHere::CanBeSetUp);
     assert_eq!(here_with(&trial.dirs, newer(), false), PlayHere::NoWayland);
