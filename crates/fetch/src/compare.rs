@@ -74,6 +74,8 @@ pub struct Side<'a> {
     pub price: Cell,
     /// It has nothing of the app that installs on this device, nor is any of it here.
     pub nothing_here: bool,
+    /// Made for Android and run here by an engine of its own, as F-Droid's are on a Linux.
+    pub from_android: bool,
     /// What keeps a game's anti-cheat from running here.
     pub blocked: Option<Blocked>,
     /// As the app shows them beside a source.
@@ -90,6 +92,7 @@ impl<'a> Side<'a> {
             version: String::new(),
             price: Cell::default(),
             nothing_here: false,
+            from_android: false,
             blocked: None,
             rating: String::new(),
             used: String::new(),
@@ -165,14 +168,23 @@ pub fn rows(sides: &[Side], by_us: &str, system: &str, now: u64) -> Vec<Row> {
         row("Version", named(versions)),
         row("Last update", answered(&|_, details| last_update(details, now))),
         row("Checked", of_each(&|side| reviewed(side.summary(), side.option(), side.own(), system))),
-        row("Sandbox", of_each(&|side| sandbox(side.summary(), side.option(), side.own(), system))),
+        row(
+            "Sandbox",
+            of_each(&|side| match side.option().is_none() && side.from_android {
+                // (Android would keep it apart, and is not here: what does instead is known
+                // once there is a file.)
+                true => Cell { asking: matches!(side.answer, Answer::Waiting), ..Cell::default() },
+                false => sandbox(side.summary(), side.option(), side.own(), system),
+            }),
+        ),
         row("Published by", named(answered(&|side, _| publisher(side.summary(), system)))),
         row("Updates", of_each(&|side| updates(side.summary().id.source, side.option(), by_us))),
         row("Copy protection", of_each(&|side| copy_protection(side.summary().id.source))),
         row(
             "Also needs",
             answered(&|_, details| match &details.summary.also_needs {
-                Some(needs) => cell(Mind, needs.launcher.as_deref().unwrap_or(&needs.account)),
+                // (A launcher's or a company's own name.)
+                Some(needs) => Cell { name: true, ..cell(Mind, needs.launcher.as_deref().unwrap_or(&needs.account)) },
                 None => Cell::default(),
             }),
         ),
@@ -358,9 +370,10 @@ fn updates(kind: SourceKind, option: Option<&InstallOption>, by_us: &str) -> Cel
         S::Steam | S::MacAppStore | S::MicrosoftStore | S::GooglePlay | S::Snap => cell(Plain, "By its store"),
         S::Launchers => cell(Plain, "By its launcher"),
         S::Web | S::XboxCloud => cell(Plain, "Always current"),
-        S::Gog | S::Amazon => cell(Mind, "You do it yourself"),
-        // (What the free-to-play list leads to brings its own new versions, each in its way.)
-        S::Torrent | S::Retro | S::FreeToGame => Cell::default(),
+        S::Gog => cell(Mind, "You do it yourself"),
+        // (A game from Amazon gets none any more, which its page says. What the free-to-play
+        // list leads to brings its own new versions, each in its way.)
+        S::Torrent | S::Retro | S::Amazon | S::FreeToGame => Cell::default(),
         // (Bought there and fetched by hand, where only its page can be opened.)
         S::Itch if option.is_none_or(|option| option.plan.action == Action::OpenStore) => Cell::default(),
         S::Itch => cell_with(Plain, by_us, "While you are signed in to itch.io"),
@@ -703,7 +716,12 @@ mod tests {
             release.options[0].asset.size = bytes;
             details
         };
-        let (new, old) = (of("github:openfern/fern", "2.1.0", 5_000_000), of("aur:fern", "1.9-1", 7_000_000));
+        let (mut new, old) = (of("github:openfern/fern", "2.1.0", 5_000_000), of("aur:fern", "1.9-1", 7_000_000));
+        new.summary.also_needs = Some(crate::model::AlsoNeeds {
+            account: "Fern".into(),
+            launcher: Some("Fern Launcher".into()),
+            page: None,
+        });
         let side = |details, price: &str, says: [&str; 3]| Side {
             price: cell(Plain, price),
             rating: says[0].into(),
@@ -727,13 +745,31 @@ mod tests {
         assert_eq!(said("Used by"), plain("900 people", "20 people"));
         assert_eq!(said("Licence"), plain("MIT", "GPL"));
         assert_eq!(said("Updates")[0].0, "By Crumpet Test");
+        assert_eq!(said("Also needs")[0], ("Fern Launcher".into(), Mind));
         assert!(rows.iter().filter(|row| row.price).map(|row| row.name).eq(["Price"]));
         // What somebody gave it as a name is not to be translated.
         let names = rows.iter().filter(|row| row.cells.iter().any(|cell| cell.name)).map(|row| row.name);
-        assert!(names.eq(["Version", "Published by", "Licence"]));
+        assert!(names.eq(["Version", "Published by", "Also needs", "Licence"]));
         // Nothing but a note is something to show.
         let noted = Row { name: "Price", price: true, cells: vec![cell_with(Plain, "", "Not now"), Cell::default()] };
         assert_eq!(worth_showing(vec![noted], false).0.len(), 1);
+    }
+
+    /// Android keeps what F-Droid has apart, and is not there on a Linux: nothing is said of a
+    /// sandbox until there is a file, and what runs it.
+    #[test]
+    fn an_android_app_on_a_linux_is_not_said_to_be_sandboxed() {
+        let listed = AppSummary::new(AppId::parse("fdroid:org.fern").unwrap(), "Fern");
+        let said = |from_android: bool, answer: Answer| {
+            let side = Side { from_android, ..Side::new(listed.clone(), answer) };
+            let rows = rows(&[side], "By Crumpet Test", "Arch Linux", 0);
+            let cell = rows.iter().find(|row| row.name == "Sandbox").unwrap().cells[0].clone();
+            (cell.text, cell.asking)
+        };
+        assert_eq!(said(false, Answer::Waiting), ("Sandboxed".into(), false), "on an Android");
+        assert_eq!(said(true, Answer::Waiting), ("".into(), true));
+        assert_eq!(said(true, Answer::Silent), ("".into(), false));
+        assert_eq!(updates(SourceKind::Amazon, None, "By Crumpet Test"), Cell::default());
     }
 
     /// What is to be minded is never ticked, nor the other way round: whether it runs here, who
