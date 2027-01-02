@@ -23,7 +23,7 @@ has="$here/has"
 case "$*" in *"--engine droidloom"*) ends="--engine droidloom"; has="$here/droidloom" ;; esac
 engine="$here/flatpak/app/io.github.Jimbambuli.ApkStarter/x86_64"
 case "$json $*" in
-    "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list") ;;
+    "yes info /"* | "yes setup apk-starter" | "yes open /"*" $ends --no-launch" | "yes uninstall "*" $ends" | "yes list" | "yes engines") ;;
     "no launch "*" $ends") [ -e "$has/$2" ]; exit ;;
     *) echo "usage" >&2; exit 2 ;;
 esac
@@ -32,6 +32,7 @@ if [ -e "$here/$1.waits" ]; then sleep 30; fi
 if [ -e "$here/$1.fails" ]; then cat "$here/$1.fails"; exit 6; fi
 case "$1" in
     info) cat "$here/info.says"; exit ;;
+    engines) cat "$here/engines.says"; exit ;;
     setup)
         branch=teacake
         if [ -e "$here/no-engine" ]; then branch=stable; fi
