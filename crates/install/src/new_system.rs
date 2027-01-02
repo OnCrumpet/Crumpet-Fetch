@@ -91,11 +91,15 @@ impl Installer {
     pub fn here(elevate: &Path) -> Installer {
         // (In mounts of its own, which are seen nowhere else and go when it ends.)
         let in_its_own = ["unshare", "--mount", "--propagation", "private", "sh"]; // (not shown)
-                                                                                   // (The first thing that runs as root says so. What ends without a word before that was
-                                                                                   // the password, and what ends after it is something else, with the same numbers.)
-        let mut with = vec!["sh", "-c", "echo '{}'; exec \"$@\"", "sh"]; // (not shown)
-                                                                         // (What systemd counts among a person's own programs it ends when they log out, also
-                                                                         // where it runs as root.)
+
+        // (The first thing that runs as root says so. What ends without a word before that was
+        // the password, and what ends after it is something else, with the same numbers.
+        // The system's question shows how this begins, so that is in words.)
+        let first = "# Sets up Crumpet OS\necho '{}'; exec \"$@\""; // (not shown)
+        let mut with = vec!["sh", "-c", first, "sh"]; // (not shown)
+
+        // (What systemd counts among a person's own programs it ends when they log out, also
+        // where it runs as root.)
         if Path::new("/run/systemd/system").is_dir() {
             // (Without a name of its own, the system's list calls it by the whole script.)
             let scope = ["--scope", "--quiet", "--collect", "--slice=system.slice"]; // (not shown)
