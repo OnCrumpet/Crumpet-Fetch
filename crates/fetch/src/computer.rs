@@ -110,7 +110,7 @@ impl Computer {
 
 /// `/proc/meminfo`'s whole, in bytes.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn memory_of(meminfo: &str) -> Option<u64> {
+pub(crate) fn memory_of(meminfo: &str) -> Option<u64> {
     let kb = meminfo.lines().find_map(|line| line.strip_prefix("MemTotal:"))?; // (not shown)
     kb.split_whitespace().next()?.parse::<u64>().ok()?.checked_mul(1024).filter(|bytes| *bytes > 0)
 }
@@ -219,7 +219,7 @@ fn mac_graphics(text: &str) -> Vec<Graphics> {
 /// Free room for this person on the disk that holds a folder.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[allow(clippy::unnecessary_cast)] // (The fields are of other sizes on the other system.)
-fn free_at(folder: &Path) -> Option<u64> {
+pub(crate) fn free_at(folder: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(folder.as_os_str().as_bytes()).ok()?;
     let mut said = std::mem::MaybeUninit::<libc::statvfs>::zeroed();

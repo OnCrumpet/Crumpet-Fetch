@@ -27,6 +27,8 @@ pub struct Recipes {
     kept: Option<std::path::PathBuf>,
     /// What that file holds, read once.
     last_good: std::sync::Mutex<Option<Vec<Recipe>>>,
+    /// Crumpet OS, which has a page like theirs where it can be installed from here.
+    crumpet_os: Option<Arc<crate::crumpet_os::Offer>>,
 }
 
 impl Recipes {
@@ -38,7 +40,19 @@ impl Recipes {
             bundled: true,
             kept: None,
             last_good: std::sync::Mutex::new(None),
+            crumpet_os: None,
         }
+    }
+
+    pub fn with_crumpet_os(mut self, offer: Option<Arc<crate::crumpet_os::Offer>>) -> Recipes {
+        self.crumpet_os = offer;
+        self
+    }
+
+    /// Its offer, where this is its page. (A recipe of the person's own may have that id.)
+    fn offers_crumpet_os(&self, key: &str) -> Option<&crate::crumpet_os::Offer> {
+        let own = self.own.iter().any(|recipe| recipe.id == key);
+        self.crumpet_os.as_deref().filter(|_| key == crate::crumpet_os::ID && !own)
     }
 
     /// Keep the shared recipes that last worked in this file (in the cache folder).
@@ -257,7 +271,12 @@ impl Source for Recipes {
             let said = recipe.category.as_deref();
             said == Some(title) || (wanted.is_some() && said.and_then(known) == wanted)
         });
-        filed.take(limit.max(1)).map(|recipe| self.summary_of(recipe)).collect()
+        let mut found: Vec<AppSummary> = filed.map(|recipe| self.summary_of(recipe)).collect();
+        if wanted == Some("systems") {
+            found.extend(self.offers_crumpet_os(crate::crumpet_os::ID).and_then(|offer| offer.summary()));
+        }
+        found.truncate(limit.max(1));
+        found
     }
 
     fn search(&self, query: &str, limit: usize) -> Result<Vec<AppSummary>> {
@@ -271,15 +290,27 @@ impl Source for Recipes {
             })
             .map(|recipe| self.summary_of(recipe))
             .collect();
+        // (Asked only where the name fits, as it means looking for a release.)
+        let name = "crumpet os"; // (not shown)
+        let fits = !words.is_empty() && words.iter().all(|word| name.contains(word.as_str()) && word.len() > 1);
+        if fits {
+            hits.extend(self.offers_crumpet_os(crate::crumpet_os::ID).and_then(|offer| offer.summary()));
+        }
         hits.truncate(limit.max(1));
         Ok(hits)
     }
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
+        if let Some(offer) = self.offers_crumpet_os(key) {
+            return offer.summary().ok_or_else(|| offer.missing());
+        }
         Ok(self.summary_of(&self.find(key)?))
     }
 
     fn releases(&self, key: &str) -> Result<Vec<Release>> {
+        if let Some(offer) = self.offers_crumpet_os(key) {
+            return offer.releases();
+        }
         followed(&self.find(key)?, self.http.as_ref())
     }
 }

@@ -1,0 +1,56 @@
+{
+  "format": 1,
+  "beside_running": true,
+  "version": "2027.02.01",
+  "plan": 1,
+  "files": [
+    {
+      "file": "install-crumpet-os-desk_2027.02.01.raw.xz",
+      "for": "install",
+      "edition": "desk",
+      "processor": "x86-64",
+      "bytes": 100064,
+      "unpacked": 100000,
+      "sha256": "c6b5b43efa293579831a185440ff9682043d306988bf2408f2f73b5904d53013",
+      "unpacked_sha256": "4688a47f2887bbaf265694ba530c5c990d06451b0005f152aecac63d4c606b92"
+    },
+    {
+      "file": "install-crumpet-os-phone-arm64_2027.02.01.raw.xz",
+      "for": "install",
+      "edition": "phone",
+      "processor": "arm64",
+      "bytes": 9060,
+      "unpacked": 9000,
+      "sha256": "89bd5116f7b5765f6994b6d2e856cfaf208dc49b52d9a912b621e96180c266ca",
+      "unpacked_sha256": "5bb39b6ed0f78539d1f3faebc1fde8b9546ffbf5e64bf0774148a55633a41a4b"
+    },
+    {
+      "file": "install-crumpet-os-tv_2027.02.01.raw.xz",
+      "for": "install",
+      "edition": "tv",
+      "processor": "x86-64",
+      "bytes": 100064,
+      "unpacked": 100000,
+      "sha256": "f9a40e9166c1470f5c3f904f739ab7151e132dabe5b0a249ea995be110416284",
+      "unpacked_sha256": "595451caa50d40032378ed7737292fad58531f39be0fc5aea7e16b49f0ef64b9"
+    },
+    {
+      "file": "disk-crumpet-os-tv_2027.02.01.raw.xz",
+      "for": "disk",
+      "edition": "tv",
+      "processor": "x86-64",
+      "bytes": 100064,
+      "unpacked": 100000,
+      "sha256": "f9a40e9166c1470f5c3f904f739ab7151e132dabe5b0a249ea995be110416284",
+      "unpacked_sha256": "595451caa50d40032378ed7737292fad58531f39be0fc5aea7e16b49f0ef64b9"
+    }
+  ],
+  "needs": {
+    "uefi": true,
+    "secure_boot": false,
+    "memory_bytes": 4000000000,
+    "stick_bytes": 16000000000,
+    "disk_bytes": 21474836480,
+    "free_bytes_beside": 34359738368
+  }
+}

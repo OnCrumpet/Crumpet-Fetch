@@ -17,6 +17,7 @@ pub mod gog_saves;
 pub mod install;
 pub mod legendary;
 pub mod needs;
+pub mod new_system;
 pub mod nile;
 pub mod openh264;
 pub mod os;

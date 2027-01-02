@@ -72,3 +72,87 @@ fn what_is_broken_is_no_signature() {
         }
     }
 }
+
+// Crumpet OS's way: a small list that its own `tools/release.sh` signed, with a key made for
+// this. `OTHER` is a second such key, main one and signing one.
+macro_rules! os {
+    ($name:literal) => {
+        include_bytes!(concat!("../../tests/fixtures/crumpet-os/", $name))
+    };
+}
+pub(crate) const CRUMPET_OS_TEST_KEY: Key = Key {
+    fingerprint: "BEC6C40C38A73DF624C7E1B6A03E83E892094A33",
+    body: "BGs4pTsWCSsGAQQB2kcPAQEHQEAo4p2fZ5BX3R6dBdQHz2YZVzgkbluFk4bdiLqCHwDR",
+};
+const LIST: &[u8] = os!("SHA256SUMS");
+const ITS: &[u8] = os!("SHA256SUMS.gpg");
+const OWN: &[u8] = os!("test-key.pgp");
+const OTHER: &[u8] = os!("other-key.pgp");
+
+#[test]
+fn a_key_that_the_main_key_vouches_for_signs() {
+    assert_eq!(check_vouched(&CRUMPET_OS_TEST_KEY, LIST, ITS), Said::Signed);
+    let changed = [LIST, b"\n"].concat();
+    assert_eq!(check_vouched(&CRUMPET_OS_TEST_KEY, &changed, ITS), Said::Wrong);
+    // Another main key has said nothing of it.
+    assert_eq!(check_vouched(&crate::crumpet_os::KEY, LIST, ITS), Said::Nothing);
+    for end in 0..ITS.len() {
+        assert_ne!(check_vouched(&CRUMPET_OS_TEST_KEY, LIST, &ITS[..end]), Said::Signed, "{end}");
+    }
+}
+
+fn pieces(mut key: &[u8]) -> Vec<(u8, &[u8], &[u8])> {
+    let mut found = Vec::new();
+    while let Some((kind, body, after)) = packet(key) {
+        found.push((kind, body, &key[..key.len() - after.len()]));
+        key = after;
+    }
+    found
+}
+
+/// Somebody can put the real main key beside a signing key of their own, and that one's
+/// signatures: the main key did not make them.
+#[test]
+fn a_key_that_only_lies_beside_the_main_key_does_not_sign() {
+    let (own, other) = (pieces(OWN), pieces(OTHER));
+    let signer = |key: &[(u8, &[u8], &[u8])]| {
+        let (_, body, _) = key.iter().find(|(kind, ..)| *kind == 14).copied().unwrap();
+        (0..20)
+            .map(|n| u8::from_str_radix(&fingerprint(body).unwrap()[2 * n..2 * n + 2], 16).unwrap())
+            .collect::<Vec<u8>>()
+    };
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, OWN, &signer(&own)).is_some());
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, OTHER, &signer(&other)).is_none());
+    let main = own[0].2;
+    let theirs = other.iter().skip_while(|(kind, ..)| *kind != 14).flat_map(|(_, _, whole)| whole.to_vec());
+    let mixed = [main.to_vec(), theirs.collect()].concat();
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, &mixed, &signer(&other)).is_none());
+    // Nor is a word for one key taken for another's.
+    let word = own.iter().rposition(|(kind, ..)| *kind == 2).unwrap();
+    let their_key = other.iter().find(|(kind, ..)| *kind == 14).unwrap().2;
+    let swapped = [main, their_key, own[word].2].concat();
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, &swapped, &signer(&other)).is_none());
+}
+
+/// A main key can give its word for a year. This one did on 2027-01-01.
+#[test]
+fn a_word_for_a_while_holds_no_longer() {
+    const MAIN: Key = Key {
+        fingerprint: "3AFBFA46362328E7BF7CC3305A6BAD195EDF2CDB",
+        body: "BGs27IAWCSsGAQQB2kcPAQEHQC1uQpxXtsPnBegjxflIrF7sfu+o3y6sag0TNE+J86Oh",
+    };
+    const ONE: &[u8] = os!("runs-out.gpg");
+    let (given, year) = (1_798_761_600, 365 * 24 * 60 * 60);
+    assert_eq!(check_vouched_at(given + year - 1, &MAIN, LIST, ONE), Said::Signed);
+    assert_eq!(check_vouched_at(given + year, &MAIN, LIST, ONE), Said::Nothing);
+    // (Made at 10, and good for 5 from then on: the word itself, without its key.)
+    let word = [5, 2, 0, 0, 0, 10, 5, 3, 0, 0, 0, 5];
+    assert!(!over(14, &[4, 0, 0, 0, 0], &word) && over(15, &[4, 0, 0, 0, 0], &word));
+}
+
+/// The key that is in the program is the one in Crumpet OS's repository.
+#[test]
+fn crumpet_os_key_is_held_to_its_fingerprint() {
+    let body = crate::b64::decode(crate::crumpet_os::KEY.body).unwrap();
+    assert_eq!(fingerprint(&body).as_deref(), Some(crate::crumpet_os::KEY.fingerprint));
+}

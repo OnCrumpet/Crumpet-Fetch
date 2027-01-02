@@ -134,6 +134,8 @@ pub struct Catalog {
     own: Option<Arc<crate::source::own::OwnSources>>,
     /// The apps for a home server, whose whole entries whoever sets one up asks for.
     servers: Option<Arc<crate::source::servers::Servers>>,
+    /// Crumpet OS, on a system it can be put beside.
+    crumpet_os: Option<Arc<crate::crumpet_os::Offer>>,
     /// The games the person's Epic account owns, shared with the Epic source likewise.
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// What the person has of places that are no source any more (see `source::theirs`).
@@ -475,6 +477,7 @@ impl Catalog {
             stores_owned: Default::default(),
             own: None,
             servers: None,
+            crumpet_os: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
             itch: Default::default(),
@@ -554,6 +557,7 @@ impl Catalog {
             stores_owned: Default::default(),
             own: None,
             servers: None,
+            crumpet_os: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
             itch: Default::default(),
@@ -744,9 +748,12 @@ impl Catalog {
         // Apps on no store, fetched from their makers' websites by following recipes:
         // the shared ones, and any in the person's own folder.
         let (own, _) = crate::recipe::read_folder(&dirs.config.join("recipes"));
+        catalog.crumpet_os = crate::crumpet_os::is_for(&catalog.platform)
+            .then(|| Arc::new(crate::crumpet_os::Offer::new(catalog.http.clone(), &catalog.platform)));
         catalog.sources.push(Arc::new(
             crate::source::recipes::Recipes::new(catalog.http.clone())
                 .with_own(own)
+                .with_crumpet_os(catalog.crumpet_os.clone())
                 .kept_in(cache_dir.join("recipes-kept.json")),
         ));
         if has_token {
@@ -808,7 +815,11 @@ impl Catalog {
         let shared_github = shared.clone();
         catalog.sources.push(Arc::new(crate::demo::NewOnFDroid(crate::source::fdroid::FDroid::new(shared.clone()))));
         // A made-up maker's website, by its recipe (see `demo`: Larkspur).
-        catalog.sources.push(Arc::new(crate::source::recipes::Recipes::new(shared.clone()).without_bundled()));
+        // And Crumpet OS as if a release of it could be installed beside this system.
+        catalog.crumpet_os =
+            crate::crumpet_os::is_for(&platform).then(|| Arc::new(crate::demo::crumpet_os(shared.clone(), &platform)));
+        let recipes = crate::source::recipes::Recipes::new(shared.clone()).without_bundled();
+        catalog.sources.push(Arc::new(recipes.with_crumpet_os(catalog.crumpet_os.clone())));
         // A made-up Steam, so that a sale and a game's price are seen as they would be.
         catalog.sources.push(Arc::new(
             crate::source::steam::Steam::new(shared.clone(), &platform)
@@ -2140,6 +2151,10 @@ impl Catalog {
                         _ => verdict,
                     }
                 }
+                None if info.format == Format::SystemImage => match &self.crumpet_os {
+                    Some(offer) => offer.verdict(&asset.name),
+                    None => crate::compat::Verdict::no(crate::crumpet_os::NotYet::NotHere.why()),
+                },
                 None if matches!(info.format, crate::asset::Format::AiModel | crate::asset::Format::NewerAiModel) => {
                     crate::compat::model(asset, platform)
                 }
@@ -2350,7 +2365,16 @@ impl Catalog {
             file.asset.info.as_ref().is_some_and(|info| matches!(info.format, AiModel | NewerAiModel))
         };
         let smallest = newest.hidden.iter().filter(model).min_by_key(|file| file.asset.size);
-        let reason = match (fixable, smallest) {
+        // Of an operating system, what is in the way of the edition for this kind of screen.
+        let system = |file: &&crate::model::HiddenAsset| {
+            file.asset.info.as_ref().is_some_and(|info| info.format == crate::asset::Format::SystemImage)
+        };
+        let tv = self.platform.form_factor == crate::platform::FormFactor::Tv;
+        let other_screen = |file: &&crate::model::HiddenAsset| {
+            (file.reason == crate::crumpet_os::FOR_PHONES, file.asset.info.as_ref().is_some_and(|info| info.tv) != tv)
+        };
+        let system = newest.hidden.iter().filter(system).min_by_key(other_screen);
+        let reason = match (fixable, smallest.or(system)) {
             (Some(said), _) => said,
             (None, Some(file)) => file.reason.clone(),
             (None, None) if only_msix => crate::compat::MSIX_NOT_HERE.to_string(),
@@ -2983,6 +3007,11 @@ impl Catalog {
     /// What its source says of an app that is only passed by (see [`Source::glance`]).
     pub fn glance(&self, id: &AppId) -> Result<(AppSummary, String)> {
         self.to_read(id.source)?.glance(&id.key)
+    }
+
+    /// Crumpet OS, where this is a system it can be put beside.
+    pub fn crumpet_os(&self) -> Option<&Arc<crate::crumpet_os::Offer>> {
+        self.crumpet_os.as_ref()
     }
 
     /// The apps for a home server, as whoever sets one up needs them. The list is asked for
@@ -4264,6 +4293,18 @@ mod tests {
     use crate::compat::Level;
 
     impl Catalog {
+        /// A catalog of Crumpet OS alone (see `crumpet_os`'s tests).
+        pub(crate) fn of_crumpet_os(
+            platform: Platform,
+            http: Arc<dyn Http>,
+            offer: Arc<crate::crumpet_os::Offer>,
+        ) -> Catalog {
+            let recipes = crate::source::recipes::Recipes::new(http.clone()).without_bundled();
+            let sources: Vec<Arc<dyn Source>> = vec![Arc::new(recipes.with_crumpet_os(Some(offer.clone())))];
+            let catalog = Catalog::with_sources(platform, http, sources, Index::default());
+            Catalog { crumpet_os: Some(offer), ..catalog }
+        }
+
         /// A catalog of itch.io alone (see `source::itch`'s tests).
         pub(crate) fn of_itch(http: Arc<dyn Http>, platform: Platform) -> Catalog {
             let source = crate::source::itch::Itch::new(http.clone(), &platform);

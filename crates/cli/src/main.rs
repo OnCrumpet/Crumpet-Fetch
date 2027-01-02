@@ -878,6 +878,10 @@ fn install_cmd(
             .clone()
             .unwrap_or_else(|| format!("there is no option {n}; see `crumpet-fetch show {id}`"))
     })?;
+    if option.plan.action == crumpet_fetch::plan::Action::NewSystem {
+        // (Where it goes is chosen on a page, and gigabytes are not fetched for nothing.)
+        return Err(format!("Open Crumpet Market to install {}.", details.summary.name));
+    }
     for step in &option.plan.steps {
         println!("- {step}");
     }
