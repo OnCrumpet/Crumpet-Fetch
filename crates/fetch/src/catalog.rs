@@ -89,12 +89,18 @@ pub struct Catalog {
     /// file for it, and what the stores of other systems have. Marked [`NOT_HERE`],
     /// last in a search, never on the home page and never installable here.
     pub show_everything: bool,
+    /// All in it is made up (see [`Catalog::demo`]): nothing of the person's own is shown.
+    made_up: bool,
     /// Set with [`Catalog::answer_anybody`], and shared with the sources that say what is
     /// on this device.
     for_anybody: Arc<std::sync::atomic::AtomicBool>,
     /// Sources the person switched off in Settings: not searched, not on the home page.
     /// An app from one can still be opened by its link.
     pub disabled: Vec<SourceKind>,
+    /// Sources that are here for add-ons alone (see [`Catalog::community_add_ons`]): not
+    /// searched and with no rows, though they are not switched off. For a client that is
+    /// about something else than what they have; none unless it says so.
+    pub only_add_ons: Vec<SourceKind>,
     /// Recommend the apps nearly everyone expects (`essentials`): rows on the home
     /// page and extra weight in a search. On unless the person switched it off.
     pub essentials: bool,
@@ -132,6 +138,8 @@ pub struct Catalog {
     epic_owned: Arc<std::sync::RwLock<Vec<crate::account::EpicGame>>>,
     /// What the person has of places that are no source any more (see `source::theirs`).
     theirs: crate::source::theirs::Kept,
+    /// What the person's itch.io account owns, and a way to ask for a game's files.
+    itch: Arc<std::sync::RwLock<crate::source::itch::Mine>>,
     /// How far each source's lists have been followed at the end of the home page,
     /// and the kinds of app the person has, whose lists come first (see `shelves`).
     turns: std::sync::Mutex<std::collections::HashMap<SourceKind, crate::shelves::Turns>>,
@@ -385,6 +393,13 @@ fn fdroid_for(
     }
 }
 
+/// Is this file an app for Android: an APK, or one that Google Play installs?
+fn is_androids(info: &crate::asset::AssetInfo) -> bool {
+    use crate::asset::{Format, TargetOs};
+    info.format == Format::Apk
+        || (info.format == Format::StoreApp && info.os == TargetOs::Known(crate::platform::Os::Android))
+}
+
 /// Is what a Linux has of this app made for another system, and set up to run here:
 /// winget's Windows programs, and Android's apps?
 fn borrows(app: &AppSummary) -> bool {
@@ -443,11 +458,13 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            made_up: false,
             for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            only_add_ons: Vec::new(),
             anticheat: true,
             no_protondb: Default::default(),
             prefer: Default::default(),
@@ -460,6 +477,7 @@ impl Catalog {
             servers: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -519,11 +537,13 @@ impl Catalog {
             torrent_plugins: None,
             include_prereleases: false,
             show_everything: false,
+            made_up: false,
             for_anybody: Default::default(),
             disabled: Vec::new(),
             essentials: true,
             own_tests: true,
             new_android_apps: true,
+            only_add_ons: Vec::new(),
             anticheat: true,
             no_protondb: Default::default(),
             prefer: Default::default(),
@@ -536,6 +556,7 @@ impl Catalog {
             servers: None,
             epic_owned: Default::default(),
             theirs: Default::default(),
+            itch: Default::default(),
             turns: Default::default(),
             interests: Default::default(),
             helpings: Default::default(),
@@ -700,12 +721,19 @@ impl Catalog {
                 .rated_in(country, catalog.ages_matter.clone())
                 .kept_in(cache_dir.join("launchers-kept.json")),
         ));
+        catalog.sources.push(Arc::new(
+            crate::source::itch::Itch::new(shared.clone(), &platform).for_account(catalog.itch.clone()),
+        ));
         let servers = crate::source::servers::Servers::new(shared.clone(), &platform);
         let servers = Arc::new(servers.kept_in(cache_dir.join("servers-kept.json")));
         catalog.sources.push(servers.clone());
         catalog.servers = Some(servers);
         // (After the stores that have the games: see `with_their_games`.)
         catalog.sources.push(Arc::new(crate::source::addons::AddOns::new(shared.clone()).kept_in(&cache_dir)));
+        catalog.sources.push(Arc::new(
+            crate::source::freetogame::FreeToGame::new(shared.clone(), &platform)
+                .kept_in(cache_dir.join("freetogame.json")),
+        ));
         let extensions = crate::source::extensions::Extensions::new(shared.clone(), &platform, dirs);
         catalog.sources.push(Arc::new(extensions));
         catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
@@ -788,9 +816,14 @@ impl Catalog {
                 .leaving_out_protondb(catalog.no_protondb.clone()),
         ));
         // And a made-up Epic, with a game given away.
-        catalog
-            .sources
-            .push(Arc::new(crate::source::epic::Epic::new(shared, &platform).owned_by(catalog.epic_owned.clone())));
+        catalog.sources.push(Arc::new(
+            crate::source::epic::Epic::new(shared.clone(), &platform).owned_by(catalog.epic_owned.clone()),
+        ));
+        // And a made-up itch.io and FreeToGame (see `demo::games`).
+        catalog.sources.push(Arc::new(
+            crate::source::itch::Itch::new(shared.clone(), &platform).for_account(catalog.itch.clone()),
+        ));
+        catalog.sources.push(Arc::new(crate::source::freetogame::FreeToGame::new(shared, &platform)));
         let launchers = crate::source::launchers::Launchers::new(shared_github.clone(), &platform).without_bundled();
         catalog.sources.push(Arc::new(launchers));
         // And a made-up app for a home server.
@@ -799,6 +832,10 @@ impl Catalog {
         catalog.servers = Some(servers.clone());
         catalog.sources.push(servers);
         catalog.sources.push(Arc::new(crate::source::huggingface::HuggingFace::new(shared_github.clone(), &platform)));
+        // (Google Play asks nobody anything: it has an app's address and nothing else.)
+        if platform.offers_google_play() {
+            catalog.sources.push(Arc::new(crate::source::play::GooglePlay));
+        }
         catalog.keep_theirs();
         // Its GitHub has no topics to list at the end of the home page.
         if let Some(at) = catalog.sources.iter().position(|source| source.kind() == SourceKind::GitHub) {
@@ -806,6 +843,7 @@ impl Catalog {
         }
         // The list of what everyone expects names real apps; this catalog is made up.
         catalog.essentials = false;
+        catalog.made_up = true;
         catalog
     }
 
@@ -826,10 +864,19 @@ impl Catalog {
         self.http.clone()
     }
 
-    fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
-        self.sources.iter().find(|s| s.kind() == kind).filter(|s| s.available_on(&self.platform)).ok_or_else(|| {
-            Error::Unsupported(format!("{} is not available on {}", kind.label(), self.platform.os_name))
-        })
+    pub(crate) fn source(&self, kind: SourceKind) -> Result<&Arc<dyn Source>> {
+        self.sources
+            .iter()
+            .find(|s| s.kind() == kind)
+            .filter(|s| s.available_on(&self.platform))
+            .ok_or_else(|| Error::Unsupported(self.why_unavailable(kind)))
+    }
+
+    fn why_unavailable(&self, kind: SourceKind) -> String {
+        match self.platform.why_no_google_play().filter(|_| kind == SourceKind::GooglePlay) {
+            Some(why) => format!("{why}."),
+            None => format!("{} is not available on {}", kind.label(), self.platform.os_name),
+        }
     }
 
     /// The source whose pages these are, also where nothing of it can be installed (see
@@ -853,17 +900,21 @@ impl Catalog {
         source.available_on(&self.platform)
             && !source.kind().lists_nothing()
             && !self.disabled.contains(&source.kind())
+            && !self.only_add_ons.contains(&source.kind())
             && !self.nobody_rates(source.kind())
     }
 
     /// Does Family mode leave out all this source has here? F-Droid and the repositories
     /// like it give no ages, and on a Linux no Android stands between an app and a child:
-    /// with an age chosen, none of them is known to be for it.
+    /// with an age chosen, none of them is known to be for it. FreeToGame gives none either,
+    /// on any system.
     fn nobody_rates(&self, kind: SourceKind) -> bool {
-        matches!(kind, SourceKind::FDroid | SourceKind::Repo)
-            && self.platform.runs_android()
-            && self.parental.family_mode
-            && self.parental.up_to_age.is_some()
+        let unrated = match kind {
+            SourceKind::FreeToGame => true,
+            SourceKind::FDroid | SourceKind::Repo => self.platform.runs_android(),
+            _ => false,
+        };
+        unrated && self.parental.family_mode && self.parental.up_to_age.is_some()
     }
 
     /// Is this source asked in a search? Those of this device; and, when everything is
@@ -899,12 +950,12 @@ impl Catalog {
     /// is more than a name to say it is the same app (`merge::surely_same`). Code
     /// hosts are not asked: anyone may call a project anything, and a search finds
     /// those. Each source is asked once for an app in a run, whatever it answers;
-    /// nothing for a website, a torrent or a list of the person's own.
+    /// nothing for a website, a torrent, a list of the person's own or a game of FreeToGame's.
     pub fn elsewhere(&self, app: &AppSummary) -> Vec<AppSummary> {
-        use SourceKind::{AddOns, Extensions, FlatpakStore, Gog, HuggingFace, Own, Steam, Torrent, Web};
+        use SourceKind::{AddOns, Extensions, FlatpakStore, FreeToGame, Gog, HuggingFace, Own, Steam, Torrent, Web};
         static ASKED: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
         // (An add-on or an AI model is on one site, and an app of its name is something else.)
-        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions, HuggingFace];
+        let apart = [Web, Torrent, Own, FlatpakStore, AddOns, Extensions, FreeToGame, HuggingFace];
         if apart.contains(&app.id.source) || app.name.trim().chars().count() < 2 {
             return Vec::new();
         }
@@ -1075,6 +1126,72 @@ impl Catalog {
             found
         } else {
             Vec::new()
+        }
+    }
+
+    /// The games other programs on this device installed (see [`crate::elsewhere`]), for
+    /// `games::joined`: none where the person switched [`SourceKind::Elsewhere`] off, or on a
+    /// device made up for a test, and made-up ones in the demo (whose pictures are shown to
+    /// others). It is no store that a search asks, so it is not among
+    /// [`Catalog::available_sources`] (see [`Catalog::sources_to_switch`]). Reads the disk each
+    /// time.
+    pub fn games_elsewhere(&self, places: &crate::elsewhere::Places) -> crate::elsewhere::Found {
+        let found = crate::elsewhere::Found::default;
+        match self.disabled.contains(&SourceKind::Elsewhere) {
+            true => found(),
+            false if self.made_up => {
+                crate::elsewhere::Found { copies: crate::demo::games::games_elsewhere(), ..found() }
+            }
+            false if self.platform.os != places.os => found(),
+            false => crate::elsewhere::look(places),
+        }
+    }
+
+    /// Does its own page say that this is for adults, or say nothing of it? `None` where that
+    /// did not answer now. For what an account owns, of which no list says it. Asks the source.
+    pub fn page_is_for_adults(&self, id: &AppId) -> Option<bool> {
+        match self.source(id.source).ok()?.summary(&id.key) {
+            Ok(app) => Some(app.adult || app.restricted),
+            Err(Error::NotFound(_)) => Some(true),
+            Err(_) => None,
+        }
+    }
+
+    /// Is all in it invented ([`Catalog::demo`])? Nothing of the person's own is shown then.
+    pub fn is_made_up(&self) -> bool {
+        self.made_up
+    }
+
+    /// Every source a client offers a switch for on this device: those a search asks
+    /// ([`Catalog::available_sources`]), the person's own console games, and on a computer the
+    /// games other launchers have, which are one source.
+    pub fn sources_to_switch(&self) -> Vec<SourceKind> {
+        let mut all = self.available_sources();
+        let elsewhere = crate::elsewhere::offered_on(self.platform.os).then_some(SourceKind::Elsewhere);
+        for kind in [SourceKind::Retro].into_iter().chain(elsewhere) {
+            if !all.contains(&kind) {
+                all.push(kind);
+            }
+        }
+        all
+    }
+
+    /// What this device has to play the person's own console games with
+    /// ([`retro::starts::Here::look`](crate::retro::starts::Here::look)); in the demo, what
+    /// the made-up device has. Reads the disk: not on the thread that draws.
+    pub fn players(&self, dirs: &crate::dirs::Dirs) -> crate::retro::starts::Here {
+        match self.made_up {
+            true => crate::retro::starts::Here::demo(),
+            false => crate::retro::starts::Here::look(dirs),
+        }
+    }
+
+    /// What is known of one of the person's own console games: its kind, maker, year and
+    /// players. The first of a system takes some milliseconds: not on the thread that draws.
+    pub fn facts_of(&self, game: &crate::retro::Found) -> Option<crate::retro::facts::Facts> {
+        match self.made_up {
+            true => crate::demo::games::facts_of(game),
+            false => crate::retro::facts::of_game(game),
         }
     }
 
@@ -1540,6 +1657,32 @@ impl Catalog {
         *theirs = crate::source::theirs::kept(&theirs, installed, marked);
     }
 
+    /// What the person's itch.io account owns, and how to ask for a game's files, which
+    /// itch.io lists for nobody else (`None` and nothing, signed out).
+    pub fn set_itch(&self, owned: Vec<crate::account::ItchGame>, files: Option<Arc<dyn crate::account::ItchFiles>>) {
+        *self.itch.write().unwrap() = crate::source::itch::Mine { owned, files };
+    }
+
+    /// How far a search of this source goes just now, for a client to say where it is not
+    /// everything the source has: at itch.io it is what the person owns.
+    pub fn searches(&self, kind: SourceKind) -> crate::source::Searches {
+        self.source(kind).map(|source| source.searches()).unwrap_or(crate::source::Searches::Everything)
+    }
+
+    /// Games people make today for an old console, given away by their makers, by the
+    /// console's key (see `retro::systems`): from the sources in use that list such.
+    pub fn console_games(&self, system: &str, limit: usize) -> Vec<AppSummary> {
+        let mut apps: Vec<AppSummary> =
+            self.sources_in_use().iter().flat_map(|source| source.console_games(system, limit)).collect();
+        self.look_up_ages(&mut apps);
+        apps.retain(|app| {
+            !app.restricted
+                && !(app.adult && (self.parental.family_mode || !self.parental.adult_on_home))
+                && !self.not_for_this_age(app)
+        });
+        apps
+    }
+
     /// From now on, answer as anybody with such a device would be answered: what is
     /// installed here is not told, and moves nothing up. For a client that hands its
     /// answers to others. What it asks is not the person's own wish either, so the last
@@ -2003,7 +2146,7 @@ impl Catalog {
                 None => evaluate(&info, platform),
             };
             if platform.linux.is_some() && verdict.usable() {
-                if let Some(why) = self.kept_from(came, info.format == Format::Apk) {
+                if let Some(why) = self.kept_from(came, is_androids(&info)) {
                     verdict = crate::compat::Verdict::no(why);
                 }
             }
@@ -2047,7 +2190,7 @@ impl Catalog {
         // build is the one that is known to work.
         // (And a Windows one, meant for a desk, before one made for a phone.)
         let borrowed = |o: &InstallOption| match o.plan.action {
-            plan::Action::AndroidApp => 2,
+            plan::Action::AndroidApp | plan::Action::GooglePlay | plan::Action::SetUpGooglePlay => 2,
             _ => i32::from(crate::compat::is_borrowed(&o.verdict)),
         };
         // (A code host's address for a file names the project it is of.)
@@ -2069,6 +2212,8 @@ impl Catalog {
             CameAs::Android(here) => letters(&o.asset.name) == letters(&here.file),
             _ => false,
         };
+        // (itch.io's are given the newest first, and their names need not say which that is.)
+        let in_order = |o: &InstallOption| crate::account::ItchDownload::read(&o.asset.url).is_some();
         options.sort_by(|a, b| {
             its_own(b)
                 .cmp(&its_own(a))
@@ -2079,7 +2224,10 @@ impl Catalog {
                 .then_with(|| (by_hand(a) && helper(a)).cmp(&(by_hand(b) && helper(b))))
                 .then_with(|| b.verdict.score.cmp(&a.verdict.score))
                 .then_with(|| test_build(a).cmp(&test_build(b)))
-                .then_with(|| a.asset.name.cmp(&b.asset.name))
+                .then_with(|| match in_order(a) && in_order(b) {
+                    true => std::cmp::Ordering::Equal,
+                    false => a.asset.name.cmp(&b.asset.name),
+                })
         });
         ResolvedRelease {
             version: release.version.clone(),
@@ -2401,14 +2549,17 @@ impl Catalog {
             | SourceKind::Amazon
             | SourceKind::Launchers
             | SourceKind::XboxCloud
+            | SourceKind::Itch
             | SourceKind::AddOns
             | SourceKind::Extensions
+            | SourceKind::FreeToGame
             | SourceKind::Server
             | SourceKind::HuggingFace
             | SourceKind::GooglePlay
             | SourceKind::Own
             | SourceKind::Repo
             | SourceKind::Retro
+            | SourceKind::Elsewhere
             | SourceKind::FlatpakStore
             | SourceKind::Scoop
             | SourceKind::AppImageHub
@@ -2636,7 +2787,8 @@ impl Catalog {
         const MOST: usize = 48;
         let having = self.sources.iter().filter(|source| {
             matches!(source.kind(), SourceKind::AddOns | SourceKind::Extensions)
-                && self.uses(source.as_ref())
+                && source.available_on(&self.platform)
+                && !self.disabled.contains(&source.kind())
                 && !source.made_at(game).is_some_and(|at| self.disabled.contains(&at))
         });
         let mut all = crate::addons::Community { apps: Vec::new(), whole: true, more: false };
@@ -2739,6 +2891,12 @@ impl Catalog {
     /// or there is no version for this system.
     pub fn needs(&self, id: &AppId) -> Option<crate::needs::Needs> {
         self.to_read(id.source).ok()?.needs(&id.key, self.platform.os)
+    }
+
+    /// What the app's store ticks off on its page besides what the summary says (see
+    /// [`crate::marks`]), for a page that is not made of [`Catalog::details`].
+    pub fn marks(&self, id: &AppId) -> Vec<crate::marks::Mark> {
+        self.to_read(id.source).map(|s| s.marks(&id.key)).unwrap_or_default()
     }
 
     /// Videos the source publishes for the app (Steam's trailers).
@@ -3033,18 +3191,19 @@ impl Catalog {
     fn read_page(&self, id: &AppId, installed: Option<&str>, on_device: bool, here_as: &AppId) -> Result<AppDetails> {
         // Something from another system's store, found because everything is shown:
         // its page says what it is and that it is not for this device.
-        let elsewhere = self
-            .sources
-            .iter()
-            .find(|s| s.kind() == id.source)
-            .filter(|s| self.show_everything && self.searched(s.as_ref()) && !s.available_on(&self.platform));
+        let elsewhere = self.sources.iter().find(|s| s.kind() == id.source).filter(|s| {
+            // (A Linux with an Android but no Google Play in it: its page says why.)
+            let no_play = id.source == SourceKind::GooglePlay && self.platform.why_no_google_play().is_some();
+            let shown = self.show_everything && self.searched(s.as_ref());
+            (shown || (no_play && !self.disabled.contains(&id.source))) && !s.available_on(&self.platform)
+        });
         if let Some(source) = elsewhere {
             let mut summary = source.summary(&id.key)?;
             self.name_as_listed(&mut summary);
             self.for_this_family(&summary, on_device)?;
             summary.install_label = Some(NOT_HERE.to_string());
             summary.rating = summary.rating.or_else(|| self.rating_for(&summary.id));
-            let reason = format!("{} is not available on {}", id.source.label(), self.platform.os_name);
+            let reason = self.why_unavailable(id.source);
             return Ok(AppDetails {
                 summary,
                 release: None,
@@ -3198,7 +3357,8 @@ impl Catalog {
         format: crate::asset::Format,
     ) -> Option<&'static str> {
         self.platform.linux.as_ref()?;
-        self.kept_from(&self.came_as(id, installed), format == crate::asset::Format::Apk)
+        let androids = format == crate::asset::Format::Apk || id.source == SourceKind::GooglePlay;
+        self.kept_from(&self.came_as(id, installed), androids)
     }
 
     /// What the app `id` came as, where it is here. (One that only the library has is
@@ -3395,6 +3555,10 @@ impl Catalog {
             // to compare with, and nothing here to update the game with.
             (Some(release), None) if id.source == SourceKind::Epic && release.version == "latest" => {
                 UpdateStatus::Unknown("Sign in to Epic to check this game for updates.".to_string())
+            }
+            // Nor itch.io.
+            (Some(release), None) if id.source == SourceKind::Itch && release.version == "latest" => {
+                UpdateStatus::Unknown("Sign in to itch.io to check this game for updates.".to_string())
             }
             (Some(release), None) if newer(&release) => {
                 let label = release.options.first().map(|o| o.label()).unwrap_or_default();
@@ -4098,6 +4262,16 @@ mod tests {
     use super::*;
     use crate::asset::Format;
     use crate::compat::Level;
+
+    impl Catalog {
+        /// A catalog of itch.io alone (see `source::itch`'s tests).
+        pub(crate) fn of_itch(http: Arc<dyn Http>, platform: Platform) -> Catalog {
+            let source = crate::source::itch::Itch::new(http.clone(), &platform);
+            let mut catalog = Catalog::with_sources(platform, http, Vec::new(), Index::default());
+            catalog.sources.push(Arc::new(source.for_account(catalog.itch.clone())));
+            catalog
+        }
+    }
 
     /// A source that answers a search after a while, with one app whose hits are
     /// final (a web app needs no further look).

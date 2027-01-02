@@ -151,6 +151,27 @@ fn client(server: &Server, token: Option<&str>) -> NetHttp {
 
 // ---- transport --------------------------------------------------------------------
 
+/// Where a bought file is, is told to whoever shows the account's key; the place itself is
+/// somebody else's, and is not shown it.
+#[test]
+fn an_accounts_key_goes_to_the_address_asked_and_not_to_where_it_leads() {
+    let elsewhere = Server::start(vec![("/file", Reply::json("the file"))]);
+    let server = Server::start(vec![
+        ("/download", Reply::status(302).with("Location", &elsewhere.url("/file"))),
+        ("/near", Reply::status(302).with("Location", "/other?a=1")),
+        ("/nowhere", Reply::json("{}")),
+        ("/refused", Reply::status(403)),
+    ]);
+    let http = client(&server, None);
+    let leads = |path: &str| http.signed_leads_to(&server.url(path), "Bearer made-up");
+    assert_eq!(leads("/download").unwrap(), elsewhere.url("/file"));
+    assert_eq!(leads("/near").unwrap(), server.url("/other?a=1"));
+    assert_eq!(server.requests()[0].1["authorization"], "Bearer made-up");
+    assert!(elsewhere.requests().is_empty());
+    assert!(leads("/nowhere").is_err());
+    assert!(matches!(leads("/refused"), Err(Error::Status { code: 403, .. })));
+}
+
 #[test]
 fn get_returns_the_body_and_identifies_itself() {
     let server = Server::start(vec![("/api/thing", Reply::json("{\"ok\":true}"))]);

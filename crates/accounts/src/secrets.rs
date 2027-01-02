@@ -102,10 +102,14 @@ pub const ITAD_KEY: &str = "isthereanydeal-api-key"; // (not shown)
 /// The sign-ins to the signed stores the person added, all under one name (see
 /// `store_account`).
 pub const ADDED_STORES: &str = "added-stores"; // (not shown)
-const STORES: [(&str, &str); 7] = [
+/// The key itch.io gave this app for the person's account, which lasts until they sign out or
+/// take it back on itch.io (see `itch_account`).
+pub const ITCH: &str = "itch"; // (not shown)
+const STORES: [(&str, &str); 8] = [
     (AMAZON, "Amazon Games sign-in"),         // (not shown)
     (EPIC, "Epic Games sign-in"),             // (not shown)
     (GOG, "GOG sign-in"),                     // (not shown)
+    (ITCH, "itch.io sign-in"),                // (not shown)
     (STEAM_KEY, "Steam Web API key"),         // (not shown)
     (STEAMGRIDDB_KEY, "SteamGridDB API key"), // (not shown)
     (ITAD_KEY, "IsThereAnyDeal API key"),     // (not shown)

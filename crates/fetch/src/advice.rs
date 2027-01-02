@@ -108,6 +108,7 @@ pub fn health(kind: SourceKind, warning: Option<&str>, dates: &[String], now_uni
             | S::Amazon
             | S::Launchers
             | S::XboxCloud
+            | S::FreeToGame
             | S::Steam
             | S::MicrosoftStore
             | S::MacAppStore
@@ -340,6 +341,24 @@ pub fn differs(chosen: &[Fact], chosen_app: &AppSummary, other: &[Fact], other_a
         }
     }
     said
+}
+
+/// Which of two sources has the newer version, by the app's own number on each side. None
+/// where one of them has no number ("latest", "nightly"): nothing says then which is newer.
+/// What only says how it was built or packed (`+git5`, `-1`) makes none newer.
+pub(crate) fn newer_of(one: &AppSummary, other: &AppSummary) -> Option<std::cmp::Ordering> {
+    let number = |app: &AppSummary| {
+        let version = upstream(app.version.as_deref()?, app.id.source);
+        let version = version.split('+').next().unwrap_or(version);
+        let plain = |text: &str| text.trim_start_matches(['v', 'V']).split('.').all(all_digits) && text.contains('.');
+        let packed = version.rsplit_once('-').filter(|(before, last)| plain(before) && all_digits(last));
+        Some(packed.map_or(version, |(before, _)| before).to_string())
+    };
+    crate::version::compare(&number(one)?, &number(other)?)
+}
+
+fn all_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// A version as its maker numbers it, without what a system's packaging adds: an

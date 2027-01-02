@@ -144,6 +144,14 @@ SOFTWARE.
   file made from it is under the same licence. Credited where Crumpet Market says an
   app works on phones.
 
+- **What is known of games for older consoles and computers** (`game-facts.bin`): from
+  [libretro-database](https://github.com/libretro/libretro-database), by the libretro
+  project and its contributors, under Creative Commons Attribution-ShareAlike 4.0
+  (https://creativecommons.org/licenses/by-sa/4.0/). Changed: cut down to each game's
+  name, kind, maker, year and number of players (and, for arcade and ScummVM games, the
+  short word its file goes by), with the kinds in fewer words, what several entries
+  disagree on left out, and compressed. The file made from it is under the same licence.
+
 - **Apps that can stand in for a well-known one** (`alternatives.json`): from
   [switching.software](https://switching.software), by its contributors, under Creative
   Commons Attribution-ShareAlike 4.0 (https://creativecommons.org/licenses/by-sa/4.0/), and
@@ -207,6 +215,12 @@ SOFTWARE.
 
 - **How well a game runs on Linux**, where Crumpet Market says so, is asked of
   [ProtonDB](https://www.protondb.com) each time, and credited where it is shown.
+
+- **Free-to-play games** listed by [FreeToGame](https://www.freetogame.com) come from its
+  list, fetched once a day: "Free for personal and commercial use; attribution to FreeToGame
+  required with an active hyperlink" (https://www.freetogame.com/api-doc, read 2026-12-29).
+  Each game's page and button lead to its page there. The pictures are shown from there; no
+  copy of the list or of a picture is in Crumpet Market.
 
 - **Trailers** are decoded by OpenH264 Video Codec provided by Cisco Systems, Inc.,
   which Crumpet Market fetches from Cisco when one first plays; Crumpet Market does not carry it.
