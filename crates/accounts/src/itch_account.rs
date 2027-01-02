@@ -245,7 +245,7 @@ fn come_back(stream: TcpStream, state: &str, done: &str, refused: &str) -> Optio
         Some(Came::Refused) => ("200 OK", refused), // (not shown)
         None => ("404 Not Found", ""),              // (not shown)
     };
-    let _ = handoff::reply(&mut out, status, &handoff::said(words));
+    let _ = handoff::reply(&mut out, status, &handoff::said(&Page::default(), words));
     came
 }
 
@@ -305,7 +305,7 @@ impl OnPhone {
         let asking = Asking::new(client, OUT_OF_BAND.to_string())?;
         let fits = |sent: &str| typed_code(sent).is_some();
         let link = Link { address: asking.address(), label: words.link, fits, not_it: words.not_it };
-        let page = Page { what: words.what, send: words.send, done: words.done, sealed: false };
+        let page = Page { what: words.what, send: words.send, done: words.done, ..Page::default() };
         Ok(OnPhone { asking, page: handoff::start_with_link_for(ip, page, link, open_for)? })
     }
 
