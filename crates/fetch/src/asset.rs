@@ -79,6 +79,9 @@ pub enum Format {
     BrewFormula,
     /// The files of a font, put among the person's own.
     Font,
+    /// A whole operating system with its installer, put beside the one in use (see
+    /// `crumpet_os`).
+    SystemImage,
     /// A newer version of an app that is on this Mac, as its maker signed it.
     MacUpdate,
     /// The same, where its maker wants the person to choose the step up (see
@@ -125,6 +128,7 @@ impl Format {
             Format::ScoopPackage => "Scoop package",
             Format::BrewFormula => "Homebrew package",
             Format::Font => "Font",
+            Format::SystemImage => "Operating system",
             Format::MacUpdate | Format::MacUpgrade => "Update from its maker",
         }
     }
@@ -147,6 +151,7 @@ impl Format {
             | Format::Click
             | Format::ServerApp
             | Format::BrewFormula
+            | Format::SystemImage
             | Format::FlathubApp => Os::Linux,
             Format::Dmg | Format::MacPkg | Format::MacUpdate | Format::MacUpgrade => Os::MacOs,
             Format::Ipa => Os::Ios,

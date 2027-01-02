@@ -832,7 +832,11 @@ fn execute_step(
             return Err(Error::DigestMismatch { expected: expected.to_string(), actual });
         }
     }
-    let dest = free_name(&folder, &safe_file_name(&asset.name));
+    let dest = match plan.action {
+        // (Found again by its name, and only the newest is kept: it is gigabytes.)
+        Action::NewSystem => crate::new_system::only_this(&folder, &staged, &safe_file_name(&asset.name)),
+        _ => free_name(&folder, &safe_file_name(&asset.name)),
+    };
     // Teacake may have a long way to go before it takes the file (see `sweep_parcels`).
     let _turn = (plan.action == Action::AndroidApp).then(|| crumpet_fetch::turn::Turn::wait(&dest));
     if let Err(e) = std::fs::rename(&staged, &dest) {
@@ -1098,6 +1102,15 @@ fn execute_step(
                 source: None,
             })
         }
+        // Nothing of it is installed yet: see `new_system`.
+        Action::NewSystem => Ok(Outcome {
+            message: format!("{verified}Press Continue to choose where it goes."),
+            file: None,
+            store_managed: false,
+            flatpak_app: None,
+            package: None,
+            source: None,
+        }),
         Action::ShowCommand
         | Action::RunCommand
         | Action::PlaceFont
@@ -1198,6 +1211,7 @@ fn parcel_folder(plan: &InstallPlan, dirs: &Dirs) -> PathBuf {
         Action::AndroidInstaller if cfg!(target_os = "android") => dirs.cache.join("apks"), // (not shown)
         Action::AiModel => dirs.cache.join("models"),                                       // (not shown)
         Action::AndroidApp => dirs.cache.join("apks"),                                      // (not shown)
+        Action::NewSystem => crate::new_system::folder(&dirs.cache),
         _ => dirs.downloads.clone(),
     }
 }

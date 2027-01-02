@@ -2,6 +2,7 @@
 
 *.png binary
 *.gz binary
+crates/fetch/tests/fixtures/crumpet-os/** -text
 
 # Written by tools, not by hand: left out of language statistics and folded in diffs.
 Cargo.lock linguist-generated

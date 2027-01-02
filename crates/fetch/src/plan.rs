@@ -92,6 +92,10 @@ pub enum Action {
     /// Put a downloaded AI model where the app that runs it keeps its own (see
     /// `install::model`).
     AiModel,
+    /// Fetch a whole operating system that goes beside this one. Installing it is asked for
+    /// by itself once it is here, with the person there to choose (see the installer's
+    /// `new_system`): nothing of it is done by an install.
+    NewSystem,
 }
 
 /// Which package manager installs a package file here, as the plan's command names it.
@@ -348,6 +352,11 @@ pub fn plan(asset: &Asset, info: &AssetInfo, p: &Platform) -> InstallPlan {
                 ],
                 command: None,
             };
+        }
+        Format::SystemImage => {
+            steps.push("You choose how much room it gets beside this system, whose files stay".to_string());
+            steps.push("It starts at the next restart. If that doesn't work, this system comes back".to_string());
+            (Action::NewSystem, "Install", None)
         }
         Format::AiModel | Format::NewerAiModel => {
             steps.push("Put it into Jan, a free and open app that runs AI models".to_string());
