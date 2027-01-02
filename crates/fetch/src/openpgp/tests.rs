@@ -121,17 +121,33 @@ fn a_key_that_only_lies_beside_the_main_key_does_not_sign() {
             .map(|n| u8::from_str_radix(&fingerprint(body).unwrap()[2 * n..2 * n + 2], 16).unwrap())
             .collect::<Vec<u8>>()
     };
-    assert!(vouched_for(&CRUMPET_OS_TEST_KEY, OWN, &signer(&own)).is_some());
-    assert!(vouched_for(&CRUMPET_OS_TEST_KEY, OTHER, &signer(&other)).is_none());
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, OWN, &signer(&own)).is_some());
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, OTHER, &signer(&other)).is_none());
     let main = own[0].2;
     let theirs = other.iter().skip_while(|(kind, ..)| *kind != 14).flat_map(|(_, _, whole)| whole.to_vec());
     let mixed = [main.to_vec(), theirs.collect()].concat();
-    assert!(vouched_for(&CRUMPET_OS_TEST_KEY, &mixed, &signer(&other)).is_none());
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, &mixed, &signer(&other)).is_none());
     // Nor is a word for one key taken for another's.
     let word = own.iter().rposition(|(kind, ..)| *kind == 2).unwrap();
     let their_key = other.iter().find(|(kind, ..)| *kind == 14).unwrap().2;
     let swapped = [main, their_key, own[word].2].concat();
-    assert!(vouched_for(&CRUMPET_OS_TEST_KEY, &swapped, &signer(&other)).is_none());
+    assert!(vouched_for(0, &CRUMPET_OS_TEST_KEY, &swapped, &signer(&other)).is_none());
+}
+
+/// A main key can give its word for a year. This one did on 2027-01-01.
+#[test]
+fn a_word_for_a_while_holds_no_longer() {
+    const MAIN: Key = Key {
+        fingerprint: "3AFBFA46362328E7BF7CC3305A6BAD195EDF2CDB",
+        body: "BGs27IAWCSsGAQQB2kcPAQEHQC1uQpxXtsPnBegjxflIrF7sfu+o3y6sag0TNE+J86Oh",
+    };
+    const ONE: &[u8] = os!("runs-out.gpg");
+    let (given, year) = (1_798_761_600, 365 * 24 * 60 * 60);
+    assert_eq!(check_vouched_at(given + year - 1, &MAIN, LIST, ONE), Said::Signed);
+    assert_eq!(check_vouched_at(given + year, &MAIN, LIST, ONE), Said::Nothing);
+    // (Made at 10, and good for 5 from then on: the word itself, without its key.)
+    let word = [5, 2, 0, 0, 0, 10, 5, 3, 0, 0, 0, 5];
+    assert!(!over(14, &[4, 0, 0, 0, 0], &word) && over(15, &[4, 0, 0, 0, 0], &word));
 }
 
 /// The key that is in the program is the one in Crumpet OS's repository.

@@ -302,10 +302,7 @@ impl Source for Recipes {
 
     fn summary(&self, key: &str) -> Result<AppSummary> {
         if let Some(offer) = self.offers_crumpet_os(key) {
-            return offer.summary().ok_or_else(|| {
-                let why = offer.images().err().unwrap_or(crate::crumpet_os::NotYet::NoRelease);
-                Error::NotFound(why.why().to_string())
-            });
+            return offer.summary().ok_or_else(|| offer.missing());
         }
         Ok(self.summary_of(&self.find(key)?))
     }

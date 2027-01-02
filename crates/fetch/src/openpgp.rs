@@ -6,12 +6,13 @@
 //!
 //! Crumpet OS signs another way ([`check_vouched`]): with an Ed25519 key that may be
 //! replaced, which comes along in the signature, with the word of a main key for it. Only
-//! that main key is known here.
+//! that main key is known here. Where it gave its word for a while only, that while is kept to.
 //!
 //! Nothing here fetches a key or trusts one it was handed: the keys are in the program
 //! (see `official`), each with the fingerprint its maker publishes.
-//! [A key's expiry and its being withdrawn are not looked at: a key that is replaced is
-//! replaced here too, by an update. A signature says nothing about how old a list is.]
+//! [Of a key known here, its expiry and its being withdrawn are not looked at: one that is
+//! replaced is replaced here too, by an update. That a main key took its word for another
+//! back is not seen either. A signature says nothing about how old a list is.]
 
 /// A key, as its maker publishes it.
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +196,12 @@ fn issuer(signed: &[u8]) -> Option<&[u8]> {
 /// `main` vouches for? The key and that word for it come along in the signature, as
 /// GnuPG's `--include-key-block` puts them there.
 pub fn check_vouched(main: &Key, file: &[u8], signature: &[u8]) -> Said {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |now| now.as_secs());
+    check_vouched_at(now, main, file, signature)
+}
+
+/// The same at a given time, in seconds since 1970.
+fn check_vouched_at(now: u64, main: &Key, file: &[u8], signature: &[u8]) -> Said {
     let mut said = Said::Nothing;
     let mut rest = signature;
     while let Some((kind, body, after)) = packet(rest) {
@@ -203,7 +210,7 @@ pub fn check_vouched(main: &Key, file: &[u8], signature: &[u8]) -> Said {
         let Some(parts) = (kind == 2).then(|| parts(body)).flatten().filter(|parts| parts.kind == 0) else { continue };
         let Some(along) = said_as(parts.beside, 38).or_else(|| said_as(parts.signed, 38)) else { continue };
         let Some(by) = issuer(parts.signed) else { continue };
-        let Some(signer) = vouched_for(main, along.get(1..).unwrap_or_default(), by) else { continue };
+        let Some(signer) = vouched_for(now, main, along.get(1..).unwrap_or_default(), by) else { continue };
         if edwards(&signer, &[file], &parts) {
             return Said::Signed;
         }
@@ -214,7 +221,7 @@ pub fn check_vouched(main: &Key, file: &[u8], signature: &[u8]) -> Said {
 
 /// The body of the key with the fingerprint `by`, out of the packets `along`, if `main` says
 /// there that it may sign for it.
-fn vouched_for(main: &Key, mut along: &[u8], by: &[u8]) -> Option<Vec<u8>> {
+fn vouched_for(now: u64, main: &Key, mut along: &[u8], by: &[u8]) -> Option<Vec<u8>> {
     let known = crate::b64::decode(main.body).filter(|body| fingerprint(body).as_deref() == Some(main.fingerprint))?;
     let mut signer: Option<&[u8]> = None;
     while let Some((kind, body, after)) = packet(along) {
@@ -227,7 +234,11 @@ fn vouched_for(main: &Key, mut along: &[u8], by: &[u8]) -> Option<Vec<u8>> {
                 // 2 is signing.)
                 let to_sign = said_as(parts.signed, 27).and_then(|uses| uses.first()).is_some_and(|uses| uses & 2 != 0);
                 let (one, other) = (as_signed(&known)?, as_signed(signer)?);
-                if parts.kind == 24 && to_sign && edwards(&known, &[&one, &other], &parts) {
+                if parts.kind == 24
+                    && to_sign
+                    && !over(now, signer, parts.signed)
+                    && edwards(&known, &[&one, &other], &parts)
+                {
                     return Some(signer.to_vec());
                 }
             }
@@ -235,6 +246,17 @@ fn vouched_for(main: &Key, mut along: &[u8], by: &[u8]) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+/// Has the word given for the key `of` run out? That word may hold for a while (3), and the
+/// key as well (9), each in seconds from when it was made, where none or 0 is for good.
+fn over(now: u64, of: &[u8], word: &[u8]) -> bool {
+    let number = |bytes: &[u8]| bytes.iter().take(4).fold(0u64, |n, byte| n << 8 | u64::from(*byte));
+    let ran_out = |made: u64, after: u8| match said_as(word, after).map(number) {
+        None | Some(0) => false,
+        Some(seconds) => now >= made + seconds,
+    };
+    ran_out(said_as(word, 2).map_or(0, number), 3) || ran_out(of.get(1..).map_or(0, number), 9)
 }
 
 /// A key as it goes into a signature over it, and into its fingerprint.

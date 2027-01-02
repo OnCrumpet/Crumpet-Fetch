@@ -41,15 +41,31 @@ pub fn fetched(cache: &Path, image: &Image) -> Option<PathBuf> {
     std::fs::metadata(&file).is_ok_and(|meta| meta.is_file() && meta.len() == image.bytes).then_some(file)
 }
 
-/// Throws away what else is in its folder, and says where the file that was just fetched
-/// (`staged`) goes.
-pub(crate) fn only_this(folder: &Path, staged: &Path, name: &str) -> PathBuf {
-    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        if entry.path() != staged && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+/// Keeps the file that was just fetched (`staged`) as `dest`, and no other.
+pub(crate) fn keep(cache: &Path, staged: &Path, dest: &Path) -> std::io::Result<()> {
+    std::fs::rename(staged, dest)?;
+    empty(cache, Some(dest));
+    Ok(())
+}
+
+/// Throws the file that was kept away, and what was there of another: it is gigabytes, and of
+/// no use once Crumpet OS was removed.
+pub fn forget(cache: &Path) {
+    empty(cache, None);
+}
+
+fn empty(cache: &Path, but: Option<&Path>) {
+    let folder = folder(cache);
+    for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // (What is being fetched just now, also by another Crumpet app, is somebody's,
+        // with its `.part`, and the lock that says so.)
+        let fetched = name.split_once(".download").map(|(name, _)| folder.join(format!("{name}.download")));
+        let coming = fetched.is_some_and(|file| crumpet_fetch::http::being_fetched(&file));
+        if !coming && but != Some(&entry.path()) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
-    folder.join(name)
 }
 
 /// The way to the installer on this computer, or a made-up one.
@@ -71,10 +87,18 @@ struct MadeUp {
 impl Installer {
     pub fn here() -> Installer {
         // (In mounts of its own, which are seen nowhere else and go when it ends.)
-        let with = ["pkexec", "unshare", "--mount", "--propagation", "private", "sh"]; // (not shown)
+        let in_its_own = ["unshare", "--mount", "--propagation", "private", "sh"]; // (not shown)
+        let mut with = vec!["pkexec"]; // (not shown)
+                                       // (What systemd counts among a person's own programs it ends when they log out, also
+                                       // where it runs as root.)
+        if Path::new("/run/systemd/system").is_dir() {
+            with.extend(["systemd-run", "--scope", "--quiet", "--collect", "--slice=system.slice"]);
+            // (not shown)
+        }
+        with.extend(in_its_own);
         Installer {
             state_in: STATE_IN.into(),
-            with: with.map(str::to_string).to_vec(),
+            with: with.into_iter().map(str::to_string).collect(),
             before: String::new(),
             made_up: None,
         }
@@ -138,7 +162,13 @@ impl Installer {
                     }
                 }
                 Heard { ready: true, .. } => return Ok(session),
-                Heard { failed: Some(why), .. } => return Err(not_opened(&why)),
+                Heard { failed: Some(why), .. } => {
+                    // (It is asked to be downloaded again, which one that is there is not.)
+                    if why == "differs" {
+                        let _ = std::fs::remove_file(file);
+                    }
+                    return Err(not_opened(&why));
+                }
                 _ => {}
             }
         }
@@ -439,11 +469,18 @@ impl Look {
 
     /// Why there is no way, where there is none.
     pub fn why_none(&self) -> &'static str {
-        let shrink = self.disks.iter().find_map(|disk| disk.running.shrink.as_ref());
-        match shrink.map(|shrink| shrink.why.as_str()) {
-            Some("room" | "") => "This system needs too much of its disk itself to leave room for Crumpet OS.",
-            Some("several") => "This system's files are on several disks, so it can't be made smaller while it runs.",
-            Some("kind") => "This system can't be made smaller while it runs: only one on Btrfs can.",
+        let of = |disk: &Disk| Some((disk.beside.clone(), disk.running.shrink.as_ref()?.why.clone()));
+        let of = self.disks.iter().find_map(of);
+        match of.as_ref().map(|(beside, shrink)| (beside.as_str(), shrink.as_str())) {
+            // (Left from an installation that broke off, RAID, or nothing it can tell apart.)
+            Some((beside, _)) if !matches!(beside, "" | "room") => {
+                "Crumpet OS can't tell where it may go on this system's disk. It can be installed from a USB stick."
+            }
+            Some((_, "room" | "")) => "This system needs too much of its disk itself to leave room for Crumpet OS.",
+            Some((_, "several")) => {
+                "This system's files are on several disks, so it can't be made smaller while it runs."
+            }
+            Some((_, "kind")) => "This system can't be made smaller while it runs: only one on Btrfs can.",
             _ => "None of this computer's disks has room for Crumpet OS.",
         }
     }
@@ -634,7 +671,7 @@ pub fn says(doing: Doing, end: &End) -> (&'static str, &'static str) {
             "If something doesn't work there, turn the computer off and on, and this system is back.",
         ),
         (End::Failed { why, .. }, _) => match why.as_str() {
-            "shrink" => (
+            "shrink" if doing == Doing::Install => (
                 "This system couldn't be made smaller.",
                 "Nothing of it is lost. Some of its room may belong to no partition now.",
             ),
@@ -643,6 +680,7 @@ pub fn says(doing: Doing, end: &End) -> (&'static str, &'static str) {
                 ("Something on the disk is different now.", "Nothing was written. Look again and choose once more.")
             }
             _ if doing == Doing::Back => ("Crumpet OS couldn't be removed.", "This system starts as before."),
+            _ if doing == Doing::Next => ("Crumpet OS can't be started from here.", "This system starts as before."),
             _ => ("Crumpet OS wasn't installed.", "This system starts as before, and its files are there."),
         },
     }

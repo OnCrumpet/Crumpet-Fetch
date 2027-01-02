@@ -11,7 +11,7 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 packed=$1 unpacked=$2 sum=$3
 : "${state_in:=/run/crumpet-new-system}" "${room:=/var/tmp}"
-place='' disk='' working='' telling=''
+place='' disk='' working='' telling='' summing=''
 
 say() { printf '%s\n' "$1"; }
 fail() { say "{\"failed\":\"$1\"}"; exit 1; }
@@ -19,6 +19,7 @@ leave() {
   [ -z "$telling" ] || kill "$telling" 2>/dev/null
   # (The last of a row of programs: the others end with it.)
   [ -z "$working" ] || kill "$working" 2>/dev/null
+  [ -z "$summing" ] || kill "$summing" 2>/dev/null
   [ -z "$disk" ] || losetup --detach "$disk" 2>/dev/null
   # (Three files that this put there, and the folder it made for them.)
   [ -z "$place" ] || {
@@ -33,13 +34,20 @@ trap 'exit 1' HUP INT TERM PIPE
 umask 022
 mkdir -p "$state_in" || fail room
 exec 9> "$state_in/lock" || fail room
-flock --nonblock 9 || fail busy
+# (The store asks whether it is held, for an instant. No helper below gets it: one that
+# outlived this would keep it.)
+flock --timeout 2 9 || fail busy
+# One that was ended by force did not say so, and would seem to go on now that this is held.
+case $(cat "$state_in/state" 2>/dev/null) in
+  '' | *'"ended"'*) ;;
+  *) printf '{"ended":-1}\n' >> "$state_in/state" ;;
+esac
 
 # What is in the file runs as root. So it is unpacked where only root can write, and looked at there.
 umask 077
 place=$(mktemp -d "$room/crumpet-new-system.XXXXXX") || fail room
 mkfifo "$place/passing" || fail room
-sha256sum < "$place/passing" > "$place/sum" &
+sha256sum < "$place/passing" > "$place/sum" 9>&- &
 summing=$!
 me=$$
 (
@@ -49,17 +57,19 @@ me=$$
     # (Nobody listens any more: the store was closed, or the person went away.)
     say "{\"unpacked\":$(stat -c %s "$place/system" 2>/dev/null || echo 0)}" 2>/dev/null || { kill "$me"; exit; }
   done
-) &
+) 9>&- &
 telling=$!
-xz --decompress --stdout -- "$packed" 2>/dev/null | head -c $((unpacked + 1)) | tee "$place/passing" > "$place/system" 2>/dev/null &
+xz --decompress --stdout -- "$packed" 2>/dev/null 9>&- | head -c $((unpacked + 1)) 9>&- |
+  tee "$place/passing" > "$place/system" 2>/dev/null 9>&- &
 working=$!
 wait "$working" || { working=''; fail room; }
 working=''
 wait "$summing"
+summing=''
 kill "$telling" 2>/dev/null
 telling=''
 found=$(cat "$place/sum")
-[ "${found%% *}" = "$sum" ] || fail differs
+[ "${found%% *}" = "$sum" ] && [ "$(stat -c %s "$place/system")" = "$unpacked" ] || fail differs
 
 disk=$(losetup --find --show --partscan --read-only "$place/system") || fail open
 # (It stays as long as it is used, and nothing is left if this is ended in whatever way.)
@@ -80,9 +90,12 @@ fi
 ask() { # REQUEST [PROGRAM ...]
   request=$1
   shift
-  # (Without the last, systemd's programs do nothing in there, such as waiting for udev.)
-  printf '%s\n' "$request" | "$@" chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 SYSTEMD_IGNORE_CHROOT=1 \
-    /usr/lib/crumpet-os/installer
+  # (The installer ends a helper of its own with a signal, which would not be heard if it
+  # was ignored here. Without SYSTEMD_IGNORE_CHROOT, systemd's programs do nothing in there.)
+  printf '%s\n' "$request" | (
+    trap - TERM
+    "$@" chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 SYSTEMD_IGNORE_CHROOT=1 /usr/lib/crumpet-os/installer
+  )
 }
 
 say '{"ready":true}'

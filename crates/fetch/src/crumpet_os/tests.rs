@@ -25,6 +25,8 @@ fn an_image() -> Image {
 #[derive(Default)]
 struct Web {
     leads_to: Option<&'static str>,
+    /// The connection is gone.
+    away: std::sync::atomic::AtomicBool,
     files: HashMap<String, Vec<u8>>,
     asked: Mutex<usize>,
 }
@@ -36,7 +38,11 @@ impl Http for Web {
     fn lands_at(&self, url: &str) -> Result<String> {
         assert_eq!(url, "https://github.com/OnCrumpet/Crumpet-OS/releases/latest");
         *self.asked.lock().unwrap() += 1;
-        self.leads_to.map(str::to_string).ok_or_else(|| Error::Network("No connection to github.com.".into()))
+        let there = !self.away.load(std::sync::atomic::Ordering::Relaxed);
+        self.leads_to
+            .filter(|_| there)
+            .map(str::to_string)
+            .ok_or_else(|| Error::Network("No connection to github.com.".into()))
     }
     fn get_if_changed(
         &self,
@@ -146,6 +152,22 @@ fn the_newest_release_is_asked_for_once_an_hour_and_again_after_no_connection() 
     assert_eq!(*gone.asked.lock().unwrap(), 2);
 }
 
+/// What was fetched can still be opened by somebody who is offline an hour later.
+#[test]
+fn without_a_connection_what_was_known_stays() {
+    let web = Arc::new(published());
+    let offer = Offer::new(web.clone(), &linux());
+    let known: Arc<[Image]> = vec![an_image()].into();
+    *offer.newest.lock().unwrap() = Some((Instant::now() - KNOWN_FOR, Ok(known.clone())));
+    web.away.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(offer.images(), Ok(known.clone()));
+    assert_eq!(*web.asked.lock().unwrap(), 1);
+    // (What there is now is no release of this maker's: that counts.)
+    *offer.newest.lock().unwrap() = Some((Instant::now() - KNOWN_FOR, Ok(known)));
+    web.away.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(offer.images(), Err(NotYet::NotSigned));
+}
+
 fn why(change: impl Fn(&mut Ground)) -> String {
     let mut image = an_image();
     (image.bytes, image.unpacked) = (2_400_000_000, 8_600_000_000);
@@ -157,8 +179,11 @@ fn why(change: impl Fn(&mut Ground)) -> String {
 #[test]
 fn what_is_in_the_way_is_said() {
     assert_eq!(why(|_| {}), "");
-    // (Its installer also removes it, and then there need be no room for another.)
-    assert_eq!(why(|g| (g.there, g.files_on, g.free) = (true, "ext4".into(), Some(20 << 30))), "");
+    // (Its installer also removes it: what only a new one needs is not in the way of that.)
+    let there = |g: &mut Ground| (g.there, g.files_on, g.free) = (true, "ext4".into(), Some(10 << 30));
+    assert_eq!(why(there), "");
+    assert_eq!(why(|g| (g.there, g.secure_boot, g.memory) = (true, true, Some(1 << 30))), "");
+    assert!(why(|g| (g.there, g.free) = (true, Some(5 << 30))).contains("10 GB of free space while"));
     assert!(why(|g| g.uefi = false).contains("needs UEFI"));
     assert!(why(|g| g.secure_boot = true).contains("Secure Boot is on"));
     assert!(why(|g| g.memory = Some(2 << 30)).contains("4 GB of memory"));
@@ -250,4 +275,54 @@ fn the_demo_has_its_page_and_hides_nothing_without_a_reason() {
     assert_eq!(newest.options[0].plan.action, crate::plan::Action::NewSystem);
     // The one for a desk first, on a desk.
     assert!(newest.options[0].asset.name.contains("desk"));
+}
+
+/// What a client is told of it: through the catalog, as a page asks.
+#[test]
+fn what_is_in_the_way_hides_its_files_and_is_the_reason_on_its_page() {
+    let id = crate::model::AppId::parse("recipe:crumpet-os").unwrap();
+    let page = |platform: Platform, change: &dyn Fn(&mut Ground)| {
+        let mut ground = Ground::made_up();
+        change(&mut ground);
+        let images = [Edition::Tv, Edition::Desk, Edition::Phone].map(|edition| Image {
+            edition,
+            file: format!("install-{edition:?}.raw.xz"),
+            ..an_image()
+        });
+        let http = Arc::new(Web::default());
+        let offer = Arc::new(Offer::made_up(http.clone(), &platform, images.to_vec(), ground));
+        crate::Catalog::of_crumpet_os(platform, http, offer).details(&id).unwrap()
+    };
+    let names = |page: &crate::model::AppDetails| -> Vec<String> {
+        page.release.as_ref().unwrap().options.iter().map(|option| option.asset.name.clone()).collect()
+    };
+    let fine = page(linux(), &|_| {});
+    assert_eq!(names(&fine), ["install-Desk.raw.xz", "install-Tv.raw.xz"]);
+    assert_eq!(fine.unavailable_reason, None);
+    let tv = Platform { form_factor: FormFactor::Tv, ..linux() };
+    assert_eq!(names(&page(tv.clone(), &|_| {})), ["install-Tv.raw.xz", "install-Desk.raw.xz"]);
+    for platform in [linux(), tv] {
+        let secure = page(platform, &|ground| ground.secure_boot = true);
+        assert!(names(&secure).is_empty());
+        assert!(secure.unavailable_reason.unwrap().starts_with("Secure Boot is on"));
+        let hidden = secure.release.unwrap().hidden;
+        assert!(hidden.len() == 3 && hidden.iter().all(|file| !file.reason.is_empty()));
+    }
+    let there = page(linux(), &|ground| (ground.there, ground.secure_boot) = (true, true));
+    let note = there.release.unwrap().options[0].verdict.note.clone();
+    assert_eq!(note.as_deref(), Some(IT_IS_THERE));
+}
+
+/// Not "there is no such app": its page says what is the matter, and can be tried again.
+#[test]
+fn a_page_that_cannot_be_shown_says_what_is_the_matter() {
+    let id = crate::model::AppId::parse("recipe:crumpet-os").unwrap();
+    let said = |web: Web| {
+        let http = Arc::new(web);
+        let offer = Arc::new(Offer::new(http.clone(), &linux()));
+        crate::Catalog::of_crumpet_os(linux(), http, offer).details(&id).unwrap_err()
+    };
+    assert!(matches!(said(Web::default()), Error::Network(why) if why.contains("github.com")));
+    // (Signed with the key for tests, which the program does not go by.)
+    assert_eq!(said(published()).to_string(), NotYet::NotSigned.why());
 }
