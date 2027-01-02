@@ -317,6 +317,7 @@ mod script {
         drop(session);
         let working = State::Working { doing: Doing::Next, at: At::Working, percent: 0 };
         trial.until(&|| trial.installer.state() == Some(working.clone()));
+        trial.until(&|| trial.read("asked").contains("next"));
         // Neither Ctrl-C, nor the end of a terminal, nor being asked to end stops it.
         // SAFETY: signals to programs this test started.
         unsafe {
