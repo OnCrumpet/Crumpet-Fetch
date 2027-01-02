@@ -1,0 +1,335 @@
+use super::*;
+use crumpet_fetch::crumpet_os::{Edition, Needs};
+use crumpet_fetch::platform::Arch;
+
+fn shrink(why: &str) -> serde_json::Value {
+    serde_json::json!({ "why": why, "least": 33 * GB + 1, "most": 200 * GB + 5, "encrypted": true, "files": "btrfs" })
+}
+
+/// The disk a Linux runs from, as the installer says it.
+fn its_own() -> serde_json::Value {
+    serde_json::json!({ "id": "/dev/sda", "seen": "abc", "name": "Made Up 512", "size": 512 * GB, "has": ["Linux"],
+        "parts": [{ "uuid": "1" }], "why": "used", "beside": "room", "free": 1_000_000, "other": false,
+        "running": { "name": "Fedora Linux 45", "back": 0, "shrink": shrink("") } })
+}
+
+fn look(disks: &[serde_json::Value]) -> Look {
+    serde_json::from_value(serde_json::json!({ "secure_boot": false, "version": "2027.02.01", "disks": disks }))
+        .unwrap()
+}
+
+fn changed(mut disk: serde_json::Value, with: serde_json::Value) -> serde_json::Value {
+    with.as_object().unwrap().iter().for_each(|(key, value)| disk[key] = value.clone());
+    disk
+}
+
+#[test]
+fn the_system_in_use_can_get_smaller_by_whole_gigabytes_within_what_the_installer_says() {
+    let ways = look(&[its_own()]).ways();
+    let [Way { how: How::Smaller { least: 34, most: 200, suggested: 100, encrypted: true, system }, .. }] = &ways[..]
+    else {
+        panic!("{ways:?}")
+    };
+    assert_eq!(system, "Fedora Linux 45");
+}
+
+/// A disk is taken as a whole only if nothing at all is on it.
+#[test]
+fn a_disk_with_something_on_it_is_never_offered_as_a_whole() {
+    let bare = serde_json::json!({ "id": "/dev/sdb", "why": "", "beside": "", "has": [], "parts": [], "other": false,
+        "free": 900 * GB, "running": {} });
+    assert_eq!(look(std::slice::from_ref(&bare)).ways()[0].how, How::Empty);
+    let some = [
+        serde_json::json!({ "has": ["Windows"] }),
+        serde_json::json!({ "parts": [{}] }),
+        serde_json::json!({ "other": true }),
+    ];
+    for with in some {
+        let ways = look(&[changed(bare.clone(), with.clone())]).ways();
+        assert!(ways.iter().all(|way| way.how != How::Empty), "{with}");
+    }
+    for why in ["outside", "locked", "small", "raid", "elsewhere", "something new"] {
+        assert!(look(&[changed(bare.clone(), serde_json::json!({ "why": why }))]).ways().is_empty(), "{why}");
+    }
+    // An empty one comes before taking room away from the system in use.
+    let both = look(&[its_own(), bare]).ways();
+    assert_eq!((both.len(), &both[0].how), (2, &How::Empty));
+}
+
+#[test]
+fn where_there_is_no_way_the_reason_is_said() {
+    let with = |why: &str, beside: &str| {
+        let running = serde_json::json!({ "name": "x", "back": 0, "shrink": shrink(why) });
+        look(&[changed(its_own(), serde_json::json!({ "running": running, "beside": beside }))])
+    };
+    for (why, says) in [("kind", "Btrfs"), ("several", "several disks"), ("room", "too much of its disk")] {
+        let look = with(why, "room");
+        assert!(look.ways().is_empty() && look.why_none().contains(says), "{why}");
+    }
+    assert!(with("", "unclear").ways().is_empty());
+    // With room beside it, it need not get smaller.
+    let free = with("kind", "").ways();
+    assert!(matches!(free[..], [Way { how: How::Room { .. }, .. }]), "{free:?}");
+}
+
+#[test]
+fn one_that_is_there_can_be_started_again_or_taken_away_and_not_installed_twice() {
+    let running = serde_json::json!({ "name": "x", "back": 90 * GB, "shrink": shrink("") });
+    let look = look(&[changed(its_own(), serde_json::json!({ "has": ["Linux", "Crumpet OS"], "running": running }))]);
+    assert!(look.ways().is_empty());
+    let there = look.there().unwrap();
+    assert_eq!(there.back, 90);
+    let back = Work::Back(there.clone()).request();
+    assert_eq!(back, serde_json::json!({ "do": "back", "disk": "/dev/sda", "seen": "abc" }));
+    assert_eq!(Work::Next(there).request()["do"], "next");
+}
+
+fn installing(way: Way, smaller: u64, language: &str, passphrase: &str) -> serde_json::Value {
+    Work::Install { way, smaller, language: language.into(), passphrase: passphrase.into() }.request()
+}
+
+#[test]
+fn what_is_asked_for_is_what_was_chosen_and_starts_once() {
+    let way = look(&[its_own()]).ways().remove(0);
+    let asked = installing(way.clone(), 64, "pt-BR", "");
+    let expected = serde_json::json!({ "do": "put", "disk": "/dev/sda", "seen": "abc", "how": "beside", "first": "once",
+        "shrink": 64 * GB, "language": "pt" });
+    assert_eq!(asked, expected);
+    // Never more or less than it said, whatever a client sends.
+    assert_eq!(installing(way.clone(), 5000, "en", "")["shrink"], 200 * GB);
+    assert_eq!(installing(way.clone(), 0, "en", "")["shrink"], 34 * GB);
+    assert!(installing(way.clone(), 64, "nl", "").get("language").is_none());
+    assert_eq!(installing(way.clone(), 64, "en", "a b\"c")["passphrase"], "a b\"c");
+    let empty = installing(Way { how: How::Empty, ..way.clone() }, 64, "en", "");
+    assert!(empty["how"] == "whole" && empty["first"] == "once" && empty.get("shrink").is_none());
+    let room = installing(Way { how: How::Room { free: 50 }, ..way }, 64, "en", "");
+    assert!(room["how"] == "beside" && room.get("shrink").is_none());
+}
+
+#[test]
+fn a_passphrase_has_what_every_keyboard_has() {
+    assert_eq!(passphrase_wrong(""), None);
+    assert_eq!(passphrase_wrong("correct horse ~1"), None);
+    for wrong in ["short", "Straßenbahn", "two\nlines of it", &"a".repeat(257)] {
+        assert!(passphrase_wrong(wrong).is_some(), "{wrong}");
+    }
+}
+
+#[test]
+fn how_far_it_is_is_read_back_and_an_end_without_a_word_is_a_failure() {
+    let begun = "{\"doing\":\"put\"}\n{\"at\":\"shrinking\",\"percent\":4}\n{\"at\":\"writing\",\"percent\":10}\n{\"percent\":41}\n";
+    let working = State::Working { doing: Doing::Install, at: At::Writing, percent: 41 };
+    assert_eq!(read_state(begun, true), Some(working.clone()));
+    // (Half a line: it is being written just now.)
+    assert_eq!(read_state(&format!("{begun}{{\"perc"), true), Some(working));
+    let end = |text: &str, held| match read_state(text, held) {
+        Some(State::Ended { end, .. }) => end,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(end(begun, false), End::Failed { why: String::new(), detail: String::new() });
+    let done = format!("{begun}{{\"done\":true,\"notes\":[\"order\"]}}\n{{\"ended\":0}}\n");
+    // (Held still by a store that has the installer open.)
+    let notes = vec!["order".to_string()];
+    assert_eq!(end(&done, true), End::Done { notes: notes.clone() });
+    assert!(says(Doing::Install, &End::Done { notes }).1.contains("start menu"));
+    let failed = format!("{begun}{{\"failed\":\"shrink\",\"detail\":\"x\"}}\n{{\"ended\":1}}\n");
+    assert_eq!(end(&failed, false), End::Failed { why: "shrink".into(), detail: "x".into() });
+    assert_eq!(read_state("", false), None);
+}
+
+#[test]
+fn only_the_newest_file_is_kept() {
+    let cache = std::env::temp_dir().join(format!("crumpet-new-system-kept-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let folder = folder(&cache);
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in ["install-old.raw.xz", ".install-new.raw.xz.abc.download"] {
+        std::fs::write(folder.join(file), b"12345").unwrap();
+    }
+    let staged = folder.join(".install-new.raw.xz.abc.download");
+    let dest = only_this(&folder, &staged, "install-new.raw.xz");
+    std::fs::rename(&staged, &dest).unwrap();
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    let image = Image { file: "install-new.raw.xz".into(), bytes: 5, ..an_image() };
+    assert_eq!(fetched(&cache, &image), Some(dest));
+    assert_eq!(fetched(&cache, &Image { bytes: 6, ..image }), None);
+    std::fs::remove_dir_all(&cache).unwrap();
+}
+
+fn an_image() -> Image {
+    Image {
+        version: "1".into(),
+        file: "install-x.raw.xz".into(),
+        url: String::new(),
+        edition: Edition::Desk,
+        arch: Arch::X86_64,
+        bytes: 0,
+        unpacked: 0,
+        sha256: String::new(),
+        unpacked_sha256: String::new(),
+        needs: Needs { uefi: true, secure_boot: false, memory: 0, beside: 0 },
+    }
+}
+
+/// The script itself, with stand-ins for what only root can do and for the installer.
+#[cfg(target_os = "linux")]
+mod script {
+    use super::*;
+    use std::time::Instant;
+
+    struct Trial {
+        folder: PathBuf,
+        installer: Installer,
+        image: Image,
+    }
+
+    impl Drop for Trial {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    impl Trial {
+        fn new(name: &str) -> Trial {
+            let folder = std::env::temp_dir().join(format!("crumpet-new-system-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&folder);
+            std::fs::create_dir_all(folder.join("room")).unwrap();
+            let bytes: Vec<u8> = (0..3_000_000u32).flat_map(u32::to_le_bytes).collect();
+            let file = folder.join("system");
+            std::fs::write(&file, &bytes).unwrap();
+            assert!(Command::new("xz").arg("-0").arg(&file).status().unwrap().success());
+            use sha2::{Digest, Sha256};
+            let sum = crumpet_fetch::http::hex(&Sha256::digest(&bytes));
+            let image = Image { unpacked: bytes.len() as u64, unpacked_sha256: sum, ..an_image() };
+            let at = folder.display();
+            let before = format!(
+                "state_in='{at}/state'; room='{at}/room'; awake=''
+                losetup() {{ [ \"$1\" = --detach ] && echo detached >> '{at}/log' || echo /dev/made-up; }}
+                udevadm() {{ :; }}
+                mount() {{ :; }}
+                lsblk() {{ printf '/dev/made-up1 start\\n/dev/made-up2 crumpet-stick\\n'; }}
+                chroot() {{
+                  read -r asked
+                  printf '%s\\n' \"$asked\" >> '{at}/asked'
+                  case $asked in
+                    *look*) echo '{{\"disks\":[],\"secure_boot\":true}}' ;;
+                    *) echo '{{\"at\":\"writing\",\"percent\":0}}'; sleep 2; echo '{{\"done\":true,\"notes\":[]}}' ;;
+                  esac
+                }}\n"
+            );
+            let with = vec!["sh".to_string()];
+            let installer = Installer { state_in: folder.join("state"), with, before, made_up: None };
+            Trial { folder, installer, image }
+        }
+
+        fn open(&self) -> Result<Session> {
+            self.installer.open(&self.folder.join("system.xz"), &self.image, &mut |_| true)
+        }
+
+        fn read(&self, file: &str) -> String {
+            std::fs::read_to_string(self.folder.join(file)).unwrap_or_default()
+        }
+
+        fn left(&self) -> usize {
+            std::fs::read_dir(self.folder.join("room")).unwrap().count()
+        }
+
+        fn until(&self, what: &dyn Fn() -> bool) {
+            let began = Instant::now();
+            while !what() {
+                assert!(began.elapsed() < Duration::from_secs(20), "it never came");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    fn there() -> There {
+        There { disk: "/dev/sda".into(), seen: "abc".into(), back: 1 }
+    }
+
+    /// Asked, looked at, begun, and the store closed: it goes on, and says how it ended.
+    #[test]
+    fn an_installation_goes_on_when_the_store_is_closed_and_is_found_again() {
+        let trial = Trial::new("on");
+        let mut session = trial.open().unwrap();
+        assert!(session.look().unwrap().secure_boot);
+        assert_eq!(trial.installer.state(), None);
+        // One at a time.
+        let second = trial.open().err().unwrap().to_string();
+        assert!(second.contains("open already"), "{second}");
+
+        session.start(&Work::Next(there())).unwrap();
+        drop(session);
+        let working = State::Working { doing: Doing::Next, at: At::Writing, percent: 0 };
+        trial.until(&|| trial.installer.state() == Some(working.clone()));
+        let end = trial.installer.follow(&mut |_| {});
+        assert_eq!(end, Some(State::Ended { doing: Doing::Next, end: End::Done { notes: Vec::new() } }));
+        assert_eq!(trial.read("asked").lines().last(), Some(r#"{"disk":"/dev/sda","do":"next","seen":"abc"}"#));
+        // And then puts its things away, once.
+        trial.until(&|| trial.left() == 0 && trial.read("log") == "detached\n");
+    }
+
+    #[test]
+    fn looking_and_going_away_leaves_nothing() {
+        let trial = Trial::new("away");
+        let mut session = trial.open().unwrap();
+        session.look().unwrap();
+        drop(session);
+        trial.until(&|| trial.left() == 0 && trial.read("log") == "detached\n");
+        assert_eq!(trial.installer.state(), None);
+    }
+
+    #[test]
+    fn a_file_that_is_not_what_was_signed_is_not_opened() {
+        let mut trial = Trial::new("differs");
+        let sum = std::mem::replace(&mut trial.image.unpacked_sha256, "0".repeat(64));
+        let said = trial.open().err().unwrap().to_string();
+        assert!(said.contains("isn't what Crumpet OS's makers published"), "{said}");
+        // Nor one that goes on after what was said of its size.
+        trial.image.unpacked_sha256 = sum;
+        trial.image.unpacked -= 1;
+        assert!(trial.open().is_err());
+        trial.until(&|| trial.left() == 0);
+        assert_eq!(trial.read("log"), "");
+    }
+
+    /// While it unpacks, which takes minutes, the person can go away.
+    #[test]
+    fn going_away_while_it_unpacks_ends_it() {
+        let mut trial = Trial::new("slow");
+        trial.installer.before.push_str("xz() { while :; do echo more; sleep 0.1; done; }\n");
+        let began = Instant::now();
+        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| false);
+        assert!(matches!(end.err(), Some(Error::Cancelled)));
+        trial.until(&|| trial.left() == 0);
+        assert!(began.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn a_password_that_was_not_given_is_said() {
+        let mut trial = Trial::new("password");
+        for (code, says) in [(126, "wasn't given"), (127, "wasn't accepted"), (1, "couldn't be opened")] {
+            trial.installer.before = format!("exit {code}\n");
+            assert!(trial.open().err().unwrap().to_string().contains(says), "{code}");
+        }
+    }
+}
+
+#[test]
+fn the_demo_goes_through_all_of_it() {
+    let installer = Installer::made_up();
+    let mut session = installer.open(Path::new("x"), &an_image(), &mut |_| true).unwrap();
+    let way = session.look().unwrap().ways().remove(0);
+    assert!(matches!(way.how, How::Smaller { least: 33, most: 288, .. }));
+    let work = Work::Install { way, smaller: 100, language: "en".into(), passphrase: String::new() };
+    session.start(&work).unwrap();
+    let mut parts = Vec::new();
+    installer.follow(&mut |state| {
+        if let State::Working { at, .. } = state {
+            parts.push(*at);
+        }
+    });
+    parts.dedup();
+    assert_eq!(parts, [At::Shrinking, At::Writing, At::Checking, At::Starting]);
+    assert!(matches!(installer.state(), Some(State::Ended { end: End::Done { .. }, .. })));
+}

@@ -57,6 +57,7 @@ pub mod cautions;
 pub mod charts;
 pub mod compat;
 pub mod computer;
+pub mod crumpet_os;
 pub mod declined;
 pub mod demo;
 pub mod dirs;

@@ -938,6 +938,28 @@ thread_local! {
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
 pub static DOWNLOAD_STEP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(60);
 
+/// Crumpet OS as if its next release could be put beside this system.
+pub fn crumpet_os(http: std::sync::Arc<dyn Http>, platform: &crate::Platform) -> crate::crumpet_os::Offer {
+    use crate::crumpet_os::{Edition, Ground, Image, Needs, Offer};
+    let image = |edition, name: &str| {
+        let file = format!("install-crumpet-os-{name}_2027.02.01.raw.xz"); // (not shown)
+        Image {
+            version: "2027.02.01".into(),
+            url: format!("https://crumpet-os.example/{file}"),
+            file,
+            edition,
+            arch: platform.arch,
+            bytes: 2_400_000_000,
+            unpacked: 8_600_000_000,
+            sha256: String::new(),
+            unpacked_sha256: String::new(),
+            needs: Needs { uefi: true, secure_boot: false, memory: 4_000_000_000, beside: 32 << 30 },
+        }
+    };
+    let images = vec![image(Edition::Tv, "tv"), image(Edition::Desk, "desk")];
+    Offer::made_up(http, platform, images, Ground::made_up())
+}
+
 /// F-Droid as the demo has it: its list of what is new, and the pages of the apps on
 /// it. It files nothing under kinds and is not browsed: the demo has no stand-in for
 /// F-Droid's category pages, and the made-up catalog's categories stay its own.
