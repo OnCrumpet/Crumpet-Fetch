@@ -344,6 +344,19 @@ const APPS: &[DemoApp] = &[
 /// Projects that exist in the demo "GitHub" but are not featured: an abandoned one and
 /// one that has only ever published pre-releases.
 const UNLISTED: &[DemoApp] = &[
+    // (Real, like the pair of Flatpaks below: known by its id.)
+    DemoApp {
+        owner: "hgaiser",
+        repo: "moonshine",
+        name: "Moonshine",
+        summary: "Play this computer's games on your other devices.",
+        stars: 1_900,
+        license: "BSD-2-Clause",
+        category: "Games",
+        tv: false,
+        os: &["linux"],
+        releases: &[("v0.24.0", "2026-12-20", &["moonshine_0.24.0-1_amd64.deb", "moonshine-0.24.0-1.x86_64.rpm"])],
+    },
     // The browser websites open in on a TV. The store fetches it by name when a
     // website is added and it is not there, so the demo "GitHub" has it too.
     DemoApp {

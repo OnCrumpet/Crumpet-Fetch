@@ -15,7 +15,9 @@
 //! any of it, and [`Server::problem`] turns down whatever is not in shape. How an app is
 //! run is written in `crumpet-fetch-install`'s `servers`, not in the list.
 
+use crate::computer::Computer;
 use crate::model::{AppId, AppSummary, SourceKind};
+use crate::platform::{Arch, Os};
 use crate::published;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -372,6 +374,8 @@ const SUNSHINE: &[&str] = &[
     "aur:sunshine",
     "aur:sunshine-bin",
 ];
+/// Moonshine does the same on Linux, each app on a screen of its own that nobody sees.
+const MOONSHINE: &[&str] = &["github:hgaiser/moonshine", "aur:moonshine-bin", "aur:moonshine"];
 const MOONLIGHT: &[&str] = &[
     "flathub:com.moonlight_stream.Moonlight",
     "winget:MoonlightGameStreamingProject.Moonlight",
@@ -391,9 +395,60 @@ pub fn is_sunshine(id: &AppId) -> bool {
     among(SUNSHINE, id)
 }
 
-/// The other half of Sunshine and Moonlight, by its ids, the best first.
+/// Is it Moonlight, which shows what the other two send?
+pub fn is_moonlight(id: &AppId) -> bool {
+    among(MOONLIGHT, id)
+}
+
+/// Is it Moonshine?
+pub fn is_moonshine(id: &AppId) -> bool {
+    among(MOONSHINE, id)
+}
+
+/// What sends this computer's apps to the person's other devices, the best for it first.
+///
+/// Moonshine where it runs: an app gets a screen of its own, and the computer stays free.
+/// It needs Linux on an ordinary processor and a graphics card that makes video through
+/// Vulkan, which its makers name as NVIDIA's RTX, AMD's from RDNA 2 on and Intel's Arc.
+/// Everywhere else, and where the card is not known, Sunshine shows the whole screen.
+pub fn senders(computer: &Computer) -> Vec<AppId> {
+    let fits = computer.os == Os::Linux
+        && computer.arch == Arch::X86_64
+        && computer.graphics.iter().any(|card| makes_video(&card.name));
+    let order: [&[&str]; 2] = if fits { [MOONSHINE, SUNSHINE] } else { [SUNSHINE, &[]] };
+    order.into_iter().flatten().filter_map(|id| AppId::parse(id)).collect()
+}
+
+/// What opens another computer's apps on a device like this one.
+pub fn screen_for(os: Os) -> Option<AppId> {
+    let source = match os {
+        Os::Linux => SourceKind::Flathub,
+        Os::Windows => SourceKind::Winget,
+        Os::MacOs => SourceKind::Homebrew,
+        Os::Android => return AppId::parse("github:moonlight-stream/moonlight-android"), // (not shown)
+        _ => return None,
+    };
+    MOONLIGHT.iter().filter_map(|id| AppId::parse(id)).find(|id| id.source == source)
+}
+
+/// (By the name the system gives the card: "NVIDIA GeForce RTX 3060", "TU102 [GeForce RTX
+/// 2080 Ti]", "Navi 23 [Radeon RX 6600/6600 XT]", "DG2 [Arc A770]".)
+fn makes_video(card: &str) -> bool {
+    let card = card.to_lowercase();
+    let words: Vec<&str> = card.split(|c: char| !c.is_alphanumeric()).collect();
+    let after = |word: &str| words.iter().position(|one| *one == word).and_then(|at| words.get(at + 1)).copied();
+    let number = |text: Option<&str>| -> u32 {
+        text.map(|text| text.chars().take_while(char::is_ascii_digit).collect::<String>())
+            .and_then(|digits| digits.parse().ok())
+            .unwrap_or(0)
+    };
+    // (RDNA 2 began with the RX 6000s, and with Navi 21.)
+    words.contains(&"rtx") || words.contains(&"arc") || number(after("rx")) >= 6000 || number(after("navi")) >= 21
+}
+
+/// The other half of Sunshine, Moonshine and Moonlight, by its ids, the best first.
 pub fn other_half(id: &AppId) -> Vec<AppId> {
-    let other = if is_sunshine(id) {
+    let other = if is_sunshine(id) || is_moonshine(id) {
         MOONLIGHT
     } else if among(MOONLIGHT, id) {
         SUNSHINE
@@ -420,6 +475,49 @@ pub(crate) fn beside_their_apps(apps: &mut Vec<AppSummary>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_computer_is_offered_the_sender_that_runs_on_it() {
+        let with = |os, arch, card: &str| {
+            let preset = if os == Os::Linux { "linux-x64-debian" } else { "windows-x64" };
+            let mut computer = Computer::unknown(&crate::platform::Platform::preset(preset).unwrap());
+            computer.arch = arch;
+            computer.graphics = vec![crate::computer::Graphics { name: card.into(), memory: None }];
+            is_moonshine(&senders(&computer)[0])
+        };
+        for card in [
+            "TU102 [GeForce RTX 2080 Ti]",
+            "Navi 23 [Radeon RX 6600/6600 XT]",
+            "DG2 [Arc A770]",
+            "AMD Radeon RX 9070 XT",
+        ] {
+            assert!(with(Os::Linux, Arch::X86_64, card), "{card}");
+            assert!(!with(Os::Linux, Arch::Aarch64, card) && !with(Os::Windows, Arch::X86_64, card), "{card}");
+        }
+        for card in [
+            "NVIDIA GeForce GTX 1060",
+            "Radeon RX 580",
+            "Navi 10 [Radeon RX 5700]",
+            "Intel UHD Graphics 620",
+            "",
+            "Matrox March",
+        ] {
+            assert!(!with(Os::Linux, Arch::X86_64, card), "{card}");
+        }
+    }
+
+    #[test]
+    fn every_system_has_a_way_to_open_another_computers_apps() {
+        for (os, source) in [
+            (Os::Linux, SourceKind::Flathub),
+            (Os::Windows, SourceKind::Winget),
+            (Os::MacOs, SourceKind::Homebrew),
+            (Os::Android, SourceKind::GitHub),
+        ] {
+            let id = screen_for(os).unwrap_or_else(|| panic!("{os:?}"));
+            assert!(is_moonlight(&id) && id.source == source, "{os:?}: {id}");
+        }
+    }
 
     #[test]
     fn sunshine_and_moonlight_are_each_others_other_half() {

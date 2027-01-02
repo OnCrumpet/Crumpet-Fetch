@@ -21,7 +21,7 @@ use std::time::Duration;
 pub const VOUCHED: &str = "vouched for"; // (not shown)
 
 /// The most that is read of one answer.
-const MOST: usize = 8_000_000;
+pub(super) const MOST: usize = 8_000_000;
 
 /// What a certificate (its bytes, as sent) adds up to.
 pub fn sum(certificate: &[u8]) -> String {
@@ -206,13 +206,13 @@ fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
 
 /// Is all of it here? (Where it does not say how long it is, the end of the connection is
 /// the end.)
-fn whole(said: &[u8]) -> bool {
+pub(super) fn whole(said: &[u8]) -> bool {
     let Some((head, from)) = head(said) else { return false };
     let long = header(&head, "content-length").and_then(|long| long.parse::<usize>().ok()); // (not shown)
     long.is_some_and(|long| said.len() - from >= long)
 }
 
-fn read_answer(said: &[u8]) -> Option<(u16, String)> {
+pub(super) fn read_answer(said: &[u8]) -> Option<(u16, String)> {
     let (head, from) = head(said)?;
     let status = head.lines().next()?.split_whitespace().nth(1)?.parse().ok()?;
     let body = &said[from..];

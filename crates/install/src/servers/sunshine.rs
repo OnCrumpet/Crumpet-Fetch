@@ -36,6 +36,16 @@ pub struct Waiting {
     pub address: String,
 }
 
+/// A device that is let in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    /// What it was called when it was let in; may be empty.
+    pub name: String,
+    /// It got in while devices could ask, and not by digits typed here.
+    pub stranger: bool,
+}
+
 /// The owner's name and password, as they were given here.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Owner {
@@ -66,8 +76,25 @@ impl Owner {
     }
 }
 
-/// The Sunshine of this computer, or a made-up one.
+/// The Sunshine of this computer, its [Moonshine](super::moonshine), or a made-up one.
 pub trait Host: Send + Sync {
+    /// Is there an account that lets devices in? Without one, whoever sits at the computer
+    /// does, and the `owner` below is not looked at.
+    fn has_owner(&self) -> bool {
+        true
+    }
+
+    /// Devices may ask to be let in from now on, or not any more. For one that would else
+    /// take the digits from anybody at home.
+    fn open(&self, _open: bool) -> Result<()> {
+        Ok(())
+    }
+
+    /// May they ask now?
+    fn is_open(&self) -> Result<bool> {
+        Ok(true)
+    }
+
     fn state(&self) -> State;
 
     /// Put the rest of it in place, once it is installed, and start it.
@@ -93,12 +120,22 @@ pub trait Host: Send + Sync {
     /// Let a device in, with the digits it shows.
     fn let_in(&self, owner: &Owner, device: &Waiting, digits: &str) -> Result<()>;
 
-    /// The names of the devices that are let in.
-    fn devices(&self, owner: &Owner) -> Result<Vec<String>>;
+    /// The devices that are let in.
+    fn devices(&self, owner: &Owner) -> Result<Vec<Device>>;
+
+    /// Let a device in no more.
+    fn shut_out(&self, owner: &Owner, device: &Device) -> Result<()>;
 
     /// Its own page, for what is not done here.
     fn page(&self) -> String;
 }
+
+/// How long devices may ask after [`Host::open`], where that is not always so. Whoever opens
+/// it closes it again by then; should that not happen, it closes by itself soon after.
+pub const OPEN_FOR: Duration = Duration::from_secs(180);
+
+/// Does Moonshine run here? It uses the same ports.
+const OTHER: &str = r#"systemctl is-active --quiet "moonshine@*" 2>/dev/null && echo other; exit 0"#; // (not shown)
 
 /// What it is told apart from others by, on Flathub and as systemd's unit.
 const NAMED: &str = "dev.lizardbyte.app.Sunshine"; // (not shown)
@@ -218,7 +255,9 @@ impl Host for Sunshine {
             // (not shown)
             Err(_) => State::Off,
             Ok((300..=399, _)) => State::NoOwner,
-            Ok(_) => State::Ready,
+            Ok((200 | 401, _)) => State::Ready,
+            // (Moonshine's page answers at the same place, and not like this.)
+            Ok(_) => State::Off,
         }
     }
 
@@ -226,6 +265,11 @@ impl Host for Sunshine {
     fn set_up(&self) -> Result<State> {
         if cfg!(target_os = "linux") {
             let machine: &dyn Machine = self.machine.as_ref();
+            if !machine.script(OTHER, &[])?.trim().is_empty() {
+                return Err(Told::new("Moonshine already does this on this computer.")
+                    .detail("Turn it off on its page first. Only one of the two can run at a time.")
+                    .into());
+            }
             let parts = machine.script(PARTS, &[NAMED, RULES])?;
             let parts = if parts.trim().is_empty() { "" } else { RULES };
             if !parts.is_empty() || !machine.script(WALL, &[])?.trim().is_empty() {
@@ -324,10 +368,20 @@ impl Host for Sunshine {
         }
     }
 
-    fn devices(&self, owner: &Owner) -> Result<Vec<String>> {
+    fn devices(&self, owner: &Owner) -> Result<Vec<Device>> {
         let (code, said) = self.ask("/api/clients/list", Some(owner), None)?; // (not shown)
         let all = said["named_certs"].as_array().ok_or_else(|| refused(code))?;
-        Ok(all.iter().filter_map(|one| one["name"].as_str()).map(str::to_string).collect())
+        let text = |one: &Value, key: &str| one[key].as_str().unwrap_or("").to_string();
+        Ok(all.iter().map(|one| Device { id: text(one, "uuid"), name: text(one, "name"), stranger: false }).collect())
+    }
+
+    fn shut_out(&self, owner: &Owner, device: &Device) -> Result<()> {
+        self.ask("/api/clients/unpair", Some(owner), Some(&json!({"uuid": device.id})))?; // (not shown)
+                                                                                          // (What counts is that it is gone, whatever was said to that.)
+        if self.devices(owner)?.iter().any(|one| one.id == device.id) {
+            return Err(still_let_in());
+        }
+        Ok(())
     }
 
     fn page(&self) -> String {
@@ -335,7 +389,7 @@ impl Host for Sunshine {
     }
 }
 
-fn four(digits: &str) -> Result<String> {
+pub(super) fn four(digits: &str) -> Result<String> {
     let digits: String = digits.chars().filter(|c| !c.is_whitespace()).collect();
     if digits.len() == 4 && digits.bytes().all(|digit| digit.is_ascii_digit()) {
         Ok(digits)
@@ -345,9 +399,16 @@ fn four(digits: &str) -> Result<String> {
 }
 
 /// (The device gives up on a wrong one, and shows new digits when it asks again.)
-fn not_those() -> Error {
+pub(super) fn not_those() -> Error {
     Told::new("Those weren't the digits.")
         .detail("Choose this computer in Moonlight again, and type the new ones it shows.")
+        .into()
+}
+
+pub(super) fn still_let_in() -> Error {
+    Told::new("That device is still let in.")
+        .detail("Try again, or remove it on the app's own page.")
+        .action(Action::TryAgain)
         .into()
 }
 
@@ -372,13 +433,33 @@ pub struct Pretend(Mutex<Made>);
 struct Made {
     on: bool,
     owner: Option<Owner>,
-    devices: Vec<String>,
+    devices: Vec<Device>,
+    without_owner: bool,
+    shut: bool,
+    jammed: bool,
 }
 
 impl Pretend {
     /// One that someone made the account of already, as on a computer that had it before.
     pub fn owned_by(owner: Owner) -> Pretend {
-        Pretend(Mutex::new(Made { on: true, owner: Some(owner), devices: Vec::new() }))
+        Pretend(Mutex::new(Made { on: true, owner: Some(owner), ..Made::default() }))
+    }
+
+    /// One without an account, as Moonshine is. It is closed to new devices at first.
+    pub fn without_owner() -> Pretend {
+        Pretend(Mutex::new(Made { without_owner: true, shut: true, ..Made::default() }))
+    }
+
+    /// Somebody at home lets a device of theirs in, which they can while it is open.
+    pub fn let_itself_in(&self) {
+        let mut made = self.made();
+        assert!(!made.shut);
+        made.devices.push(Device { id: "guest".into(), name: "Guest".into(), stranger: true });
+    }
+
+    /// From now on it says no to being closed.
+    pub fn jam(&self, jammed: bool) {
+        self.made().jammed = jammed;
     }
 
     fn made(&self) -> MutexGuard<'_, Made> {
@@ -387,7 +468,7 @@ impl Pretend {
 
     fn allowed(&self, owner: &Owner) -> Result<MutexGuard<'_, Made>> {
         let made = self.made();
-        if made.owner.as_ref() == Some(owner) {
+        if made.without_owner || made.owner.as_ref() == Some(owner) {
             Ok(made)
         } else {
             Err(refused(401))
@@ -396,10 +477,25 @@ impl Pretend {
 }
 
 impl Host for Pretend {
+    fn has_owner(&self) -> bool {
+        !self.made().without_owner
+    }
+    fn open(&self, open: bool) -> Result<()> {
+        let mut made = self.made();
+        if made.jammed {
+            return Err(Told::new("New devices can still ask to be let in.").action(Action::TryAgain).into());
+        }
+        made.shut = made.without_owner && !open;
+        Ok(())
+    }
+    fn is_open(&self) -> Result<bool> {
+        Ok(!self.made().shut)
+    }
     fn state(&self) -> State {
         let made = self.made();
         match (made.on, &made.owner) {
             (false, _) => State::Off,
+            _ if made.without_owner => State::Ready,
             (_, None) => State::NoOwner,
             _ => State::Ready,
         }
@@ -428,17 +524,24 @@ impl Host for Pretend {
     fn waiting(&self, owner: &Owner) -> Result<Vec<Waiting>> {
         let made = self.allowed(owner)?;
         let tv = Waiting { id: "tv".into(), name: "Living room TV".into(), address: "192.168.1.8".into() };
-        Ok(if made.devices.is_empty() { vec![tv] } else { Vec::new() })
+        Ok(if made.devices.is_empty() && !made.shut { vec![tv] } else { Vec::new() })
     }
     fn let_in(&self, owner: &Owner, device: &Waiting, digits: &str) -> Result<()> {
         if four(digits)? != "0412" {
             return Err(not_those());
         }
-        self.allowed(owner)?.devices.push(device.name.clone());
+        let device = Device { id: device.id.clone(), name: device.name.clone(), stranger: false };
+        let mut made = self.allowed(owner)?;
+        made.devices.push(device);
+        made.shut = made.without_owner;
         Ok(())
     }
-    fn devices(&self, owner: &Owner) -> Result<Vec<String>> {
+    fn devices(&self, owner: &Owner) -> Result<Vec<Device>> {
         Ok(self.allowed(owner)?.devices.clone())
+    }
+    fn shut_out(&self, owner: &Owner, device: &Device) -> Result<()> {
+        self.allowed(owner)?.devices.retain(|one| one.id != device.id);
+        Ok(())
     }
     fn page(&self) -> String {
         "https://localhost:47990".into() // (not shown)
@@ -469,6 +572,7 @@ mod tests {
         let owner: Mutex<Option<String>> = Mutex::default();
         let let_in: Arc<Mutex<Vec<String>>> = Arc::default();
         let devices = let_in.clone();
+        let gone = Mutex::new(String::new());
         let port = stand_in::web(0, move |line, who, told| {
             let mut owner = owner.lock().unwrap();
             let told: Value = serde_json::from_str(told).unwrap_or_default();
@@ -494,7 +598,19 @@ mod tests {
                     }
                     (200, json!({"status": right}).to_string())
                 }
-                "GET /api/clients/list" => (200, r#"{"named_certs":[{"name":"TV","uuid":"1"}],"status":true}"#.into()),
+                "GET /api/clients/list" => {
+                    let gone = gone.lock().unwrap();
+                    let all = match gone.as_str() {
+                        "" => json!([{"name": "TV", "uuid": "1"}]),
+                        "1" => json!([]),
+                        _ => json!([{"name": "Phone", "uuid": "kept"}]),
+                    };
+                    (200, json!({"named_certs": all, "status": true}).to_string())
+                }
+                "POST /api/clients/unpair" => {
+                    *gone.lock().unwrap() = told["uuid"].as_str().unwrap().into();
+                    (200, json!({"status": told["uuid"] == "1"}).to_string())
+                }
                 other => panic!("{other}"),
             }
         });
@@ -533,7 +649,13 @@ mod tests {
         assert_eq!(summary(sunshine.let_in(&owner, &waiting[0], "0413").unwrap_err()), "Those weren't the digits.");
         sunshine.let_in(&owner, &waiting[0], " 04 12").unwrap();
         assert_eq!(*let_in.lock().unwrap(), ["\"b\" \"TV\""]);
-        assert_eq!(sunshine.devices(&owner).unwrap(), ["TV"]);
+        let tv = Device { id: "1".into(), name: "TV".into(), stranger: false };
+        assert_eq!(sunshine.devices(&owner).unwrap(), std::slice::from_ref(&tv));
+        sunshine.shut_out(&owner, &tv).unwrap();
+        assert_eq!(sunshine.devices(&owner).unwrap(), []);
+        // One that Sunshine keeps all the same.
+        let kept = Device { id: "kept".into(), name: "Phone".into(), stranger: false };
+        assert_eq!(summary(sunshine.shut_out(&owner, &kept).unwrap_err()), "That device is still let in.");
 
         let other = Owner { name: "sam".into(), password: "another one".into() };
         assert!(!sunshine.is_owner(&other).unwrap());
@@ -643,6 +765,24 @@ mod tests {
                 && !there.root.join("config/systemd/user/app-dev.lizardbyte.app.Sunshine.service").exists()
         );
         assert!(there.log().contains("disable --now"));
+    }
+
+    /// The two use the same ports: this one would come up later, without an owner.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn it_is_not_set_up_beside_moonshine() {
+        let there = InAFolder::new("beside");
+        let file = there.root.join("bin/systemctl");
+        let does = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            does.replace("*is-active*) false;;", "*is-active*moonshine@*) true;; *is-active*) false;;"),
+        )
+        .unwrap();
+        let (up, _) = sunshine("beside-up", 0);
+        let up = Sunshine { machine: there.clone(), ..up };
+        assert_eq!(summary(up.set_up().unwrap_err()), "Moonshine already does this on this computer.");
+        assert!(!there.log().contains("enable") && *there.asked.lock().unwrap() == Some(0), "{}", there.log());
     }
 
     /// One that does not come up, and one whose person gives no password, is not left to
