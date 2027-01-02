@@ -7,6 +7,9 @@
 # asked ("look", "put", "next" or "back"), a space, and the installer's own JSON. Never as an
 # argument, which everyone on this computer could read: a passphrase can be in it.
 set -u
+# (Whatever starts this could take the variables below for its own, as newer versions of
+# systemd-run do. Half of it would be gone then, and the rest runs as root.)
+[ "${0}" = crumpet ] || { echo '{"failed":"open"}'; exit 1; }
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 packed=$1 unpacked=$2 sum=$3
