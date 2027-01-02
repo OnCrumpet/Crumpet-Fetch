@@ -20,7 +20,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -80,17 +80,20 @@ pub struct Installer {
 }
 
 struct MadeUp {
-    look: String,
+    /// Crumpet OS is beside it by now.
+    there: bool,
     state: Option<State>,
 }
 
 impl Installer {
-    pub fn here() -> Installer {
+    /// `elevate` is what asks for the password, and then runs what comes after it as root:
+    /// `pkexec`, or what a client has in its place (see `Dirs::elevate`).
+    pub fn here(elevate: &Path) -> Installer {
         // (In mounts of its own, which are seen nowhere else and go when it ends.)
         let in_its_own = ["unshare", "--mount", "--propagation", "private", "sh"]; // (not shown)
-        let mut with = vec!["pkexec"]; // (not shown)
-                                       // (What systemd counts among a person's own programs it ends when they log out, also
-                                       // where it runs as root.)
+        let mut with = Vec::new();
+        // (What systemd counts among a person's own programs it ends when they log out, also
+        // where it runs as root.)
         if Path::new("/run/systemd/system").is_dir() {
             with.extend(["systemd-run", "--scope", "--quiet", "--collect", "--slice=system.slice"]);
             // (not shown)
@@ -98,7 +101,9 @@ impl Installer {
         with.extend(in_its_own);
         Installer {
             state_in: STATE_IN.into(),
-            with: with.into_iter().map(str::to_string).collect(),
+            with: std::iter::once(elevate.to_string_lossy().into_owned())
+                .chain(with.into_iter().map(str::to_string))
+                .collect(),
             before: String::new(),
             made_up: None,
         }
@@ -106,13 +111,29 @@ impl Installer {
 
     /// A demo's, which changes nothing: a computer with one disk, and Fedora on it.
     pub fn made_up() -> Installer {
+        Installer {
+            made_up: Some(Arc::new(Mutex::new(MadeUp { there: false, state: None }))),
+            ..Installer::here(Path::new(""))
+        }
+    }
+
+    /// As though the computer had been started anew, where this is a demo's: nothing was done
+    /// since then. Says whether it is one.
+    pub fn starts_anew(&self) -> bool {
+        let Some(made_up) = &self.made_up else { return false };
+        made_up.lock().unwrap().state = None;
+        true
+    }
+
+    /// What a demo's says of its disks.
+    fn made_up_look(there: bool) -> String {
         let shrink = serde_json::json!({ "why": "", "least": 33 * GB, "most": 288 * GB, "encrypted": true });
         let name = "Fedora Linux 45 (KDE Plasma)"; // (not shown)
-        let running = serde_json::json!({ "name": name, "shrink": shrink, "back": 0 });
+        let running = serde_json::json!({ "name": name, "shrink": shrink,
+            "back": if there { 100 * GB } else { 0 } });
         let disk = serde_json::json!({ "id": "/dev/nvme0n1", "name": "Larkspur NVMe 512", "size": 512 * GB, // (not shown)
             "has": ["Linux"], "parts": [{}], "seen": "made-up", "why": "used", "beside": "room", "running": running });
-        let look = serde_json::json!({ "secure_boot": false, "disks": [disk] }).to_string();
-        Installer { made_up: Some(Arc::new(Mutex::new(MadeUp { look, state: None }))), ..Installer::here() }
+        serde_json::json!({ "secure_boot": false, "disks": [disk] }).to_string()
     }
 
     /// Opens what is in `file`. Asks for the password, unpacks the file where only root can
@@ -151,8 +172,21 @@ impl Installer {
             }
         });
         let asks = child.stdin.take();
-        let mut session = Session { made_up: None, running: Some(Running { child, asks, lines, ending }) };
+        let mut session = Session { made_up: None, running: Some(Running { child, asks, lines, first: None, ending }) };
         let whole = image.unpacked.max(1);
+        // (Somebody can go away while the password is asked for, and that question goes too.)
+        while !session.says_something() {
+            if !tell(0) {
+                #[cfg(unix)]
+                if let Some(running) = &session.running {
+                    // (With what it started, such as what asks for the password. What runs as
+                    // root by now does not hear it, and ends once nobody listens.)
+                    // SAFETY: a signal to the group that was made for it above.
+                    unsafe { libc::kill(-(running.child.id() as i32), libc::SIGTERM) };
+                }
+                return Err(Error::Cancelled);
+            }
+        }
         loop {
             match session.hear()? {
                 Heard { unpacked: Some(bytes), .. } => {
@@ -246,6 +280,8 @@ struct Running {
     child: Child,
     asks: Option<ChildStdin>,
     lines: Receiver<String>,
+    /// The first line, taken off `lines` to see whether there is one.
+    first: Option<String>,
     ending: Arc<AtomicBool>,
 }
 
@@ -274,8 +310,22 @@ impl Session {
         Ok(serde_json::from_str(&line).unwrap_or_default())
     }
 
+    /// Has it said anything, or ended? Waits for it a moment.
+    fn says_something(&mut self) -> bool {
+        let Some(running) = self.running.as_mut() else { return true };
+        match running.lines.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => running.first = Some(line),
+            Err(RecvTimeoutError::Disconnected) => {}
+            Err(RecvTimeoutError::Timeout) => return false,
+        }
+        true
+    }
+
     fn line(&mut self) -> Result<String> {
         let Some(running) = self.running.as_mut() else { return Err(not_opened("")) };
+        if let Some(line) = running.first.take() {
+            return Ok(line);
+        }
         if let Ok(line) = running.lines.recv() {
             return Ok(line);
         }
@@ -294,7 +344,7 @@ impl Session {
 
     /// What is on the disks, and what can be done with each. Changes nothing.
     pub fn look(&mut self) -> Result<Look> {
-        let made_up = self.made_up.as_ref().map(|made_up| made_up.lock().unwrap().look.clone());
+        let made_up = self.made_up.as_ref().map(|made_up| Installer::made_up_look(made_up.lock().unwrap().there));
         let answer = match made_up {
             Some(look) => look,
             None => {
@@ -338,6 +388,7 @@ fn made_up_work(made_up: Arc<Mutex<MadeUp>>, doing: Doing) {
                 std::thread::sleep(Duration::from_millis(150));
             }
         }
+        made_up.lock().unwrap().there = doing != Doing::Back;
         set(&made_up, State::Ended { doing, end: End::Done { notes: Vec::new() } });
     });
 }

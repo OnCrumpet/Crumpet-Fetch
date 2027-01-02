@@ -99,10 +99,12 @@ ask() { # REQUEST [PROGRAM ...]
   request=$1
   shift
   # (The installer ends a helper of its own with a signal, which would not be heard if it
-  # was ignored here. Without SYSTEMD_IGNORE_CHROOT, systemd's programs do nothing in there.)
+  # was ignored here. What does something at it here has it back in there. In a session of its
+  # own, no signal for the programs around this reaches it. Without SYSTEMD_IGNORE_CHROOT,
+  # systemd's programs do nothing in there.)
   printf '%s\n' "$request" | (
-    trap - TERM
-    "$@" chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 SYSTEMD_IGNORE_CHROOT=1 /usr/lib/crumpet-os/installer
+    trap : TERM
+    setsid --wait "$@" chroot "$root" /usr/bin/env -i PATH=/usr/bin LANG=C.UTF-8 SYSTEMD_IGNORE_CHROOT=1 /usr/lib/crumpet-os/installer
   )
 }
 

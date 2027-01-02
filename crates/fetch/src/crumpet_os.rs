@@ -301,10 +301,11 @@ pub struct Ground {
 }
 
 /// Programs the way into the installer goes through (see `new_system` in the installer).
-const PROGRAMS: [&str; 11] = [
+const PROGRAMS: [&str; 12] = [
     "pkexec",    // (not shown)
     "unshare",   // (not shown)
     "flock",     // (not shown)
+    "setsid",    // (not shown)
     "awk",       // (not shown)
     "xz",        // (not shown)
     "sha256sum", // (not shown)
