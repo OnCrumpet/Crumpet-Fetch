@@ -347,6 +347,12 @@ fn main() -> ExitCode {
     if !pretending && !demo {
         platform.offer_windows(!own.hide_windows_apps);
         platform.offer_android(own.show_android_apps);
+        if platform.runs_android() {
+            platform.know_google_play(crumpet_fetch_install::teacake::google_play_here(&dirs));
+            if !for_an_assistant {
+                take_in_from_play(&dirs, &state_path);
+            }
+        }
         if let Some(why) = platform.why_no_android().filter(|_| own.show_android_apps && !for_an_assistant) {
             eprintln!("Android apps are not shown: {why}");
         }
@@ -878,6 +884,11 @@ fn install_cmd(
     if option.plan.action == crumpet_fetch::plan::Action::AiModel {
         terms_accepted(&details.summary)?;
     }
+    let mut said_yes_to = Vec::new();
+    if option.plan.action == crumpet_fetch::plan::Action::SetUpGooglePlay {
+        google_play_accepted(&catalog.platform, dirs)?;
+        said_yes_to.push(crumpet_fetch::teacake::googles_terms().key);
+    }
     let http = catalog.http();
     let mut last = 0;
     // (Under the name its project had before, too: it is the same app.)
@@ -888,6 +899,7 @@ fn install_cmd(
     for change in changed(here, &details.summary, &seen) {
         eprintln!("Changed since you installed it: {change}");
     }
+    said_yes_to.extend(held(here));
     let outcome = stores::with_sign_in(catalog, keeper, &option.asset.url, || {
         install::execute_for(
             Some(install::ForApp { id: &own, here }),
@@ -901,7 +913,7 @@ fn install_cmd(
                 Some(_) => Ok(()),
                 None => install::open_with_system(path),
             },
-            &held(here),
+            &said_yes_to,
             &mut |done, total| {
                 if let Some(total) = total.filter(|t| *t > 0) {
                     let pct = done * 100 / total;
@@ -917,6 +929,38 @@ fn install_cmd(
     .map_err(|e| why_not(&e, &details.summary.name))?;
     println!("{}", outcome.message);
     record(dirs, state_path, &known, &details, &release.version, option, &outcome, seen)
+}
+
+/// Google Play is put on this computer once the person has read what that means.
+fn google_play_accepted(platform: &Platform, dirs: &Dirs) -> Result<(), String> {
+    use crumpet_fetch_install::teacake::{droidloom_is_here, microg_here, MicroG};
+    let for_microg = droidloom_is_here(dirs) && microg_here(dirs, false) == MicroG::Here;
+    for line in crumpet_fetch::teacake::before_google_play(platform, for_microg) {
+        eprintln!("{line}");
+    }
+    let terms = crumpet_fetch::teacake::googles_terms();
+    eprint!("{}\n  {}\nSet up Google Play? [y/N] ", terms.name, terms.url);
+    let mut said = String::new();
+    let _ = std::io::stdin().read_line(&mut said);
+    match said.trim().to_lowercase().as_str() {
+        "y" | "yes" => Ok(()),
+        _ => Err("Google Play was not set up, and nothing was installed.".to_string()),
+    }
+}
+
+/// Apps that came from Google Play since this program last sent the person there for them.
+fn take_in_from_play(dirs: &Dirs, state_path: &Files) {
+    let came = crumpet_fetch_install::teacake::kept_from_play(dirs, &Library::open(&state_path.library).0);
+    if came.is_empty() {
+        return;
+    }
+    let kept = state_to_change(state_path).and_then(|(mut state, mut was)| {
+        came.iter().for_each(|app| state.record_install(app.entry(now_unix())));
+        state.save_beside(&state_path.library, &mut was).map_err(|e| e.to_string())
+    });
+    if let Err(why) = kept {
+        eprintln!("An app from Google Play is here, but not in the library: {why}");
+    }
 }
 
 /// An AI model with terms of its maker's own is fetched once the person has said yes to them.
@@ -982,7 +1026,7 @@ fn record(
     seen: crumpet_fetch::guard::Seen,
 ) -> Result<(), String> {
     use install::finish::{self, Keeper, Step};
-    if finish::keeper_of(&option.plan.action, details.summary.id.source) != Keeper::Library {
+    if finish::keeper_after(&option.plan.action, details.summary.id.source, outcome) != Keeper::Library {
         return Ok(());
     }
     let (mut state, mut was) = state_to_change(state_path).map_err(|e| format!("installed, but {e}"))?;

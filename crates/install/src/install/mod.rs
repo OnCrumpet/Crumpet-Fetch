@@ -531,6 +531,42 @@ fn execute_step(
         });
     }
 
+    let play_package = asset.url.rsplit_once("details?id=").map(|(_, package)| package).unwrap_or_default();
+    if plan.action == Action::SetUpGooglePlay {
+        // (Before the setup, which would be for nothing.)
+        crate::teacake::not_from_elsewhere(dirs, app, play_package)?;
+        // (Said yes to by the client's question: see `teacake::before_google_play`.)
+        if !accepted.contains(&crumpet_fetch::teacake::googles_terms().key) {
+            return Err(crumpet_fetch::told::Told::new("Google Play has to be set up first.")
+                .detail("Crumpet Market shows what that means, and sets it up once you agree.")
+                .into());
+        }
+        let start_over = accepted.iter().any(|key| key == crumpet_fetch::teacake::STARTS_OVER);
+        if crate::teacake::set_up(http, dirs, crate::teacake::With::GooglePlay { start_over }, progress)? {
+            return Err(crumpet_fetch::told::Told::new("Restart this computer, then install {name}.")
+                .plain("Restart this computer, then install this app.")
+                .detail("Google Play is set up. It starts working after a restart.")
+                .action(crumpet_fetch::told::Action::Restart)
+                .into());
+        }
+    }
+
+    if matches!(plan.action, Action::GooglePlay | Action::SetUpGooglePlay) {
+        let started_by = crate::teacake::get_from_play(dirs, app, play_package, progress)?;
+        let message = match started_by {
+            Some(_) => "Installed from Google Play.",
+            None => "Google Play is taking it from here. Once it is installed there, it is in your Library.",
+        };
+        return Ok(Outcome {
+            message: message.to_string(),
+            store_managed: started_by.is_some(),
+            file: started_by,
+            flatpak_app: None,
+            package: None,
+            source: None,
+        });
+    }
+
     if plan.action == Action::OpenStore {
         if !store_link_ok(&asset.url) {
             return Err(Error::Unsupported(format!("Refusing to open \"{}\": not a store link", asset.url)));
@@ -1078,6 +1114,8 @@ fn execute_step(
         | Action::AddOn
         | Action::Extension
         | Action::ServerApp
+        | Action::GooglePlay
+        | Action::SetUpGooglePlay
         | Action::OpenStore => unreachable!("handled above"), // (not shown)
     }
 }

@@ -98,10 +98,12 @@ pub fn here(dirs: &Dirs, library: &crumpet_fetch::library::Library) -> Vec<crump
                 let folder = folder_of(dirs, Path::new(run))?;
                 Some(known(package_of(&folder)?, Engine::of(&folder) == Engine::Droidloom))
             }
-            // (Its label begins with the kind of file it was.)
+            // (Its label begins with the kind of file it was. What is from Google Play is
+            // nothing else, and had no file.)
             None => {
                 let kind = crumpet_fetch::asset::Format::Apk.label();
-                let was = app.label.split(" · ").next() == Some(kind);
+                let from_play = app.id.starts_with("play:"); // (not shown)
+                let was = from_play || app.label.split(" · ").next() == Some(kind);
                 was.then(|| known(String::new(), false))
             }
         }
@@ -697,6 +699,10 @@ fn install_with(
         let _ = ask(&runner, &["uninstall", &package, "--engine", engine.name()], &mut || true);
         let _ = std::fs::remove_dir_all(&folder);
     }
+    // (Got elsewhere after all: nothing is awaited from Google Play any more.)
+    if placed.is_ok() && is_new {
+        play::not_sent_for(dirs, &package);
+    }
     // (Kept while the app may be there with nothing here that says so.)
     if placed.is_ok() || has_app(&runner, &package, engine) == Some(false) {
         let _ = std::fs::remove_file(coming);
@@ -839,8 +845,15 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
         let _ = std::fs::remove_file(entry);
     }
     std::fs::remove_dir_all(folder)?;
+    play::not_sent_for(dirs, &package);
     Ok(())
 }
+
+mod play;
+pub use play::{
+    before_microg, droidloom_is_here, games_here, get_from_play, google_play_here, kept_from_play, microg_here,
+    not_from_elsewhere, set_up, start_in_droidloom, Came, MicroG, With,
+};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests;

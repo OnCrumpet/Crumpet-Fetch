@@ -203,7 +203,13 @@ impl FromPhone {
 
     /// The same, at this one address of the device's.
     pub fn start_on(ip: IpAddr, what: What, language: &str, look: &str, done: &str) -> std::io::Result<FromPhone> {
-        let page = Page { what: look.to_string(), send: String::new(), done: done.to_string(), sealed: true };
+        let page = Page {
+            what: look.to_string(),
+            done: done.to_string(),
+            language: language.to_string(),
+            sealed: true,
+            ..Page::default()
+        };
         // The page sends only to a home network's address: from anywhere else no code, scanned
         // or typed, would bring anything back.
         if !reached_by_the_page(ip) {
