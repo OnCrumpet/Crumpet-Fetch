@@ -135,6 +135,9 @@ fn enough(version: libc::c_long) -> bool {
     version >= 2
 }
 
+/// The first version whose engine keeps Android apps away from the desktop's password store.
+pub const SAFE: &str = "0.1.3";
+
 /// The one to fetch on a computer that has none. Always one that was tried with Crumpet,
 /// never "the newest".
 ///
@@ -142,9 +145,9 @@ fn enough(version: libc::c_long) -> bool {
 /// only a computer that has Teacake already is offered Android apps.]
 pub fn release(arch: Arch) -> Option<Release> {
     (arch == Arch::X86_64).then_some(Release {
-        version: "0.1.2",
-        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.2/teacake-0.1.2-x86_64.tar.gz",
-        sha256: "a5e3b6bb0b1825fee1006fecb0f7b05ece1b47bb0200e90e131338d3b2768bbe",
+        version: "0.1.3",
+        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.3/teacake-0.1.3-x86_64.tar.gz",
+        sha256: "decc2ecc68ed864455bc5e195aaff6c719747e4df919392b1fa0d7aaa5cc3488",
     })
 }
 
@@ -156,6 +159,7 @@ mod tests {
     fn the_version_to_fetch_is_named_the_same_throughout() {
         let release = super::release(Arch::X86_64).unwrap();
         let version = release.version;
+        assert!(!crate::version::is_newer(super::SAFE, version));
         assert_eq!(
             release.url,
             format!(
