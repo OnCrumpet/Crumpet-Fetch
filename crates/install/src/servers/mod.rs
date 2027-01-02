@@ -29,6 +29,11 @@
 pub mod account;
 mod alone;
 mod machine;
+pub mod moonlight;
+#[cfg(feature = "remote")]
+pub mod moonshine;
+pub mod nearby;
+pub mod others;
 #[cfg(feature = "remote")]
 mod pinned;
 mod place;
