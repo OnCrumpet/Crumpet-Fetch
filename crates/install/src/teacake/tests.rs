@@ -3,8 +3,8 @@ use crate::test_program::a_program;
 use crumpet_fetch::model::Asset;
 use std::cell::Cell;
 
-const PACKAGE: &str = "org.example.mines";
-const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
+pub(super) const PACKAGE: &str = "org.example.mines";
+pub(super) const SIGNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22";
 
 /// Stands in for Teacake: writes down what it was asked, keeps the apps it was given in
@@ -12,7 +12,7 @@ const OTHER: &str = "bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb22bb2
 /// what it says when that goes wrong, `info.says` what is in the file. `setup` renews its
 /// own build of the engine, unless a file `no-engine` says that this could not be had: then
 /// it puts the official one there and says that all is well, as the real one does.
-const TEACAKE: &str = r#"#!/bin/sh
+pub(super) const TEACAKE: &str = r#"#!/bin/sh
 here="@HERE@"
 if [ "$*" = --version ]; then echo "teacake $(cat "$here/version")"; exit 0; fi
 echo "$*" >> "$here/asked"
@@ -66,14 +66,14 @@ for last; do :; done
 rm -r "$here/flatpak/$last"
 "#;
 
-struct Trial {
-    dirs: Dirs,
-    root: PathBuf,
+pub(super) struct Trial {
+    pub(super) dirs: Dirs,
+    pub(super) root: PathBuf,
 }
 
 impl Trial {
     /// A computer with Flatpak and Teacake.
-    fn new(tag: &str) -> Trial {
+    pub(super) fn new(tag: &str) -> Trial {
         // (A quote in its name: the paths are written into a script.)
         let root = std::env::temp_dir().join(format!("crumpet-teacake-{tag}-it's-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -101,24 +101,24 @@ impl Trial {
         trial
     }
 
-    fn says(&self, name: &str, what: &str) {
+    pub(super) fn says(&self, name: &str, what: &str) {
         std::fs::write(self.root.join(name), what).unwrap();
     }
 
-    fn fails(&self, command: &str, code: &str, message: &str) {
+    pub(super) fn fails(&self, command: &str, code: &str, message: &str) {
         let said = format!(r#"{{"ok":false,"error":{{"code":"{code}","message":"{message}"}}}}"#);
         self.says(&format!("{command}.fails"), &said);
     }
 
     /// What it was asked since the last time, whole.
-    fn asked_whole(&self) -> Vec<String> {
+    pub(super) fn asked_whole(&self) -> Vec<String> {
         let asked = std::fs::read_to_string(self.root.join("asked")).unwrap_or_default();
         let _ = std::fs::remove_file(self.root.join("asked"));
         asked.lines().map(str::to_string).collect()
     }
 
     /// The commands of it alone, less those that only ask what is there.
-    fn asked(&self) -> Vec<String> {
+    pub(super) fn asked(&self) -> Vec<String> {
         let words = self.asked_whole().into_iter().filter_map(|line| line.split(' ').nth(1).map(str::to_string));
         words.filter(|word| word != "list").collect()
     }
@@ -132,11 +132,11 @@ impl Trial {
         self.root.join("has").join(PACKAGE).exists()
     }
 
-    fn install(&self, signer: &str) -> Result<PathBuf> {
+    pub(super) fn install(&self, signer: &str) -> Result<PathBuf> {
         self.install_from(&Nothing, None, signer)
     }
 
-    fn install_from(&self, http: &dyn Http, release: Option<Release>, signer: &str) -> Result<PathBuf> {
+    pub(super) fn install_from(&self, http: &dyn Http, release: Option<Release>, signer: &str) -> Result<PathBuf> {
         install_with(
             http,
             &self.dirs,
@@ -171,13 +171,13 @@ impl Trial {
     }
 
     /// Droidloom's programs.
-    fn has_droidlooms_programs(&self) -> [PathBuf; 2] {
+    pub(super) fn has_droidlooms_programs(&self) -> [PathBuf; 2] {
         let programs = DROIDLOOMS_PROGRAMS.map(|name| self.root.join("bin").join(name));
         programs.iter().for_each(|program| a_program(program, "#!/bin/sh\n"));
         programs
     }
 
-    fn folder(&self) -> PathBuf {
+    pub(super) fn folder(&self) -> PathBuf {
         root(&self.dirs).join(PACKAGE)
     }
 }
@@ -227,7 +227,7 @@ fn asset(package: &str, signer: &str) -> Asset {
 }
 
 /// Is asked for nothing.
-struct Nothing;
+pub(super) struct Nothing;
 impl Http for Nothing {
     fn get(&self, url: &str) -> Result<String> {
         panic!("{url}")
@@ -249,15 +249,16 @@ impl Http for Stopped {
 }
 
 /// Has Teacake's archive, with this in it as the program.
-struct Site {
-    program: String,
-    fails: Cell<bool>,
+pub(super) struct Site {
+    pub(super) program: String,
+    pub(super) fails: Cell<bool>,
 }
 
 // (Asked by the one thread of its test.)
 unsafe impl Sync for Site {}
 
-const PINNED: Release = Release { version: "0.2.0", url: "https://example.org/teacake.tar.gz", sha256: "AB12" };
+pub(super) const PINNED: Release =
+    Release { version: "0.2.0", url: "https://example.org/teacake.tar.gz", sha256: "AB12" };
 
 impl Http for Site {
     fn get(&self, url: &str) -> Result<String> {
@@ -911,6 +912,8 @@ fn teacake_is_fetched_once_and_only_as_it_was_pinned() {
     site.fails.set(false);
     trial.install_from(&site, Some(newer), SIGNER).unwrap();
     trial.install_from(&Nothing, Some(newer), SIGNER).expect("it is here at the same place");
+    // Another Crumpet app goes with an older one: what the newer mended is not undone.
+    trial.install_from(&Nothing, Some(PINNED), SIGNER).expect("the newer one stays");
     // The system's own is used as it is.
     std::fs::remove_file(own).unwrap();
     a_program(&trial.root.join("bin/teacake"), &TEACAKE.replace("@HERE@", &trial.root.display().to_string()));

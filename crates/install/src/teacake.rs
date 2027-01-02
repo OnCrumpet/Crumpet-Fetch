@@ -170,8 +170,9 @@ pub fn find_runner(dirs: &Dirs) -> Option<PathBuf> {
 }
 
 /// Teacake to install an app with: the one that is here, else it is fetched. The store's
-/// own copy is fetched again where it is of another version than this Crumpet goes with; if
-/// that cannot be had, the one that is here does.
+/// own copy is fetched again where it is of an older version than this Crumpet goes with; if
+/// that cannot be had, the one that is here does. (A newer one, which another Crumpet app
+/// fetched, stays: what it mended would be undone.)
 fn runner_to_install_with(
     http: &dyn Http,
     dirs: &Dirs,
@@ -192,7 +193,11 @@ fn runner_to_install_with(
         });
     };
     let version = runner_home(dirs).join("teacake.version"); // (not shown)
-    if here.is_some() && std::fs::read_to_string(&version).is_ok_and(|is| is.trim() == release.version) {
+    let new_enough = |is: String| {
+        let is = is.trim();
+        !is.is_empty() && !crumpet_fetch::version::is_newer(release.version, is)
+    };
+    if here.is_some() && std::fs::read_to_string(&version).is_ok_and(new_enough) {
         return Ok(here.unwrap_or_default());
     }
     match (fetch_runner(http, dirs, release, progress), here) {
@@ -366,17 +371,37 @@ pub fn stays_behind(dirs: &Dirs, program: &Path) -> Option<&'static str> {
 }
 
 /// Which version of Teacake this is (`teacake 0.1.1`). `None`: it did not say.
-fn version_of(runner: &Path) -> Option<String> {
+fn version_of(runner: &Path, going: &mut dyn FnMut() -> bool) -> Option<String> {
     let mut command = Command::new(runner);
     command.arg("--version");
-    let said = side_program::run(command, &|_| None, &mut |_| Ok(()), &mut || true).ok()?;
-    said.out.split_whitespace().last().map(str::to_string)
+    let said = side_program::run(command, &|_| None, &mut |_| Ok(()), going).ok()?;
+    // (Not one of another program that has the same name.)
+    said.out.trim().strip_prefix("teacake ").map(str::to_string)
+}
+
+/// The newer of this Teacake and the one that the system has.
+fn newest(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) -> PathBuf {
+    let systems = dirs.programs.iter().map(|dir| dir.join("teacake")).find(|path| path.is_file());
+    let newer = systems.filter(|systems| systems != runner).filter(|systems| {
+        let (theirs, this) = (version_of(systems, going), version_of(runner, going));
+        theirs
+            .zip(this)
+            .and_then(|(theirs, this)| crumpet_fetch::version::compare(&theirs, &this))
+            .is_some_and(|it| it.is_gt())
+    });
+    newer.unwrap_or_else(|| runner.to_path_buf())
+}
+
+/// Is the engine that is here the build that goes with this Teacake? `None`: it did not say.
+fn engine_belongs_to(runner: &Path, going: &mut dyn FnMut() -> bool) -> Option<bool> {
+    let engines = ask(runner, &["engines"], going).ok()?.ok()?;
+    engines.as_array()?.iter().find(|engine| engine["id"] == ENGINE)?["matches"].as_bool()
 }
 
 /// Teacake 0.1.1 and later take what was saved in an app away also where the app itself is
 /// gone, and have a word for one of which nothing is there (`not_installed`).
 fn takes_what_was_kept(runner: &Path) -> bool {
-    version_of(runner).is_some_and(|is| !crumpet_fetch::version::is_newer("0.1.1", &is))
+    version_of(runner, &mut || true).is_some_and(|is| !crumpet_fetch::version::is_newer("0.1.1", &is))
 }
 
 /// Has the engine this app? `None`: Teacake could not say.
@@ -433,6 +458,11 @@ fn set_up_engine(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) ->
             Helper::Flatpak,
         ));
     }
+    // (One at a time: an app may be installed while the engine is being renewed.)
+    const TURN: &str = "engine"; // (not shown)
+    let _turn = turn_at(dirs, TURN, going)?;
+    // (Teacake puts its own build over a newer one too, and there is one for all of them.)
+    let runner = &newest(dirs, runner, going);
     // An engine that is there is only ever renewed by being set up again: so it is, once
     // for each version of Teacake.
     let version = side_program::run(
@@ -474,9 +504,13 @@ fn set_up_engine(dirs: &Dirs, runner: &Path, going: &mut dyn FnMut() -> bool) ->
     }
     match asked {
         // It says so too where its own build could not be had, and the official one was put
-        // beside the older of its own. Then this is tried again with the next app. (So it
-        // is for somebody who has both, and the newest of its own: they cannot be told apart.)
-        Ok(_) if own(&before) == own(&after) && after.iter().any(|(build, _)| !is_own(build)) => {
+        // beside the older of its own. Then this is tried again with the next app, unless it
+        // says that the one that is here is right.
+        Ok(_)
+            if own(&before) == own(&after)
+                && after.iter().any(|(build, _)| !is_own(build))
+                && engine_belongs_to(runner, going) != Some(true) =>
+        {
             journal::note("The engine may not have been updated"); // (not shown)
         }
         // (Not written: it is set up again next time.)
@@ -586,11 +620,12 @@ fn free_in_droidloom(
     }
 }
 
-/// Wait until no other Crumpet app is installing this one, unless the person stops.
-fn turn_at(dirs: &Dirs, package: &str, going: &mut dyn FnMut() -> bool) -> Result<crumpet_fetch::turn::Turn> {
+/// Wait until no other Crumpet app is at the same thing, be it an app or the engine, unless
+/// the person stops.
+fn turn_at(dirs: &Dirs, what: &str, going: &mut dyn FnMut() -> bool) -> Result<crumpet_fetch::turn::Turn> {
     let _ = std::fs::create_dir_all(runner_home(dirs));
     loop {
-        if let Some(turn) = crumpet_fetch::turn::Turn::now(&runner_home(dirs).join(package)) {
+        if let Some(turn) = crumpet_fetch::turn::Turn::now(&runner_home(dirs).join(what)) {
             return Ok(turn);
         }
         if !going() {
@@ -842,5 +877,7 @@ pub(crate) fn remove(dirs: &Dirs, program: &Path) -> Result<()> {
     Ok(())
 }
 
+mod renew;
+pub use renew::{renew, Renewed};
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
