@@ -10,6 +10,11 @@
 //! 4. one brought up to date lately that people rate well;
 //! 5. one that people rate very well and few have.
 //!
+//! Where the person said that suggestions may go by what they like (`taste`), up to three
+//! places come before those, each for one thing they liked, play, want, looked at or have:
+//! something that does its job, or is of its kind. The rest are as above, so that there is
+//! always something else too.
+//!
 //! A place its rule has nothing for goes to the first rule. Never what is on the device
 //! already, nor what does not suit this kind of device or whoever uses it; and, while there
 //! is enough to choose from, not what the last fourteen days showed, nor more than two of a
@@ -21,6 +26,7 @@ use crate::catalog::Catalog;
 use crate::index::Section;
 use crate::model::{AppId, AppSummary, SourceKind};
 use crate::platform::FormFactor;
+use crate::taste::{kind_of, Sign, Signs, Told};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -34,6 +40,14 @@ pub enum Why {
     Rising(String),
     /// It does the job of this app, which is on the device.
     Because(String),
+    /// Like this one, which the person pressed Like on.
+    Liked(String),
+    /// Like this game, which they play.
+    Played(String),
+    /// Like this one, which is among their favourites.
+    Wanted(String),
+    /// Like this one, whose page they came back to.
+    Looked(String),
     /// Brought up to date lately, and rated well.
     Updated,
     /// Rated very well by the few who have it.
@@ -42,10 +56,30 @@ pub enum Why {
     Any,
 }
 
+impl Why {
+    fn of(told: &Told) -> Why {
+        let name = told.name.clone();
+        match told.why {
+            Sign::Liked => Why::Liked(name),
+            Sign::Played => Why::Played(name),
+            Sign::Wanted => Why::Wanted(name),
+            Sign::Looked => Why::Looked(name),
+            Sign::Has => Why::Because(name),
+        }
+    }
+
+    /// Does it say something of the person? Such a reason is not kept longer than it holds.
+    pub fn is_personal(&self) -> bool {
+        matches!(self, Why::Because(_) | Why::Liked(_) | Why::Played(_) | Why::Wanted(_) | Why::Looked(_))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
     pub app: AppSummary,
     pub why: Why,
+    /// The person likely wants it, by a strong sign: fit for a big banner.
+    pub strong: bool,
 }
 
 /// What the picks are made from.
@@ -59,6 +93,10 @@ pub struct From<'a> {
     pub all_in: bool,
     /// What is on the device: its id, and its name.
     pub have: &'a [(AppId, String)],
+    /// What the person likes ([`crate::taste::Taste::signs`]). `None` from a client that
+    /// keeps nothing of that, or has not asked the person yet: the picks are then as they
+    /// were before there was any. With it switched off, nothing personal is picked.
+    pub taste: Option<&'a Signs>,
     /// That is all there is: the device has been looked through. Until then a pick made
     /// because of an app that is not among them stands.
     pub all_here: bool,
@@ -75,6 +113,8 @@ const MOST_USED: usize = 40;
 const RISING: f32 = 1.3;
 /// No more of one kind than this in a day.
 const OF_A_KIND: usize = 2;
+/// How many places go by what the person likes, at most; and at least two never do.
+const PERSONAL: usize = 3;
 /// Fewer installs a month on Flathub than this is few.
 const FEW: u64 = 20_000;
 /// The kinds of website worth a pick. A mailbox or a search engine is much used too, and
@@ -105,6 +145,8 @@ struct KeptPick {
     #[serde(default)]
     min_age: Option<u8>,
     why: Why,
+    #[serde(default)]
+    strong: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -121,6 +163,9 @@ struct KeptDay {
     /// is asked for a game's age only where that is needed, so a pick may lack one.)
     #[serde(default)]
     family: (bool, Option<u8>),
+    /// Whether they went by what the person likes; `None` where nobody had asked them.
+    #[serde(default)]
+    personal: Option<bool>,
 }
 
 /// The days' picks as kept, the last day last.
@@ -138,11 +183,9 @@ impl Kept {
         serde_json::from_str(&text).unwrap_or_default()
     }
 
-    fn write(&self, dir: &Path) {
-        let fresh = dir.join("picks.json.new");
-        let _ = std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::write(&fresh, serde_json::to_string(self).unwrap_or_default()))
-            .and_then(|_| std::fs::rename(&fresh, dir.join(KEPT_AS)));
+    /// (Readable by the person alone: a reason may name what they like.)
+    fn write(&self, dir: &Path) -> crate::error::Result<()> {
+        crate::library::write_private(&dir.join(KEPT_AS), serde_json::to_string(self)?.as_bytes())
     }
 }
 
@@ -161,6 +204,7 @@ impl KeptPick {
             touch: pick.app.controls.touch,
             min_age: pick.app.min_age,
             why: pick.why.clone(),
+            strong: pick.strong,
         }
     }
 
@@ -177,7 +221,7 @@ impl KeptPick {
         app.controls.gamepad = self.gamepad;
         app.controls.touch = self.touch;
         app.min_age = self.min_age;
-        Some(Pick { app, why: self.why.clone() })
+        Some(Pick { app, why: self.why.clone(), strong: self.strong })
     }
 }
 
@@ -225,6 +269,31 @@ fn drawn(day: u64, mut from: Vec<(f64, AppSummary)>) -> Vec<AppSummary> {
     let lot = |(weight, app): &(f64, AppSummary)| chance(day, &app.id.to_string()).powf(1.0 / weight.max(0.000_001));
     from.sort_by(|a, b| lot(b).total_cmp(&lot(a)));
     from.into_iter().map(|(_, app)| app).collect()
+}
+
+/// What speaks for something, in the day's order: one that counts twice as much is twice as
+/// likely to come first. Each has its kind, by the lists where it did not know it, and none
+/// is for adults by what those say.
+fn by_lot(day: u64, taste: &Signs, from: &From) -> Vec<Told> {
+    let sections = || from.rows.iter().chain(from.lists).flat_map(|section| &section.apps);
+    let mut all: Vec<(f64, Told)> = Vec::new();
+    for told in &taste.all {
+        let mut told = told.clone();
+        if let Some(listed) = sections().find(|app| app.id == told.id) {
+            if listed.adult || listed.restricted {
+                continue;
+            }
+            if told.kind.is_empty() {
+                told.kind = kind_of(listed);
+            }
+        }
+        let weight = taste.weight(&told, &told.kind);
+        if weight > 0.0 {
+            all.push((chance(day, &told.id.to_string()).powf(1.0 / weight), told));
+        }
+    }
+    all.sort_by(|a, b| b.0.total_cmp(&a.0));
+    all.into_iter().map(|(_, told)| told).collect()
 }
 
 /// What saves videos and music from sites that mostly do not allow that, on Flathub.
@@ -290,13 +359,64 @@ impl Catalog {
     /// (a made-up device). Costs no network requests. Until everything they are chosen from
     /// has come (`From::all_in`), those of the day before stand where there are any, and on
     /// a first start those that can be chosen so far.
+    ///
+    /// A reason that says something of the person goes from the file with what it speaks of:
+    /// what they no longer like, or had forgotten, is not left standing there.
     pub fn picks_of_the_day(&self, dir: Option<&Path>, from: From) -> Vec<Pick> {
         let mut held = self.picks_kept.lock().unwrap_or_else(|held| held.into_inner());
         let kept = held.get_or_insert_with(|| dir.map(Kept::read).unwrap_or_default());
+        let personal = |kept: &Kept| -> Vec<(String, Why)> {
+            let picks = kept.days.iter().flat_map(|day| &day.picks).filter(|pick| pick.why.is_personal());
+            picks.map(|pick| (pick.id.clone(), pick.why.clone())).collect()
+        };
+        let before = personal(kept);
+        let picks = self.todays(kept, dir, from);
+        for old in kept.days.iter_mut().flat_map(|day| &mut day.picks).filter(|old| old.why.is_personal()) {
+            if !picks.iter().any(|pick| pick.app.id.to_string() == old.id && pick.why == old.why) {
+                old.why = Why::Any;
+                old.strong = false;
+            }
+        }
+        let after = personal(kept);
+        if let (true, Some(dir)) = (before.iter().any(|reason| !after.contains(reason)), dir) {
+            let _ = kept.write(dir);
+        }
+        picks
+    }
+
+    /// Nothing that a pick says of the person is kept any longer, in the file either: they
+    /// had what suggestions go by deleted. The picks themselves stay for the day.
+    pub fn forget_why_picked(&self, dir: Option<&Path>) -> crate::error::Result<()> {
+        let mut held = self.picks_kept.lock().unwrap_or_else(|held| held.into_inner());
+        let kept = held.get_or_insert_with(|| dir.map(Kept::read).unwrap_or_default());
+        let mut any = false;
+        for pick in kept.days.iter_mut().flat_map(|day| &mut day.picks).filter(|pick| pick.why.is_personal()) {
+            pick.why = Why::Any;
+            pick.strong = false;
+            any = true;
+        }
+        // (What a write that was cut short left names them just as well.)
+        for entry in dir.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_str().unwrap_or_default();
+            if name.strip_prefix(KEPT_AS).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".tmp")) {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        match dir {
+            // (One that an earlier change could not write may still be in the file.)
+            Some(dir) if any || dir.join(KEPT_AS).exists() => kept.write(dir),
+            _ => Ok(()),
+        }
+    }
+
+    fn todays(&self, kept: &mut Kept, dir: Option<&Path>, from: From) -> Vec<Pick> {
         // (After a clock put back, what was kept for days to come is forgotten.)
         kept.days.retain(|kept| kept.day <= from.day && from.day - kept.day <= REST);
         let here = Here::new(from.have);
-        let fits = |app: &AppSummary| self.may_be_picked(app) && !here.has(app);
+        let fits = |app: &AppSummary| {
+            self.may_be_picked(app) && !here.has(app) && from.taste.is_none_or(|taste| taste.allow(app))
+        };
         // For whom it is, as the lists have it now, too: they may have learned that since.
         // (Not whether it suits the device: a list that knows less of it than the one it was
         // picked from would take it out again.)
@@ -308,12 +428,18 @@ impl Catalog {
         // Is what was said of it still so? The app may have been removed since, or the store
         // that counts switched off.
         let holds = |why: &Why| match why {
+            why if why.is_personal() && from.taste.is_some_and(|taste| !taste.on) => false,
             Why::Because(name) => !from.all_here || from.have.iter().any(|(_, here)| here == name),
+            Why::Liked(_) | Why::Played(_) | Why::Wanted(_) | Why::Looked(_) => {
+                from.taste.is_some_and(|taste| taste.all.iter().any(|told| Why::of(told) == *why))
+            }
             Why::Rising(store) => !self.disabled.iter().any(|off| off.label() == store),
             _ => true,
         };
         let family = (self.parental.family_mode, self.parental.up_to_age);
-        let otherwise = |last: &KeptDay| last.by_use != self.essentials || last.family != family;
+        let personal = from.taste.map(|taste| taste.on);
+        let otherwise =
+            |last: &KeptDay| last.by_use != self.essentials || last.family != family || last.personal != personal;
         let still_good = |day: &KeptDay| -> Vec<Pick> {
             let picks = day.picks.iter().filter(|_| !otherwise(day)).filter_map(KeptPick::pick);
             // (No more than there are places: one that had gone may be fit again.)
@@ -362,16 +488,16 @@ impl Catalog {
                     // (Of the days before only what was shown is of use, and not what the
                     // person had: that is not kept on record here.)
                     for pick in kept.days.iter_mut().flat_map(|day| &mut day.picks) {
-                        if matches!(pick.why, Why::Because(_)) {
+                        if pick.why.is_personal() {
                             pick.why = Why::Any;
                         }
                     }
                     let (by_use, bare) = (self.essentials, from.lists.is_empty());
-                    kept.days.push(KeptDay { day: from.day, picks: picked.collect(), by_use, bare, family });
+                    kept.days.push(KeptDay { day: from.day, picks: picked.collect(), by_use, bare, family, personal });
                 }
             }
             if let Some(dir) = dir {
-                kept.write(dir);
+                let _ = kept.write(dir);
             }
         }
         picks
@@ -482,31 +608,70 @@ impl Catalog {
             (Why::Updated, evenly(updated)),
             (Why::Gem, evenly(gems)),
         ];
-        let add = |picks: &mut Vec<Pick>, why: Why, apps: Vec<AppSummary>, of_a_kind: usize| -> bool {
+        let add = |picks: &mut Vec<Pick>, (why, strong): (Why, bool), apps: Vec<AppSummary>, of_a_kind: usize| {
             let good = |app: &AppSummary| {
                 let same = |pick: &Pick| pick.app.id == app.id || pick.app.name.eq_ignore_ascii_case(&app.name);
                 let alike = picks.iter().filter(|pick| !kind(app).is_empty() && kind(&pick.app) == kind(app)).count();
                 !picks.iter().any(same) && alike < of_a_kind
             };
             let found = apps.into_iter().find(good);
-            found.map(|app| picks.push(Pick { app, why })).is_some()
+            found.map(|app| picks.push(Pick { app, why, strong })).is_some()
         };
+        if let Some(taste) = from.taste.filter(|taste| taste.on) {
+            let places = PERSONAL.min(from.how_many.saturating_sub(2));
+            let listed = all(from.lists);
+            for told in by_lot(from.day, taste, from) {
+                if picks.iter().filter(|pick| pick.why.is_personal()).count() >= places {
+                    break;
+                }
+                let why = Why::of(&told);
+                if picks.iter().any(|pick| pick.why == why) {
+                    continue;
+                }
+                // What does its job first; then what is of its kind, the better known sooner.
+                let this = [(told.id.clone(), told.name.clone())];
+                let mut apps: Vec<AppSummary> = self
+                    .for_what_is_here(from, &this, &own, &listed, &new)
+                    .into_iter()
+                    .flat_map(|(_, apps)| apps)
+                    .collect();
+                let same = |app: &&AppSummary| !told.kind.is_empty() && kind_of(app) == told.kind;
+                let same = own.iter().chain(&listed).filter(same).filter(|app| app.id != told.id);
+                let quality = |app: &AppSummary| {
+                    let stars = app.rating.or_else(|| self.rating_for(&app.id)).filter(|rating| rating.count >= 15);
+                    let stars = stars.map_or(0.0, |rating| f64::from((rating.stars - 3.0).max(0.0) / 2.0));
+                    0.1 + stars + if by_use { f64::from(charts.of(&app.id).score) } else { 0.0 }
+                };
+                apps.extend(drawn(from.day, same.map(|app| (quality(app), app.clone())).collect()));
+                // (A kind they want less of is less of a sign for what is of that kind.)
+                apps.retain(|app| taste.weight(&told, &kind_of(app)) > 0.0);
+                let strong = crate::taste::is_strong(taste.weight(&told, &told.kind));
+                add(picks, (why, strong), apps, OF_A_KIND);
+            }
+        }
         for (why, apps) in rules {
             let has = |pick: &Pick| std::mem::discriminant(&pick.why) == std::mem::discriminant(&why);
             if picks.len() >= from.how_many || picks.iter().any(has) {
                 continue;
             }
             if matches!(why, Why::Because(_)) {
-                for (name, apps) in self.for_what_is_here(from, &own, &all(from.lists), &new) {
-                    if add(picks, Why::Because(name), apps, OF_A_KIND) {
+                // (Where the person was asked, what they have has had its turn above, or is
+                // not to be gone by.)
+                if from.taste.is_some() {
+                    continue;
+                }
+                let mut have = from.have.to_vec();
+                have.sort_by(|a, b| chance(from.day, &a.0.to_string()).total_cmp(&chance(from.day, &b.0.to_string())));
+                for (name, apps) in self.for_what_is_here(from, &have, &own, &all(from.lists), &new) {
+                    if add(picks, (Why::Because(name), false), apps, OF_A_KIND) {
                         break;
                     }
                 }
             } else {
-                add(picks, why, apps, OF_A_KIND);
+                add(picks, (why, false), apps, OF_A_KIND);
             }
         }
-        while picks.len() < from.how_many && add(picks, mostly(), popular.clone(), OF_A_KIND) {}
+        while picks.len() < from.how_many && add(picks, (mostly(), false), popular.clone(), OF_A_KIND) {}
         if picks.len() == from.how_many {
             return;
         }
@@ -523,22 +688,21 @@ impl Catalog {
         again.sort_by_key(|(day, _)| *day);
         let again: Vec<AppSummary> = again.into_iter().map(|(_, app)| app).collect();
         for of_a_kind in [OF_A_KIND, from.how_many] {
-            while picks.len() < from.how_many && add(picks, mostly(), again.clone(), of_a_kind) {}
+            while picks.len() < from.how_many && add(picks, (mostly(), false), again.clone(), of_a_kind) {}
         }
     }
 
-    /// For each app on the device, in the day's order, those that do its job: by the groups
+    /// For each of these apps, in their order, those that do its job: by the groups
     /// kept for that (`alike`), else those filed under the same kind whose own few words
     /// say the same as its do.
     fn for_what_is_here(
         &self,
         from: &From,
+        have: &[(AppId, String)],
         own: &[AppSummary],
         lists: &[AppSummary],
         new: &dyn Fn(&AppSummary) -> bool,
     ) -> Vec<(String, Vec<AppSummary>)> {
-        let mut have: Vec<&(AppId, String)> = from.have.iter().collect();
-        have.sort_by(|a, b| chance(from.day, &a.0.to_string()).total_cmp(&chance(from.day, &b.0.to_string())));
         let known = || own.iter().chain(lists);
         // What the rows and lists say of what is on the device: they hold that too.
         let said = |id: &AppId, name: &str| {
