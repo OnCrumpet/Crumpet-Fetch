@@ -1,4 +1,4 @@
-- Teacake 0.1.3 is the one that is fetched. It closes a security hole: in the engine before
+- Teacake 0.1.4 is the one that is fetched. 0.1.3 closed a security hole: in the engine before
   it, an Android app could read what other programs keep in the desktop's password store.
 - `teacake::renew` brings Teacake and its engine up to date where apps that Crumpet installed
   run in them, without anything being installed. Until now that waited for the next app, so

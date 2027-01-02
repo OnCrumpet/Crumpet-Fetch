@@ -324,13 +324,18 @@ fn reviewed(summary: &AppSummary, option: Option<&InstallOption>, own: &[Fact], 
     }
 }
 
+/// Is this an Android app on a Linux, whoever brings it?
+fn through_teacake(action: &Action) -> bool {
+    matches!(action, Action::AndroidApp | Action::GooglePlay | Action::SetUpGooglePlay)
+}
+
 /// Whether it is kept apart from the person's files and other programs. Where each app
 /// asks for what it may reach, it is the better one only once that is known (`own`) and
 /// is nothing much: a Flatpak that reads all the person's files is held by very little.
 fn sandbox(summary: &AppSummary, option: Option<&InstallOption>, own: &[Fact], system: &str) -> Cell {
     // (By an engine of its own, which is no sandbox of the system's: what it does is said
     // among the page's security details.)
-    if option.is_some_and(|option| option.plan.action == Action::AndroidApp) {
+    if option.is_some_and(|option| through_teacake(&option.plan.action)) {
         return cell(Plain, "Through Teacake");
     }
     let facts = safety::of_app(summary, option, own.to_vec(), system);
@@ -423,7 +428,7 @@ fn runs_here(details: &AppDetails, nothing: bool, blocked: Option<&crate::antich
     let through = match summary.id.source {
         SourceKind::Web | SourceKind::XboxCloud => "In a browser",
         _ if summary.through_proton || action == Some(&Action::WindowsApp) || for_windows => "Through Proton",
-        _ if action == Some(&Action::AndroidApp) || for_android => "Through Teacake",
+        _ if action.is_some_and(through_teacake) || for_android => "Through Teacake",
         _ => "",
     };
     let runs = advice::runs_line(warning, blocked).map(|(runs, _, _)| runs);
@@ -783,6 +788,14 @@ mod tests {
         app.summary.warning = None;
         assert_eq!(said(runs_here(&app, false, None)), ("Made for this system".into(), Better));
         assert_eq!(said(runs_here(&app, true, None)), ("Not for this device".into(), Mind));
+        // (What Google Play brings to a Linux is no more made for it than any Android file.)
+        for action in [Action::AndroidApp, Action::GooglePlay, Action::SetUpGooglePlay] {
+            let mut android = app.clone();
+            let file = &mut android.release.as_mut().unwrap().options[0];
+            file.plan.action = action;
+            assert_eq!(sandbox(&android.summary, Some(file), &[], "Arch Linux"), cell(Plain, "Through Teacake"));
+            assert_eq!(said(runs_here(&android, false, None)), ("Through Teacake".into(), Plain));
+        }
         let blocked = crate::anticheat::Blocked {
             game: "Fern".into(),
             block: crate::anticheat::Block::Denied,

@@ -145,9 +145,9 @@ pub const SAFE: &str = "0.1.3";
 /// only a computer that has Teacake already is offered Android apps.]
 pub fn release(arch: Arch) -> Option<Release> {
     (arch == Arch::X86_64).then_some(Release {
-        version: "0.1.3",
-        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.3/teacake-0.1.3-x86_64.tar.gz",
-        sha256: "decc2ecc68ed864455bc5e195aaff6c719747e4df919392b1fa0d7aaa5cc3488",
+        version: "0.1.4",
+        url: "https://github.com/OnCrumpet/Teacake/releases/download/v0.1.4/teacake-0.1.4-x86_64.tar.gz",
+        sha256: "cbe05b23c6b6ab8f76d57d4e91d7076595f5e0ac0f924408825c5f4602fc27c0",
     })
 }
 

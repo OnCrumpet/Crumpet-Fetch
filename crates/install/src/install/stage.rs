@@ -49,10 +49,15 @@ impl Stage {
             Stage::AddingPieces => "Adding what the app needs…".to_string(),
             Stage::Installing => format!("Installing {name}"),
             Stage::AddingGooglePlay => "Setting up Google Play…".to_string(),
-            Stage::InGooglePlay => {
-                "Continue in the Play Store window. If Google asks for a way to pay, Skip is enough for free apps."
-                    .to_string()
-            }
+            Stage::InGooglePlay => "Continue in the Play Store window".to_string(),
+        }
+    }
+
+    /// What helps the person with it, for where there is room for a sentence. Empty for most.
+    pub fn hint(&self) -> &'static str {
+        match self {
+            Stage::InGooglePlay => "If Google asks for a way to pay, Skip is enough for free apps.",
+            _ => "",
         }
     }
 
@@ -320,5 +325,9 @@ Extracting its own files
         assert_eq!(stage.downloaded().as_deref(), Some("325 MB"));
         assert_eq!(Stage::DownloadingProton(0).downloaded(), None);
         assert_eq!(Stage::Installing.line("Robo 3T"), "Installing Robo 3T");
+        for stage in [Stage::AddingGooglePlay, Stage::InGooglePlay, Stage::AddingPieces] {
+            assert!(stage.line("Robo 3T").len() <= 34, "it stands in a button: {}", stage.line("Robo 3T"));
+        }
+        assert!(Stage::InGooglePlay.hint().contains("Skip") && Stage::Installing.hint().is_empty());
     }
 }
