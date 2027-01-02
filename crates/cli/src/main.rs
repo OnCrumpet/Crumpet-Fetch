@@ -1095,6 +1095,23 @@ fn upgrade(
     named: &[String],
 ) -> Result<(), String> {
     let state = Library::open(&state_path.library).0;
+    // (What runs the Android apps is no entry of the library, and is renewed with all of it.)
+    if named.is_empty() {
+        use crumpet_fetch_install::teacake::Renewed;
+        match crumpet_fetch_install::teacake::renew(catalog.http().as_ref(), dirs, &mut |_, _| true) {
+            Ok(Renewed::Yes) => {
+                println!("What runs your Android apps was updated. It is used the next time you open one.")
+            }
+            Ok(Renewed::NotNeeded) => {}
+            Ok(Renewed::SystemsIsOld) => eprintln!(
+                "Your system's Teacake is too old to keep Android apps away from your saved passwords. Update it the way you installed it."
+            ),
+            Ok(Renewed::StillOld) => {
+                eprintln!("What runs your Android apps is still an older version. A newer one could not be had.")
+            }
+            Err(e) => eprintln!("What runs your Android apps could not be updated: {}", why_not(&e, "Teacake")),
+        }
+    }
     let wanted: Vec<&InstalledApp> = state
         .library
         .iter()
