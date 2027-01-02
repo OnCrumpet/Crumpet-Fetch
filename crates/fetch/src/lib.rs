@@ -138,6 +138,7 @@ pub mod torrent;
 pub mod torrent_match;
 pub mod torrent_search;
 pub mod trackers;
+pub mod troubles;
 pub mod turn;
 pub mod version;
 pub mod videos;
