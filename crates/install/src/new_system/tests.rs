@@ -386,7 +386,7 @@ mod script {
     #[test]
     fn going_away_while_it_unpacks_ends_it() {
         let mut trial = Trial::new("slow");
-        trial.installer.before.push_str("xz() { while :; do head -c 500000 /dev/zero; sleep 0.1; done; }\n");
+        trial.installer.before.push_str("xz() { while :; do head -c 500000 /dev/zero || exit; sleep 0.1; done; }\n");
         let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |percent| percent == 0);
         assert!(matches!(end.err(), Some(Error::Cancelled)));
         trial.until(&|| trial.left() == 0);
@@ -427,13 +427,18 @@ mod script {
     fn the_password_is_asked_for_by_what_the_client_says() {
         let trial = Trial::new("elevate");
         let asks = trial.folder.join("asks");
-        std::fs::write(&asks, format!("#!/bin/sh\necho \"$@\" > '{}/asked'\nexit 126\n", trial.folder.display()))
-            .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&asks, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let script = format!("#!/bin/sh\necho \"$@\" > '{}/asked'\nexit 126\n", trial.folder.display());
+        crate::test_program::a_program(&asks, &script);
         let end = Installer::here(&asks).open(Path::new("x"), &trial.image, &mut |_| true);
         assert!(end.err().unwrap().to_string().contains("wasn't given"));
         assert!(trial.read("asked").contains("unshare --mount"));
+        // Given the right password, what fails after it is not called a wrong one.
+        for what in ["false", "/nowhere/to/be/found"] {
+            crate::test_program::a_program(&asks, &format!("#!/bin/sh\nexec \"$1\" \"$2\" \"$3\" \"$4\" {what}\n"));
+            let end = Installer::here(&asks).open(Path::new("x"), &trial.image, &mut |_| true);
+            let said = end.err().unwrap().to_string();
+            assert!(said.contains("couldn't be opened"), "{what}: {said}");
+        }
     }
 
     #[test]

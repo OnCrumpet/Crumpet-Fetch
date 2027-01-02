@@ -91,9 +91,11 @@ impl Installer {
     pub fn here(elevate: &Path) -> Installer {
         // (In mounts of its own, which are seen nowhere else and go when it ends.)
         let in_its_own = ["unshare", "--mount", "--propagation", "private", "sh"]; // (not shown)
-        let mut with = Vec::new();
-        // (What systemd counts among a person's own programs it ends when they log out, also
-        // where it runs as root.)
+                                                                                   // (The first thing that runs as root says so. What ends without a word before that was
+                                                                                   // the password, and what ends after it is something else, with the same numbers.)
+        let mut with = vec!["sh", "-c", "echo '{}'; exec \"$@\"", "sh"]; // (not shown)
+                                                                         // (What systemd counts among a person's own programs it ends when they log out, also
+                                                                         // where it runs as root.)
         if Path::new("/run/systemd/system").is_dir() {
             // (Without a name of its own, the system's list calls it by the whole script.)
             let scope = ["--scope", "--quiet", "--collect", "--slice=system.slice"]; // (not shown)
@@ -342,10 +344,10 @@ impl Session {
             return Ok(line);
         }
         match running.child.wait().ok().and_then(|ended| ended.code()) {
+            _ if running.begun => Err(not_opened("")),
             Some(126) => Err(crate::said::password_not_given_for_system()),
-            Some(127) => Err(crate::said::password_refused_for_system()),
-            // (`sudo`, which asks on a TV, ends with this after a third wrong password.)
-            Some(1) if !running.begun => Err(crate::said::password_refused_for_system()),
+            // (`sudo`, which asks on a TV, ends with 1 after a third wrong password.)
+            Some(127 | 1) => Err(crate::said::password_refused_for_system()),
             _ => Err(not_opened("")),
         }
     }
