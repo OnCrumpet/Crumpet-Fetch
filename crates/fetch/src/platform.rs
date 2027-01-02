@@ -137,6 +137,8 @@ pub struct LinuxInfo {
     /// Droidloom is here, a whole Android that Teacake can run apps in (see
     /// `compat::in_droidloom`): only an administrator can set it up, so the person did.
     pub droidloom: bool,
+    /// What is known of Google Play here (see [`Platform::know_google_play`]).
+    pub google_play: crate::teacake::PlayHere,
     /// Teacake's own engine can keep Android apps apart here (see `teacake::keeps_apart`).
     pub apart: bool,
     /// Flathub is set up in Flatpak but turned off (stock Fedora, until its
@@ -444,6 +446,33 @@ impl Platform {
         self.suits_teacake() && self.linux.as_ref().is_some_and(|linux| linux.android)
     }
 
+    /// What was found out about Google Play on this Linux. (A client asks the installer's
+    /// `teacake::google_play_here` at the start, and after setting it up.)
+    pub fn know_google_play(&mut self, is: crate::teacake::PlayHere) {
+        if let Some(linux) = self.linux.as_mut() {
+            linux.google_play = is;
+        }
+    }
+
+    /// What is known of Google Play on a Linux where Android apps are offered.
+    pub fn google_play_here(&self) -> crate::teacake::PlayHere {
+        match &self.linux {
+            Some(linux) if self.runs_android() => linux.google_play,
+            _ => Default::default(),
+        }
+    }
+
+    /// Why an app that is only on Google Play cannot be had on this Linux. `None`: it can
+    /// be, or there is nothing to say of it.
+    pub fn why_no_google_play(&self) -> Option<&'static str> {
+        self.google_play_here().why_not(self.form_factor == FormFactor::Tv)
+    }
+
+    /// Are Google Play's apps offered on this Linux: it is there, or can be set up?
+    pub fn offers_google_play(&self) -> bool {
+        self.google_play_here() != Default::default() && self.why_no_google_play().is_none()
+    }
+
     /// Are Windows programs offered here?
     pub fn runs_windows(&self) -> bool {
         self.os == Os::Linux && self.arch == Arch::X86_64 && self.linux.as_ref().is_some_and(|linux| linux.windows)
@@ -471,6 +500,7 @@ impl Platform {
                 windows: false,
                 android: false,
                 droidloom: false,
+                google_play: Default::default(),
                 apart: true,
                 flathub_off: false,
                 multilib_off: false,
@@ -1059,6 +1089,7 @@ fn detect_linux() -> LinuxInfo {
         android: false,
         // (`adb` is what Teacake removes an app from it with.)
         droidloom: on_path("droidloomctl") && on_path("adb"),
+        google_play: Default::default(),
         apart: crate::teacake::keeps_apart(),
         flathub_off: {
             let mut roots = vec![std::path::PathBuf::from("/var/lib/flatpak")];
