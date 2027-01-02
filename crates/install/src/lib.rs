@@ -34,6 +34,7 @@ pub mod teacake;
 mod test_program;
 #[cfg(feature = "torrents")]
 pub mod torrent_client;
+pub mod try_system;
 pub mod turns;
 pub mod umu;
 pub mod winrun;
