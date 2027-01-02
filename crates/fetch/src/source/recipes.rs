@@ -291,7 +291,8 @@ impl Source for Recipes {
             .map(|recipe| self.summary_of(recipe))
             .collect();
         // (Asked only where the name fits, as it means looking for a release.)
-        let fits = !words.is_empty() && words.iter().all(|word| "crumpet os".contains(word.as_str()) && word.len() > 1);
+        let name = "crumpet os"; // (not shown)
+        let fits = !words.is_empty() && words.iter().all(|word| name.contains(word.as_str()) && word.len() > 1);
         if fits {
             hits.extend(self.offers_crumpet_os(crate::crumpet_os::ID).and_then(|offer| offer.summary()));
         }

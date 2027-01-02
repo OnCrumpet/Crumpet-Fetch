@@ -28,6 +28,9 @@ use std::time::{Duration, Instant};
 /// Its page's id among the recipes.
 pub const ID: &str = "crumpet-os";
 
+/// As people know it, and as its installer says what is on a disk.
+pub const NAME: &str = "Crumpet OS"; // (not shown): a name, the same in every language
+
 /// Where its releases are. `/latest` is the newest one that is not a test.
 const RELEASES: &str = "https://github.com/OnCrumpet/Crumpet-OS/releases";
 
@@ -135,8 +138,7 @@ impl NotYet {
 struct Written {
     #[serde(default)]
     version: String,
-    /// Its installer makes room beside the Linux that is running. [The name is what was
-    /// proposed to Crumpet OS, and not agreed on yet.]
+    /// Its installer makes room beside the Linux that is running.
     #[serde(default)]
     beside_running: bool,
     #[serde(default)]
@@ -478,20 +480,26 @@ pub struct Offer {
     platform: Platform,
     newest: Mutex<Option<(Instant, Newest)>>,
     ground: OnceLock<Ground>,
+    made_up: bool,
 }
 
 impl Offer {
     pub fn new(http: Arc<dyn Http>, platform: &Platform) -> Offer {
-        Offer { http, platform: platform.clone(), newest: Mutex::new(None), ground: OnceLock::new() }
+        Offer { http, platform: platform.clone(), newest: Mutex::new(None), ground: OnceLock::new(), made_up: false }
     }
 
     /// One with these files for this computer, which nobody asks anyone for: a demo's.
     pub fn made_up(http: Arc<dyn Http>, platform: &Platform, images: Vec<Image>, ground: Ground) -> Offer {
-        let offer = Offer::new(http, platform);
+        let offer = Offer { made_up: true, ..Offer::new(http, platform) };
         let far = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
         *offer.newest.lock().unwrap() = Some((far, Ok(images.into())));
         let _ = offer.ground.set(ground);
         offer
+    }
+
+    /// A demo's, which must never be taken to a real disk.
+    pub fn is_made_up(&self) -> bool {
+        self.made_up
     }
 
     /// Its newest release's files for this processor, or why there are none to offer.
@@ -521,9 +529,11 @@ impl Offer {
     /// Its card. `None` as long as nothing of it can be installed from here.
     pub fn summary(&self) -> Option<AppSummary> {
         self.images().ok()?;
-        let mut summary = AppSummary::new(AppId::new(SourceKind::Recipe, ID), "Crumpet OS");
-        summary.summary = "An operating system for a TV or a desk, with Crumpet's apps".into();
-        summary.author = "Crumpet".into();
+        let mut summary = AppSummary::new(AppId::new(SourceKind::Recipe, ID), NAME);
+        summary.summary =
+            "An operating system for a TV or a desk, with Crumpet's apps. The system you use now can stay beside it."
+                .into();
+        summary.author = "Crumpet".into(); // (not shown): a name
         summary.homepage = "https://github.com/OnCrumpet/Crumpet-OS".into();
         summary.license = Some("Apache-2.0".into());
         summary.categories = vec!["systems"];
@@ -568,11 +578,15 @@ impl Offer {
         if let Some(why) = why_not(self.ground(), &image) {
             return Verdict::no(why);
         }
-        let tv = self.platform.form_factor == FormFactor::Tv;
+        let fits = (self.platform.form_factor == FormFactor::Tv) == (image.edition == Edition::Tv);
         Verdict {
             level: crate::compat::Level::Compatible,
-            note: Some(if self.ground().there { IT_IS_THERE } else { image.edition.label() }.into()),
-            score: if tv == (image.edition == Edition::Tv) { 90 } else { 80 },
+            // (The one for the other kind of screen says so.)
+            note: match self.ground().there {
+                true => Some(IT_IS_THERE.into()),
+                false => (!fits).then(|| image.edition.label().into()),
+            },
+            score: if fits { 90 } else { 80 },
         }
     }
 }
