@@ -95,7 +95,10 @@ impl Installer {
         // (What systemd counts among a person's own programs it ends when they log out, also
         // where it runs as root.)
         if Path::new("/run/systemd/system").is_dir() {
-            with.extend(["systemd-run", "--scope", "--quiet", "--collect", "--slice=system.slice"]); // (not shown)
+            // (Without a name of its own, the system's list calls it by the whole script.)
+            let scope = ["--scope", "--quiet", "--collect", "--slice=system.slice"]; // (not shown)
+            with.extend(["systemd-run", "--description=Crumpet OS's installer"]); // (not shown)
+            with.extend(scope);
             let help = Command::new("systemd-run").arg("--help").output(); // (not shown)
             with.extend(as_it_is(&String::from_utf8_lossy(&help.map(|help| help.stdout).unwrap_or_default())));
         }
