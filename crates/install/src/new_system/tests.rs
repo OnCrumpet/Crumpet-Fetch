@@ -134,6 +134,9 @@ fn how_far_it_is_is_read_back_and_an_end_without_a_word_is_a_failure() {
     assert!(says(Doing::Install, &End::Done { notes }).1.contains("start menu"));
     let failed = format!("{begun}{{\"failed\":\"shrink\",\"detail\":\"x\"}}\n{{\"ended\":1}}\n");
     assert_eq!(end(&failed, false), End::Failed { why: "shrink".into(), detail: "x".into() });
+    let removing = "{\"doing\":\"back\"}\n{\"at\":\"writing\",\"percent\":0}\n";
+    let removing = read_state(removing, true);
+    assert_eq!(removing, Some(State::Working { doing: Doing::Back, at: At::Working, percent: 0 }), "nothing is copied");
     assert_eq!(read_state("", false), None);
 }
 
@@ -260,7 +263,7 @@ mod script {
 
         session.start(&Work::Next(there())).unwrap();
         drop(session);
-        let working = State::Working { doing: Doing::Next, at: At::Writing, percent: 0 };
+        let working = State::Working { doing: Doing::Next, at: At::Working, percent: 0 };
         trial.until(&|| trial.installer.state() == Some(working.clone()));
         let end = trial.installer.follow(&mut |_| {});
         assert_eq!(end, Some(State::Ended { doing: Doing::Next, end: End::Done { notes: Vec::new() } }));

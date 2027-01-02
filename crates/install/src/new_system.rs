@@ -594,7 +594,8 @@ fn read_state(text: &str, held: bool) -> Option<State> {
             percent = 0;
             at = match part.as_str() {
                 "shrinking" => At::Shrinking,
-                "writing" => At::Writing,
+                // (What is written to go without it again is no copy of it.)
+                "writing" if doing == Doing::Install => At::Writing,
                 "checking" => At::Checking,
                 "starting" => At::Starting,
                 _ => At::Working,
