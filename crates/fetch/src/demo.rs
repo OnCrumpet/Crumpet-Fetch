@@ -2548,6 +2548,13 @@ impl Http for DemoHttp {
         std::fs::write(dest, payload)?;
         Ok(hex(&Sha256::digest(payload)))
     }
+
+    /// Repology asks for no more than one request a second, and whoever asks it waits for
+    /// their turn. A made-up answer costs it nothing. (Hundreds of tests in one program stood
+    /// in that one line.)
+    fn fresh(&self, url: &str) -> bool {
+        url.starts_with(crate::meta::repology::SITE)
+    }
 }
 
 /// Fictional repositories for the system's package manager: a CachyOS-style layout for
