@@ -346,6 +346,17 @@ fn by_name_two_facts_must_agree_and_never_with_downloadable_content() {
     assert_eq!(found.identity.unwrap().item, "Q2");
 }
 
+/// Four questions would be over three seconds of waiting, where the real one is asked.
+#[test]
+fn nobody_waits_for_their_turn_to_ask_the_made_up_repology() {
+    let known = Known { packages: vec![("aur".into(), "no-such-package".into())], ..Known::default() };
+    let began = std::time::Instant::now();
+    for _ in 0..4 {
+        let _ = repology::newest(&crate::demo::DemoHttp, &known, &Ids::default());
+    }
+    assert!(began.elapsed() < std::time::Duration::from_secs(2), "waited {:?}", began.elapsed());
+}
+
 /// The statements as World of Warcraft's, Hearthstone's and Cyberpunk 2077's items had them on
 /// 2026-12-29, cut down.
 #[test]

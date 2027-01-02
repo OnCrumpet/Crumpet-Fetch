@@ -29,6 +29,7 @@
 //! * [`needs`]    – what a game asks of a computer, held against [`computer`], this one
 //! * [`meta`]     – what other places know of an app (Wikidata, Wikipedia, OSV.dev, ...)
 //! * [`listen`]   – radio stations and podcasts
+//! * [`openpgp`]  – is a maker's list of checksums signed by that maker?
 //! * [`trackers`] – trackers in Android apps, by Exodus Privacy's list
 //! * [`version`]  – is this release newer than the installed one?
 //! * [`demo`]     – fictional offline catalog for demos and tests
@@ -94,6 +95,7 @@ pub mod needs;
 pub mod news;
 pub mod official;
 pub mod open_engines;
+pub mod openpgp;
 pub(crate) mod owned_names;
 pub mod parental;
 pub mod phoneapps;
