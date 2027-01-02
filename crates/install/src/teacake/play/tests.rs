@@ -1,6 +1,6 @@
 use super::super::tests::*;
 use super::super::*;
-use super::{games_here, get_within, here_with, kept_from_play, microg_with, set_up_with, MicroG, With};
+use super::{games_here, get_within, here_with, kept_from_play, knows_play, microg_with, set_up_with, MicroG, With};
 use crumpet_fetch::library::Library;
 use crumpet_fetch::teacake::PlayHere;
 use std::time::Duration;
@@ -28,6 +28,13 @@ fn gets(trial: &Trial, wait: u64) -> Result<Option<PathBuf>> {
     let app = ForApp { id: ID, here: None };
     let (wait, every) = (Duration::from_millis(wait), Duration::from_millis(20));
     get_within(&trial.dirs, Some(app), PACKAGE, wait, every, &mut |_, _| true)
+}
+
+/// The Teacake that is fetched is one that knows of Google Play: with an older one pinned,
+/// Google Play would quietly not be offered.
+#[test]
+fn the_teacake_that_is_fetched_knows_of_google_play() {
+    assert!(knows_play(crumpet_fetch::teacake::release(crumpet_fetch::platform::Arch::X86_64)));
 }
 
 #[test]
