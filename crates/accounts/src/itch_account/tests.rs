@@ -174,6 +174,7 @@ fn a_tv_is_signed_in_from_a_phone_that_pastes_the_code() {
     let page = open(tv.address());
     assert_eq!(part(&tv.sign_in_address(), "redirect_uri"), "urn:ietf:wg:oauth:2.0:oob");
     assert!(page.contains(&tv.sign_in_address().replace('&', "&amp;")), "{page}");
+    assert!(page.contains(r#"<label for="text">Paste the code</label>"#), "{page}");
     assert!(page.contains(">Open itch.io</a>") && !page.contains(&tv.asking.verifier), "{page}");
     let (host, path) = tv.address().strip_prefix("http://").unwrap().split_once('/').unwrap();
     let send = |typed: &str| {
@@ -186,7 +187,10 @@ fn a_tv_is_signed_in_from_a_phone_that_pastes_the_code() {
     };
     // A wrong one is not said to be sent, and has the box again for the right one.
     let wrong = send("I pasted the wrong thing");
-    assert!(wrong.contains("That is not it.") && wrong.contains("<textarea") && !wrong.contains("Sent."), "{wrong}");
+    assert!(
+        wrong.contains("That is not it.") && wrong.contains(r#"name="text""#) && !wrong.contains("Sent."),
+        "{wrong}"
+    );
     assert!(send(" right-code \n").contains("Sent."));
     let code = soon(|| tv.take()).unwrap();
     assert!(!tv.ran_out());

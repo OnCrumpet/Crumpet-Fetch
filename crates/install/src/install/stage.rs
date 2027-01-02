@@ -28,6 +28,10 @@ pub enum Stage {
     AddingPieces,
     /// The app itself.
     Installing,
+    /// Google Play itself is being added, in which the system is at work: not to be stopped.
+    AddingGooglePlay,
+    /// The person is installing it in Google Play.
+    InGooglePlay,
 }
 
 impl Stage {
@@ -44,6 +48,11 @@ impl Stage {
             Stage::CheckingRuntime => "Checking its parts…".to_string(),
             Stage::AddingPieces => "Adding what the app needs…".to_string(),
             Stage::Installing => format!("Installing {name}"),
+            Stage::AddingGooglePlay => "Setting up Google Play…".to_string(),
+            Stage::InGooglePlay => {
+                "Continue in the Play Store window. If Google asks for a way to pay, Skip is enough for free apps."
+                    .to_string()
+            }
         }
     }
 
@@ -68,8 +77,9 @@ impl Stage {
             Stage::DownloadingRuntime(bytes) => 0.45 + 0.25 * part(*bytes),
             Stage::UnpackingRuntime => 0.7,
             Stage::CheckingRuntime => 0.8,
+            Stage::AddingGooglePlay => 0.5,
             Stage::AddingPieces => 0.85,
-            Stage::Installing => 0.9,
+            Stage::Installing | Stage::InGooglePlay => 0.9,
         }
     }
 }

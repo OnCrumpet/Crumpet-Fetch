@@ -174,9 +174,9 @@ impl Family {
 
 impl Member {
     /// Is this a program for another system, run on this one through a translation
-    /// layer? A Windows program from winget's catalog, on Linux.
+    /// layer? A Windows program from winget's catalog, or Google Play's for Android, on Linux.
     pub fn foreign_on(&self, platform: &Platform) -> bool {
-        platform.os == Os::Linux && self.id.starts_with("winget:")
+        platform.os == Os::Linux && (self.id.starts_with("winget:") || self.id.starts_with("play:"))
     }
 
     pub(crate) fn is_website(&self) -> bool {
