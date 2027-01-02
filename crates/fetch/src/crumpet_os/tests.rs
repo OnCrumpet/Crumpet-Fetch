@@ -157,7 +157,8 @@ fn why(change: impl Fn(&mut Ground)) -> String {
 #[test]
 fn what_is_in_the_way_is_said() {
     assert_eq!(why(|_| {}), "");
-    assert!(why(|g| g.there = true).contains("already on this computer"));
+    // (Its installer also removes it, and then there need be no room for another.)
+    assert_eq!(why(|g| (g.there, g.files_on, g.free) = (true, "ext4".into(), Some(20 << 30))), "");
     assert!(why(|g| g.uefi = false).contains("needs UEFI"));
     assert!(why(|g| g.secure_boot = true).contains("Secure Boot is on"));
     assert!(why(|g| g.memory = Some(2 << 30)).contains("4 GB of memory"));

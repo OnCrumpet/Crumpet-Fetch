@@ -25,9 +25,13 @@ pub enum Keeper {
 /// Who keeps what an install of this kind puts on the device.
 pub fn keeper(action: &Action) -> Keeper {
     match action {
-        Action::ShowCommand | Action::SetUpGooglePlay | Action::OpenStore | Action::OpenLauncher | Action::Torrent => {
-            Keeper::Nobody
-        }
+        // (A whole system is fetched like an app, and put in after that: see `new_system`.)
+        Action::ShowCommand
+        | Action::SetUpGooglePlay
+        | Action::OpenStore
+        | Action::OpenLauncher
+        | Action::Torrent
+        | Action::NewSystem => Keeper::Nobody,
         Action::RunCommand | Action::BuildFromAur | Action::Click => Keeper::System,
         Action::UpdateMacApp | Action::UpgradeMacApp => Keeper::System,
         _ => Keeper::Library,

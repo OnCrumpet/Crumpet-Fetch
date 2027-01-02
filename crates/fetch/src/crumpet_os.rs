@@ -423,9 +423,6 @@ fn empty_on(root: &Path, disk: &str) -> u64 {
 /// to be seen before its installer looks at the disks.
 pub fn why_not(ground: &Ground, image: &Image) -> Option<String> {
     let gigabytes = |bytes: u64| bytes.div_ceil(1 << 30);
-    if ground.there {
-        return Some(IT_IS_THERE.into());
-    }
     if image.edition == Edition::Phone {
         return Some("It is made for phones.".into());
     }
@@ -446,7 +443,9 @@ pub fn why_not(ground: &Ground, image: &Image) -> Option<String> {
         return Some(format!("This system is missing what its installer needs: {}.", ground.lacks.join(", ")));
     }
     let files = image.bytes + image.unpacked;
-    if ground.empty >= image.needs.beside {
+    // (Where it is there already it needs no more room: its installer starts it once more, or
+    // takes it away.)
+    if ground.there || ground.empty >= image.needs.beside {
         let needed = files + (1 << 30);
         return ground
             .free
@@ -464,8 +463,9 @@ pub fn why_not(ground: &Ground, image: &Image) -> Option<String> {
     Some(format!("It needs {} GB of free space, and there are {} GB.", gigabytes(needed), free >> 30))
 }
 
-/// What [`why_not`] says where Crumpet OS is on a disk already.
-pub const IT_IS_THERE: &str = "Crumpet OS is already on this computer.";
+/// What is said of the file where Crumpet OS is on a disk already.
+const IT_IS_THERE: &str =
+    "Crumpet OS is already on this computer. Its installer can start it at the next restart, or remove it.";
 
 /// How long what was found out about the newest release is good for.
 const KNOWN_FOR: Duration = Duration::from_secs(60 * 60);
@@ -538,7 +538,8 @@ impl Offer {
             name: image.file.clone(),
             size: image.bytes,
             url: image.url.clone(),
-            digest: Some(format!("sha256:{}", image.sha256)),
+            // (A demo's has none.)
+            digest: (!image.sha256.is_empty()).then(|| format!("sha256:{}", image.sha256)),
             info: Some(AssetInfo {
                 format: Format::SystemImage,
                 os: TargetOs::Unknown,
@@ -570,7 +571,7 @@ impl Offer {
         let tv = self.platform.form_factor == FormFactor::Tv;
         Verdict {
             level: crate::compat::Level::Compatible,
-            note: Some(image.edition.label().into()),
+            note: Some(if self.ground().there { IT_IS_THERE } else { image.edition.label() }.into()),
             score: if tv == (image.edition == Edition::Tv) { 90 } else { 80 },
         }
     }

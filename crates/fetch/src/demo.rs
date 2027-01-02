@@ -954,6 +954,8 @@ thread_local! {
 /// Delay per tenth of a demo download, so progress is visible. Tests set it to 0.
 pub static DOWNLOAD_STEP_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(60);
 
+const CRUMPET_OS_BYTES: u64 = 2_400_000_000;
+
 /// Crumpet OS as if its next release could be put beside this system.
 pub fn crumpet_os(http: std::sync::Arc<dyn Http>, platform: &crate::Platform) -> crate::crumpet_os::Offer {
     use crate::crumpet_os::{Edition, Ground, Image, Needs, Offer};
@@ -965,7 +967,7 @@ pub fn crumpet_os(http: std::sync::Arc<dyn Http>, platform: &crate::Platform) ->
             file,
             edition,
             arch: platform.arch,
-            bytes: 2_400_000_000,
+            bytes: CRUMPET_OS_BYTES,
             unpacked: 8_600_000_000,
             sha256: String::new(),
             unpacked_sha256: String::new(),
@@ -2621,7 +2623,9 @@ impl Http for DemoHttp {
             std::fs::create_dir_all(parent)?;
         }
         let payload = payload_of(url);
-        let total = payload.len() as u64;
+        // (Crumpet OS as large as it is said to be, with nothing in it: it takes no room.)
+        let system = url.starts_with("https://crumpet-os.example/").then_some(CRUMPET_OS_BYTES);
+        let total = system.unwrap_or(payload.len() as u64);
         for step in 1..=10u64 {
             std::thread::sleep(std::time::Duration::from_millis(
                 DOWNLOAD_STEP_MS.load(std::sync::atomic::Ordering::Relaxed),
@@ -2629,6 +2633,10 @@ impl Http for DemoHttp {
             if !progress(total * step / 10, Some(total)) {
                 return Err(Error::Cancelled);
             }
+        }
+        if let Some(bytes) = system {
+            std::fs::File::create(dest)?.set_len(bytes)?;
+            return Ok(String::new());
         }
         std::fs::write(dest, payload)?;
         Ok(hex(&Sha256::digest(payload)))
