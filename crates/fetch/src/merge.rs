@@ -1858,8 +1858,7 @@ pub fn group_for(apps: Vec<AppSummary>, platform: &crate::platform::Platform) ->
 /// file for this device is an APK (see `Catalog::checked`)?
 pub fn for_android(app: &AppSummary) -> bool {
     let is_apk = |label: &str| label.split(" · ").next() == Some(crate::asset::Format::Apk.label());
-    matches!(app.id.source, SourceKind::FDroid | SourceKind::Repo | SourceKind::Obtainium)
-        || app.install_label.as_deref().is_some_and(is_apk)
+    android_store(app.id.source) || app.install_label.as_deref().is_some_and(is_apk)
 }
 
 /// `teacake`: this is a Linux that runs Android apps through it.

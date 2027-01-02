@@ -91,8 +91,12 @@ impl Source for GooglePlay {
         SourceKind::GooglePlay
     }
 
-    /// On Android, unless it is known to have no Google Play (or one switched off).
+    /// On Android, unless it is known to have no Google Play (or one switched off). On a
+    /// Linux, where it is in the Android there, or can be put there.
     fn available_on(&self, platform: &Platform) -> bool {
+        if platform.os == Os::Linux {
+            return platform.offers_google_play();
+        }
         platform.os == Os::Android && platform.android.as_ref().and_then(|device| device.play) != Some(false)
     }
 
@@ -139,7 +143,7 @@ impl Source for GooglePlay {
             downloads: None,
             notes: String::new(),
             assets: vec![Asset {
-                name: "Get it on Google Play".to_string(),
+                name: "Google Play".to_string(),
                 size: 0,
                 url: store_page(key),
                 digest: None,
@@ -211,6 +215,73 @@ mod tests {
         assert!(!play.available_on(&phone), "a plain Android, with no Google Play");
         phone.android = Some(crate::platform::AndroidDevice { play: Some(true), ..Default::default() });
         assert!(play.available_on(&phone));
+    }
+
+    /// A Linux whose Android has Google Play, or can have it. Everywhere else its apps are not
+    /// shown, and the page of one that was asked for says why.
+    #[test]
+    fn a_linux_is_offered_its_apps_where_it_can_have_them() {
+        use crate::catalog::Catalog;
+        use crate::plan::Action;
+        use crate::teacake::PlayHere;
+        let id = AppId::new(SourceKind::GooglePlay, "com.duolingo");
+        let linux = |is: PlayHere, preset: &str| {
+            let mut platform = Platform::preset(preset).unwrap();
+            platform.linux.as_mut().unwrap().android = true;
+            platform.know_google_play(is);
+            platform
+        };
+        let page = |platform: Platform| {
+            let mut catalog = Catalog::demo(platform);
+            catalog.sources.push(std::sync::Arc::new(GooglePlay));
+            catalog.details(&id)
+        };
+        let sets_up = Action::SetUpGooglePlay;
+        for (is, action) in [
+            (PlayHere::Ready, Action::GooglePlay),
+            (PlayHere::CanBeSetUp, sets_up.clone()),
+            (PlayHere::StartsOver, sets_up),
+        ] {
+            let platform = linux(is, "linux-x64-arch");
+            assert!(GooglePlay.available_on(&platform));
+            let plan = page(platform).unwrap().release.unwrap().options.remove(0).plan;
+            assert_eq!((plan.action, plan.verb.as_str()), (action, "Install"), "as at every other source");
+        }
+        use PlayHere::*;
+        for is in [WrongProcessor, NoGraphics, NoWayland] {
+            let platform = linux(is, "linux-x64-arch");
+            assert!(!GooglePlay.available_on(&platform));
+            let page = page(platform).unwrap();
+            assert!(page.release.is_none());
+            assert!(page.unavailable_reason.unwrap().starts_with("This app comes from Google Play"), "{is:?}");
+        }
+        // Nothing known, or Android apps switched off: it is not spoken of.
+        assert!(!GooglePlay.available_on(&linux(Unknown, "linux-x64-arch")));
+        let mut off = linux(Ready, "linux-x64-arch");
+        off.linux.as_mut().unwrap().android = false;
+        assert!(!GooglePlay.available_on(&off) && off.why_no_google_play().is_none());
+        // No remote reaches the window that asks for the password.
+        assert!(GooglePlay.available_on(&linux(Ready, "linux-tv")));
+        assert!(!GooglePlay.available_on(&linux(CanBeSetUp, "linux-tv")));
+    }
+
+    /// What is made for Linux, and the service's website, come first there.
+    #[test]
+    fn on_a_linux_google_play_is_the_last_resort() {
+        let mut linux = Platform::preset("linux-x64-arch").unwrap();
+        linux.linux.as_mut().unwrap().android = true;
+        linux.know_google_play(crate::teacake::PlayHere::Ready);
+        let sources = [SourceKind::GooglePlay, SourceKind::Web, SourceKind::Flathub];
+        let mut only_there = 0;
+        for app in crate::essentials::all() {
+            let others = app.ids.iter().filter_map(|id| AppId::parse(id));
+            let others =
+                others.filter(|id| id.source != SourceKind::GooglePlay && sources.contains(&id.source)).count();
+            let Some(here) = app.here(&sources, &linux) else { continue };
+            assert!(others == 0 || here.id.source != SourceKind::GooglePlay, "{}", app.name);
+            only_there += usize::from(others == 0);
+        }
+        assert!(only_there > 0);
     }
 
     #[test]
