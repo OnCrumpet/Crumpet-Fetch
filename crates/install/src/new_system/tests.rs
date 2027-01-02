@@ -385,8 +385,8 @@ mod script {
     #[test]
     fn going_away_while_it_unpacks_ends_it() {
         let mut trial = Trial::new("slow");
-        trial.installer.before.push_str("xz() { while :; do echo more; sleep 0.1; done; }\n");
-        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |_| trial.left() == 0);
+        trial.installer.before.push_str("xz() { while :; do head -c 500000 /dev/zero; sleep 0.1; done; }\n");
+        let end = trial.installer.open(&trial.folder.join("system.xz"), &trial.image, &mut |percent| percent == 0);
         assert!(matches!(end.err(), Some(Error::Cancelled)));
         trial.until(&|| trial.left() == 0);
     }
@@ -420,7 +420,9 @@ mod script {
     #[test]
     fn a_password_that_was_not_given_is_said() {
         let mut trial = Trial::new("password");
-        for (code, says) in [(126, "wasn't given"), (127, "wasn't accepted"), (1, "couldn't be opened")] {
+        for (code, says) in
+            [(126, "wasn't given"), (127, "wasn't accepted"), (1, "wasn't accepted"), (5, "couldn't be opened")]
+        {
             trial.installer.before = format!("exit {code}\n");
             assert!(trial.open().err().unwrap().to_string().contains(says), "{code}");
         }

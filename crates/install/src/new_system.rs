@@ -172,7 +172,8 @@ impl Installer {
             }
         });
         let asks = child.stdin.take();
-        let mut session = Session { made_up: None, running: Some(Running { child, asks, lines, first: None, ending }) };
+        let mut session =
+            Session { made_up: None, running: Some(Running { child, asks, lines, first: None, begun: false, ending }) };
         let whole = image.unpacked.max(1);
         // (Somebody can go away while the password is asked for, and that question goes too.)
         while !session.says_something() {
@@ -282,6 +283,8 @@ struct Running {
     lines: Receiver<String>,
     /// The first line, taken off `lines` to see whether there is one.
     first: Option<String>,
+    /// It has said something. Before that, only what asks for the password was at work.
+    begun: bool,
     ending: Arc<AtomicBool>,
 }
 
@@ -323,15 +326,15 @@ impl Session {
 
     fn line(&mut self) -> Result<String> {
         let Some(running) = self.running.as_mut() else { return Err(not_opened("")) };
-        if let Some(line) = running.first.take() {
-            return Ok(line);
-        }
-        if let Ok(line) = running.lines.recv() {
+        if let Some(line) = running.first.take().or_else(|| running.lines.recv().ok()) {
+            running.begun = true;
             return Ok(line);
         }
         match running.child.wait().ok().and_then(|ended| ended.code()) {
             Some(126) => Err(crate::said::password_not_given_for_system()),
             Some(127) => Err(crate::said::password_refused_for_system()),
+            // (`sudo`, which asks on a TV, ends with this after a third wrong password.)
+            Some(1) if !running.begun => Err(crate::said::password_refused_for_system()),
             _ => Err(not_opened("")),
         }
     }
