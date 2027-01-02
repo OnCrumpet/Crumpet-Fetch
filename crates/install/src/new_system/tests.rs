@@ -248,7 +248,7 @@ mod script {
             let image = Image { unpacked: bytes.len() as u64, unpacked_sha256: sum, ..an_image() };
             let at = folder.display();
             let before = format!(
-                "state_in='{at}/state'; room='{at}/room'; awake=''
+                "state_in='{at}/state'; room='{at}/room'; rules='{at}/rules'; awake=''
                 losetup() {{ [ \"$1\" = --detach ] && echo detached >> '{at}/log' || echo /dev/made-up; }}
                 udevadm() {{ :; }}
                 mount() {{ :; }}
@@ -260,7 +260,7 @@ mod script {
                     *look*) echo '{{\"disks\":[],\"secure_boot\":true}}' ;;
                     *) echo '{{\"at\":\"writing\",\"percent\":0}}'
                       until [ -e '{at}/go' ]; do sleep 0.1; done
-                      sh -c 'sleep 60 & helper=$!; kill $helper; wait $helper'
+                      sh -c 'sleep 120 & helper=$!; kill $helper; wait $helper'
                       echo '{{\"done\":true,\"notes\":[]}}' ;;
                   esac
                 }}\n"
@@ -279,7 +279,8 @@ mod script {
         }
 
         fn left(&self) -> usize {
-            std::fs::read_dir(self.folder.join("room")).unwrap().count()
+            let count = |folder| std::fs::read_dir(self.folder.join(folder)).map_or(0, Iterator::count);
+            count("room") + count("rules")
         }
 
         fn until(&self, what: &dyn Fn() -> bool) {
@@ -319,6 +320,7 @@ mod script {
             libc::kill(script, libc::SIGTERM);
         }
         std::fs::write(trial.folder.join("go"), b"").unwrap();
+        trial.until(&|| !matches!(trial.installer.state(), Some(State::Working { .. })));
         let end = trial.installer.follow(&mut |_| {});
         assert_eq!(end, Some(State::Ended { doing: Doing::Next, end: End::Done { notes: Vec::new() } }));
         assert_eq!(trial.read("asked").lines().last(), Some(r#"{"disk":"/dev/sda","do":"next","seen":"abc"}"#));
@@ -348,6 +350,7 @@ mod script {
         let trial = Trial::new("away");
         let mut session = trial.open().unwrap();
         session.look().unwrap();
+        assert_eq!(trial.left(), 2, "the folder it unpacks into, and what keeps the desktop from showing it");
         drop(session);
         trial.until(&|| trial.left() == 0 && trial.read("log") == "detached\n");
         assert_eq!(trial.installer.state(), None);

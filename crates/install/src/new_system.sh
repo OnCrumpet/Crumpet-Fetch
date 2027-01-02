@@ -10,8 +10,8 @@ set -u
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 packed=$1 unpacked=$2 sum=$3
-: "${state_in:=/run/crumpet-new-system}" "${room:=/var/tmp}"
-place='' disk='' working='' telling='' summing=''
+: "${state_in:=/run/crumpet-new-system}" "${room:=/var/tmp}" "${rules:=/run/udev/rules.d}"
+place='' disk='' working='' telling='' summing='' hidden=''
 
 say() { printf '%s\n' "$1"; }
 fail() { say "{\"failed\":\"$1\"}"; exit 1; }
@@ -21,6 +21,7 @@ leave() {
   [ -z "$working" ] || kill "$working" 2>/dev/null
   [ -z "$summing" ] || kill "$summing" 2>/dev/null
   [ -z "$disk" ] || losetup --detach "$disk" 2>/dev/null
+  [ -z "$hidden" ] || { rm -f -- "$hidden"; udevadm control --reload 2>/dev/null; }
   # (Three files that this put there, and the folder it made for them.)
   [ -z "$place" ] || {
     rm -f -- "${place:?}/system" "${place:?}/passing" "${place:?}/sum"
@@ -71,6 +72,13 @@ telling=''
 found=$(cat "$place/sum")
 [ "${found%% *}" = "$sum" ] && [ "$(stat -c %s "$place/system")" = "$unpacked" ] || fail differs
 
+# Or the desktop says that a disk was plugged in, and offers to open it.
+hidden=$rules/90-crumpet-new-system.rules
+{
+  mkdir -p "$rules"
+  printf '%s\n' 'KERNEL=="loop*", ENV{ID_PART_ENTRY_NAME}=="crumpet-stick", ENV{UDISKS_IGNORE}="1"' > "$hidden"
+  udevadm control --reload
+} 2>/dev/null
 disk=$(losetup --find --show --partscan --read-only "$place/system") || fail open
 # (It stays as long as it is used, and nothing is left if this is ended in whatever way.)
 rm -f -- "${place:?}/system"

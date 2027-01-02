@@ -474,7 +474,7 @@ impl Look {
         match of.as_ref().map(|(beside, shrink)| (beside.as_str(), shrink.as_str())) {
             // (Left from an installation that broke off, RAID, or nothing it can tell apart.)
             Some((beside, _)) if !matches!(beside, "" | "room") => {
-                "Crumpet OS can't tell where it may go on this system's disk. It can be installed from a USB stick."
+                "Crumpet OS can't tell where it may go on this system's disk."
             }
             Some((_, "room" | "")) => "This system needs too much of its disk itself to leave room for Crumpet OS.",
             Some((_, "several")) => {
@@ -652,6 +652,12 @@ fn read_state(text: &str, held: bool) -> Option<State> {
     }
     // Ended without a word: the program broke off, or was ended by force.
     Some(State::Ended { doing, end: end.unwrap_or(End::Failed { why: String::new(), detail: String::new() }) })
+}
+
+/// Is its file of no more use (see [`forget`])? Nothing of Crumpet OS is left then. (Where the
+/// note says "again", the person is to ask for it once more after a restart.)
+pub fn is_done_with(state: &State) -> bool {
+    matches!(state, State::Ended { doing: Doing::Back, end: End::Done { notes } } if !notes.iter().any(|note| note == "again"))
 }
 
 const IN_ITS_MENU: &str = "This computer didn't take the new start entry. Choose Crumpet OS in its start menu, which a key such as F12 or Esc opens right after it is switched on.";
